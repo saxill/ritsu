@@ -166,10 +166,15 @@ mod system {
 
         unsafe impl Sync for Directory {}
 
+        // Changeable and visible from outside, or the compiler would make them
+        // read-only. The linker keeps read-only pieces apart from the variables,
+        // and then these would mark an empty space.
         #[unsafe(link_section = ".tls")]
-        static START: u8 = 0;
+        #[unsafe(no_mangle)]
+        pub static mut _tls_start: u8 = 0;
         #[unsafe(link_section = ".tls$ZZZ")]
-        static END: u8 = 0;
+        #[unsafe(no_mangle)]
+        pub static mut _tls_end: u8 = 0;
         #[unsafe(link_section = ".CRT$XLA")]
         static FIRST_CALLBACK: usize = 0;
         #[unsafe(link_section = ".CRT$XLZ")]
@@ -183,8 +188,8 @@ mod system {
         #[unsafe(no_mangle)]
         #[used]
         pub static _tls_used: Directory = Directory {
-            start: &raw const START,
-            end: &raw const END,
+            start: &raw const _tls_start,
+            end: &raw const _tls_end,
             index: &raw const _tls_index,
             callbacks: (&raw const FIRST_CALLBACK).wrapping_add(1),
             zero_fill: 0,

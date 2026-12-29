@@ -68,6 +68,23 @@ fn windows_programs_use_only_what_windows_has() {
     let pe = number(&exe, 0x3c, 4) as usize;
     assert_eq!(&exe[pe..pe + 4], b"PE\0\0");
     assert_eq!(number(&exe, pe + 4, 2), 0x8664, "not x86-64");
+    // Windows copies the variables that each thread has its own copy of from
+    // the area this table names. It must be all of the ".tls" section, and
+    // there must be only one, or programs crash (and only with some versions of Rust).
+    let sections = pe + 24 + number(&exe, pe + 20, 2) as usize;
+    let all: Vec<_> = (0..number(&exe, pe + 6, 2) as usize)
+        .map(|i| sections + 40 * i)
+        .map(|s| (exe[s..s + 8].to_vec(), number(&exe, s + 8, 4), number(&exe, s + 12, 4), number(&exe, s + 20, 4)))
+        .collect();
+    let tls: Vec<_> = all.iter().filter(|(name, ..)| name.starts_with(b".tls")).collect();
+    assert_eq!(tls.len(), 1, "the linker split the variables of each thread");
+    let table = number(&exe, pe + 24 + 112 + 72, 4);
+    let (_, _, start, place) = all.iter().find(|(_, size, start, _)| (*start..start + size).contains(&table)).unwrap();
+    let table = (place + table - start) as usize;
+    let base = number(&exe, pe + 24 + 24, 8);
+    assert_eq!(number(&exe, table, 8) - base, tls[0].2, "the area starts in the wrong place");
+    assert!(number(&exe, table + 8, 8) - base + 1 >= tls[0].2 + tls[0].1, "the area ends too early");
+
     let text = String::from_utf8_lossy(&exe).to_lowercase();
     let mut needs: Vec<&str> = text.split('\0').filter(|t| t.ends_with(".dll") && t.len() < 40).collect();
     needs.sort_unstable();

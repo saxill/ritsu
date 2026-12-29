@@ -33,6 +33,7 @@ By kind of work (`bench/parts.py`):
 - What is left needs a stronger machine code generator, such as LLVM.
 - Fixed: the smallest int `% -1` stopped the program; it is 0.
 - Found by the random programs while doing this, and fixed: joining two empty texts crashed.
+- Fixed: reusing memory made programs crash on Windows when Ritsu was built with the newest Rust. Windows was told the wrong size for the memory that each thread has of its own. A test now checks this on every system.
 
 ## 2026-12-29: Milestone 4, web requests and JSON
 
