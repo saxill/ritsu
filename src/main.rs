@@ -10,6 +10,7 @@ mod target;
 mod typed;
 mod warn;
 
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -19,10 +20,23 @@ use target::Target;
 
 const USAGE: &str = "usage: ritsu run <file.rit> [--agent]
        ritsu build <file.rit> [-o name] [--for computer] [--copies] [--agent]
+       ritsu guide [--skill]
 
   --for      mac, mac-arm, linux, linux-arm or windows (default: this computer)
   --agent    say what is wrong in as few words as possible, for AI agents
-  --copies   also list the lines that copy a value";
+  --copies   also list the lines that copy a value
+
+  guide      the whole language on one page
+  --skill    the same, as a skill file for coding agents (SKILL.md)";
+
+const GUIDE: &str = include_str!("guide.md");
+
+/// What goes above the guide to make it a skill file.
+const SKILL: &str = "---
+name: ritsu
+description: Write, build and fix programs in the Ritsu language (.rit files), including tools for AI apps (MCP servers) and agents. Read this before writing or changing any Ritsu code.
+---
+";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -32,12 +46,20 @@ fn main() -> ExitCode {
             run(Path::new(if a == "--agent" { b } else { a }), Reader::Agent)
         }
         Some((command, rest)) if command == "build" => build_command(rest),
+        Some((command, [])) if command == "guide" => print(GUIDE),
+        Some((command, [skill])) if command == "guide" && skill == "--skill" => print(&format!("{SKILL}\n{GUIDE}")),
         _ => Err(USAGE.to_string()),
     };
     done.unwrap_or_else(|message| {
         eprintln!("{message}");
         ExitCode::FAILURE
     })
+}
+
+/// Unlike `print!`, this can cope with a reader that stops halfway, as in "ritsu guide | head".
+fn print(text: &str) -> Result<ExitCode, String> {
+    let _ = std::io::stdout().write_all(text.as_bytes());
+    Ok(ExitCode::SUCCESS)
 }
 
 fn build_command(args: &[String]) -> Result<ExitCode, String> {

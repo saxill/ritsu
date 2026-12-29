@@ -155,6 +155,10 @@ pub fn lex(source: &str) -> Result<Vec<Token>> {
 fn text_token(rest: &str, line: usize, col: usize) -> Result<(Tok, usize)> {
     let mut chars = rest.char_indices();
     let quote = chars.next().unwrap().1;
+    if rest.starts_with("\"\"\"") || rest.starts_with("\'\'\'") {
+        return err(line, col, "put one quote on each side of text; for more lines, use \"\\n\" or put each line in its own quotes")
+            .short("no triple quotes; use one");
+    }
     let mut text = String::new();
     while let Some((at, c)) = chars.next() {
         if c == quote {

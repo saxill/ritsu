@@ -73,8 +73,9 @@ Decisions I made (change any of them):
   - Data can't point back at itself, so nothing leaks.
   - The cost is that some copies are not visible in the code. `ritsu build --copies` lists every line that makes one.
 - **Errors at runtime:** the program stops with a message and line number. Catching errors comes later.
-- **Tools:** the compiler builds the description the model needs from the function's name, types and docstring.
-- **Agents:** Claude first. The API key is read from an environment variable and never stored in the program.
+- **Tools:** the compiler builds the description the model needs from the function's name, types and docstring. A tool without that text is not accepted. If a tool fails while a model is using it, the model is told why and the program goes on.
+- **Serving:** over MCP, through the program's normal input and output. What the program prints goes to the error output instead.
+- **Agents:** Claude first. The API key is read from an environment variable and never stored in the program. Text on an agent's first lines is what the model is told before every question. Each `ask` starts a new conversation. `helper.ask("...") -> City` makes the model answer in that form.
 - **Running things at once:** a `parallel:` block, each line on its own thread.
 - **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
 - **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
@@ -96,7 +97,7 @@ Each step ends with something you can run.
 2. Text, lists, your own types, `for`, and memory freeing. **Done.**
 3. Clear error messages, including a warning when a function changes its input but never returns it. **Done.**
 4. HTTP and JSON. **Done.**
-5. `tool`, `serve` and `agent`, with `ritsu guide`.
+5. `tool`, `serve` and `agent`, with `ritsu guide`. **Done.**
 6. `parallel`, then speed measurements against Rust and Python.
 
 ## Learned from Rattle and Blood

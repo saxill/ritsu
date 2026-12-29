@@ -2,11 +2,36 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Milestone 5: tools, agents and the guide
+
+```
+tool weather(city is str) -> str:
+    "Current weather for a city."
+    return http.get("https://wttr.in/" + city + "?format=3")
+
+agent helper:
+    "Answer in one short sentence."
+    model: "claude-opus-5-6"
+    tools: [weather]
+
+print(helper.ask("Do I need an umbrella in Delhi?"))
+```
+
+- **`tool`** is a func that AI models can use. Its first line says what it does, and Ritsu tells the model the rest: names, types, which inputs are needed. It is still an ordinary func too.
+- **`serve [weather]`** offers tools to AI apps such as Claude Code, over MCP. The program is one file that needs nothing installed. `print` goes to the error output, so it can't disturb the app.
+- **`agent`** is a Claude model with tools. `ask` lets it use them until it has an answer. The key is read from `ANTHROPIC_API_KEY`.
+- **`helper.ask("...") -> City`** gets the answer as a group, a list, a number or a bool.
+- **A tool that fails** doesn't end the program. The model is told why and can try again.
+- **`ritsu guide`** prints the whole language on one page, offline. `ritsu guide --skill` prints it as a skill file for coding agents. Every program in the guide is built and run by the tests.
+- New examples: `examples/tools.rit` and `examples/agent.rit`.
+- **Good to know:** each `ask` starts fresh. It stops after 50 rounds of tools. If Claude's safety check declines a question, Claude may let another of its models answer.
+- **Checked** against a pretend model server and a pretend AI app, and connected to the real Claude Code. Not yet tried with a real model, which needs a key.
+
 ## 2026-12-30: Fixed: some programs took forever to build
 
 - Lines that add a number to itself, like `n = n + n`, made the new optimizer remember the same fact twice, then four times, and so on. 24 such lines took 6 seconds to build and 60 never finished. Now any number of them builds in the usual 0.1s.
 - Fixed: a number that only grows could get too big for the optimizer itself. Programs were not affected.
-- **Checked:** about 57,000 runs of random programs gave the same results as Ritsu without the optimizer. Four new tests, one of which hung on the old version.
+- **Checked:** about 57,000 runs of random programs gave the same results as Ritsu without the optimizer. Four new tests, two of which fail on the old version.
 
 ## 2026-12-30: Ritsu's own optimizer
 

@@ -1,0 +1,1 @@
+line 3: an agent has no "tell"; ask it something with helper.ask("...")

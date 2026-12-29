@@ -1,0 +1,26 @@
+# Two tools for AI apps, like Claude Code. Build it, then tell the app about it:
+#   ritsu build tools.rit
+#   claude mcp add tools -- /full/path/to/tools
+group Payment(name is str, amount is float)
+
+tool weather(city is str) -> str:
+    "Current weather for a city."
+    return http.get("https://wttr.in/" + city.replace(" ", "+") + "?format=3")
+
+tool settle(payments is list[Payment]) -> list[str]:
+    "Split a shared bill fairly. Says who has to pay or get back how much."
+    total = 0.0
+    for p in payments:
+        total += p.amount
+    share = total / len(payments)
+    lines is list[str] = []
+    for p in payments:
+        owes = share - p.amount
+        word = " pays "
+        if owes < 0:
+            word = " gets back "
+            owes = -owes
+        lines.add(p.name + word + (owes -> str))
+    return lines
+
+serve [weather, settle]

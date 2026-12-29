@@ -132,6 +132,8 @@ const HABITS: &[(&str, &str)] = &[
     ("func f(c is strr):\n    return c\n", "there is no type called \"strr\". Did you mean \"str\"?"),
     ("x = \"a\nprint(x)\n", "this text is missing its closing quote"),
     ("func f(x is int) -> int\n    return x\n", "this line needs \":\" at the end"),
+    ("x = \"\"\"a\"\"\"\n", "put one quote on each side of text; for more lines, use \"\\n\" or put each line in its own quotes"),
+    ("serve weather\n", "write the tools in square brackets, like: serve [weather]"),
 ];
 
 #[test]

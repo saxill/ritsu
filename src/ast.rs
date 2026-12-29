@@ -146,14 +146,39 @@ pub enum StmtKind {
     Continue,
     Return(Option<Expr>),
     Expr(Expr),
+    /// serve [tool, tool]
+    Serve(Vec<Named>),
+}
+
+/// The name of something made elsewhere in the program.
+#[derive(Debug, Clone)]
+pub struct Named {
+    pub name: String,
+    pub line: usize,
+    pub col: usize,
 }
 
 #[derive(Debug)]
 pub struct Func {
     pub name: String,
+    /// Started with "tool", so AI models can use it.
+    pub is_tool: bool,
+    /// The text on its first lines, which says what it does.
+    pub about: String,
     pub params: Vec<(String, Type)>,
     pub returns: Option<Type>,
     pub body: Vec<Stmt>,
+    pub line: usize,
+    pub col: usize,
+}
+
+#[derive(Debug)]
+pub struct Agent {
+    pub name: String,
+    /// The text on its first lines: what the model is told before anything else.
+    pub about: String,
+    pub model: String,
+    pub tools: Vec<Named>,
     pub line: usize,
     pub col: usize,
 }
@@ -172,5 +197,6 @@ pub struct Program {
     /// Every use of a type name that is not built in, to be checked later.
     pub named_types: Vec<(String, usize, usize)>,
     pub funcs: Vec<Func>,
+    pub agents: Vec<Agent>,
     pub main: Vec<Stmt>,
 }

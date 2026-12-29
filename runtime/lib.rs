@@ -3,38 +3,55 @@
 //! Functions taking pointers are only ever called by code the compiler made.
 #![allow(clippy::missing_safety_doc)]
 
+/// Print something for the program. If it serves tools, its normal output is
+/// for the AI app alone, and everything else goes to the error output.
+macro_rules! say {
+    ($($what:tt)*) => {
+        if crate::serve::is_serving() {
+            let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!($($what)*));
+        } else {
+            print!($($what)*);
+        }
+    };
+}
+
+mod agent;
+mod guard;
 mod http;
 mod json;
 mod pool;
+mod serve;
 mod start;
+mod tools;
 mod values;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_int(value: i64) {
-    print!("{value}");
+    say!("{value}");
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_float(value: f64) {
-    print!("{value:?}");
+    say!("{value:?}");
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_bool(value: u8) {
-    print!("{}", if value != 0 { "True" } else { "False" });
+    say!("{}", if value != 0 { "True" } else { "False" });
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_space() {
-    print!(" ");
+    say!(" ");
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_line() {
-    println!();
+    say!("\n");
 }
 
-/// Stop the program. "ritsu run" says where the source is, so that the line
+/// Stop the program, or only the tool that an AI model is using right now.
+/// "ritsu run" says where the source is, so that the line
 /// can be shown too, or that an agent is reading.
 fn fail(line: i64, what: &str) -> ! {
     if std::env::var_os("RITSU_AGENT").is_some() {
@@ -46,6 +63,7 @@ fn fail(line: i64, what: &str) -> ! {
             eprintln!("  {text}");
         }
     }
+    guard::tool_failed(what);
     std::process::exit(1);
 }
 

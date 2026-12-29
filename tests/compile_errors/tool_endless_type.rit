@@ -1,0 +1,4 @@
+group Tree(kids is list[Tree])
+tool grow(tree is Tree):
+    "Grows."
+    print(tree)

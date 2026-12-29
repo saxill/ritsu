@@ -1,0 +1,7 @@
+tool weather(city is str) -> str:
+    "Current weather."
+    return city
+
+agent helper:
+    model: "claude-opus-5-6"
+    tools: [weather, weather]

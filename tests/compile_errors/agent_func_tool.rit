@@ -1,0 +1,5 @@
+func area(w is int):
+    return w
+agent helper:
+    model: "claude-opus-5-6"
+    tools: [area]

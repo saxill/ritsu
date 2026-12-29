@@ -1,0 +1,3 @@
+tool weather(where is (ciudad is str, año is int)) -> str:
+    "Weather."
+    return where.ciudad

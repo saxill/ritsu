@@ -29,7 +29,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
             "Module32FirstW", "Module32NextW", "MultiByteToWideChar", "QueryPerformanceCounter", "SetLastError",
             "SetThreadStackGuarantee", "Sleep", "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue", "UnmapViewOfFile",
             "WaitForSingleObject", "WaitForSingleObjectEx", "WideCharToMultiByte", "WriteConsoleW", "WriteFile",
-            "WriteFileEx", "SleepEx", "CreateMutexA", "ReleaseMutex", "lstrlenW",
+            "WriteFileEx", "SleepEx", "CreateWaitableTimerExW", "SetWaitableTimer", "CreateMutexA", "ReleaseMutex", "lstrlenW",
             // Files, folders, time and threads.
             "AcquireSRWLockExclusive", "AcquireSRWLockShared", "CancelIo", "CopyFileExW", "CreateDirectoryW",
             "CreateEventW", "CreateHardLinkW", "CreateSymbolicLinkW", "CreateThread", "DeleteFileW", "DeviceIoControl",
@@ -66,7 +66,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
 ];
 
 fn main() {
-    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "http.rs", "json.rs", "pool.rs", "start.rs", "values.rs"] {
+    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "agent.rs", "guard.rs", "http.rs", "json.rs", "pool.rs", "serve.rs", "start.rs", "tools.rs", "values.rs"] {
         println!("cargo:rerun-if-changed=runtime/{part}");
     }
     println!("cargo:rerun-if-changed=build.rs");

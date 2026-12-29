@@ -1,0 +1,299 @@
+//! Agents, against a fake model that runs inside the test. No key is needed
+//! and nothing is paid for.
+mod common;
+
+use std::sync::{Arc, Mutex};
+
+use common::{Ran, Request, answer, run, serve};
+
+/// A model that gives these answers, one after another, and keeps what it was asked.
+struct Model {
+    site: String,
+    asked: Arc<Mutex<Vec<Request>>>,
+}
+
+impl Model {
+    fn answers(replies: &[String]) -> Model {
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (seen, replies) = (asked.clone(), replies.to_vec());
+        let port = serve(move |request| {
+            let mut seen = seen.lock().unwrap();
+            seen.push(request);
+            replies.get(seen.len() - 1).cloned().unwrap_or_else(|| answer("500 Too many questions", "", "{}"))
+        });
+        Model { site: format!("http://127.0.0.1:{port}"), asked }
+    }
+
+    fn run(&self, code: &str) -> Ran {
+        run(code, &[("ANTHROPIC_BASE_URL", &self.site), ("ANTHROPIC_API_KEY", "test-key")])
+    }
+
+    fn output(&self, code: &str) -> String {
+        let ran = self.run(code);
+        assert_eq!(ran.status, Some(0), "{}", ran.err);
+        ran.out
+    }
+
+    fn bodies(&self) -> Vec<String> {
+        self.asked.lock().unwrap().iter().map(|r| r.body.clone()).collect()
+    }
+}
+
+/// What the model says, as the API sends it.
+fn says(stop: &str, content: &str) -> String {
+    answer("200 OK", "", &format!(r#"{{"id":"msg_1","type":"message","role":"assistant","content":{content},"stop_reason":"{stop}"}}"#))
+}
+
+fn text(text: &str) -> String {
+    says("end_turn", &format!(r#"[{{"type":"text","text":"{text}"}}]"#))
+}
+
+const HELPER: &str = r#"
+tool weather(city is str) -> str:
+    "Current weather for a city."
+    if city == "Atlantis":
+        x = [1]
+        print(x[5])
+    return city + ": 31"
+
+agent helper:
+    "You plan days out."
+    model: "claude-opus-5-6"
+    tools: [weather]
+"#;
+
+const START: &str = concat!(
+    r#"{"model": "claude-opus-5-6", "max_tokens": 16000, "system": "You plan days out.", "#,
+    r#""tools": [{"name": "weather", "description": "Current weather for a city.", "input_schema": "#,
+    r#"{"type": "object", "properties": {"city": {"type": "string"}}, "required": ["city"], "additionalProperties": false}}], "#,
+    r#""cache_control": {"type": "ephemeral"}, "fallbacks": "default", "messages": "#,
+    r#"[{"role": "user", "content": "Umbrella in \"Delhi\"?"}"#
+);
+
+#[test]
+fn an_agent_uses_its_tool_and_answers() {
+    // Spaces and fields that Ritsu knows nothing about have to come back untouched.
+    let used = r#"[{"type":"thinking","thinking":"","signature":"sig=="}, {"type":"tool_use", "id":"t1","name":"weather","input":{"city":"Delhi"},"new":[1.0]}]"#;
+    let model = Model::answers(&[says("tool_use", used), text("No, it is 31.")]);
+    let code = format!("{HELPER}\nprint(helper.ask(\"Umbrella in \\\"Delhi\\\"?\"))\n");
+    assert_eq!(model.output(&code), "No, it is 31.\n");
+    let result = r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Delhi: 31"}]}"#;
+    let bodies = model.bodies();
+    assert_eq!(bodies[0], format!("{START}]}}"));
+    assert_eq!(bodies[1], format!("{START}, {{\"role\": \"assistant\", \"content\": {used}}}, {result}]}}"));
+    assert_eq!(bodies.len(), 2);
+    for request in model.asked.lock().unwrap().iter() {
+        assert_eq!(request.line, "POST /v1/messages HTTP/1.1");
+        assert_eq!(request.header("x-api-key"), Some("test-key"));
+        assert_eq!(request.header("anthropic-version"), Some("2026-10-21"));
+        assert_eq!(request.header("anthropic-beta"), Some("server-side-fallback-2026-07-01"));
+        assert_eq!(request.header("content-type"), Some("application/json"));
+    }
+}
+
+/// The model hears what went wrong and can try something else. The person who
+/// runs the program sees it too.
+#[test]
+fn a_tool_that_fails_does_not_end_the_program() {
+    let used = concat!(
+        r#"[{"type":"tool_use","id":"a","name":"weather","input":{"city":"Atlantis"}},"#,
+        r#"{"type":"tool_use","id":"b","name":"weather","input":{"town":"Leh"}},"#,
+        r#"{"type":"tool_use","id":"c","name":"wether","input":{}},"#,
+        r#"{"type":"tool_use","id":"d","name":"weather","input":{"city":"Leh"}}]"#
+    );
+    let model = Model::answers(&[says("tool_use", used), text("ok")]);
+    // The failed tool leaves behind what it was working on, so memory is not compared.
+    let ran = common::program(&format!("{HELPER}\nprint(helper.ask(\"x\"))\n"))
+        .envs([("ANTHROPIC_BASE_URL", model.site.as_str()), ("ANTHROPIC_API_KEY", "k")])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&ran.stdout), "ok\n");
+    let said = String::from_utf8_lossy(&ran.stderr).into_owned();
+    assert!(said.starts_with("line 6: position 5 is outside a list of 1\n"), "{said}");
+    let results = concat!(
+        r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "position 5 is outside a list of 1", "is_error": true}, "#,
+        r#"{"type": "tool_result", "tool_use_id": "b", "content": "the inputs are wrong: the JSON has no \"city\"", "is_error": true}, "#,
+        r#"{"type": "tool_result", "tool_use_id": "c", "content": "there is no tool called \"wether\"", "is_error": true}, "#,
+        r#"{"type": "tool_result", "tool_use_id": "d", "content": "Leh: 31"}]}]}"#
+    );
+    let last = model.bodies().pop().unwrap();
+    assert!(last.ends_with(results), "{last}");
+}
+
+#[test]
+fn inputs_and_results_of_every_kind_reach_the_tool() {
+    let code = r#"
+group City(name is str, temps is list[float])
+
+tool mix(n is int, x is float, yes is bool, cities is list[City], at is (lat is float, lon is float)) -> list[City]:
+    "Mixes"
+    "everything."
+    cities.add(City((n -> str) + (yes -> str), [x, at.lat, at.lon]))
+    return cities
+
+tool count(n is int) -> int:
+    "Counts."
+    return n + 1
+
+tool nothing():
+    "Does nothing."
+    print("ran")
+
+agent a:
+    model: "claude-haiku-4-5"
+    tools: [mix, count, nothing]
+
+print(a.ask("go"))
+"#;
+    let used = concat!(
+        r#"[{"type":"tool_use","id":"1","name":"mix","input":{"n":7,"x":1,"yes":true,"cities":[{"name":"Leh","temps":[2.5]}],"at":{"lat":1.5,"lon":-2}}},"#,
+        r#"{"type":"tool_use","id":"2","name":"count","input":{"n":41}},{"type":"tool_use","id":"3","name":"nothing","input":{}}]"#
+    );
+    let model = Model::answers(&[says("tool_use", used), text("ok")]);
+    assert_eq!(model.output(code), "ran\nok\n");
+    let bodies = model.bodies();
+    let city = r#"{"type": "object", "properties": {"name": {"type": "string"}, "temps": {"type": "array", "items": {"type": "number"}}}, "required": ["name", "temps"], "additionalProperties": false}"#;
+    let at = r#"{"type": "object", "properties": {"lat": {"type": "number"}, "lon": {"type": "number"}}, "required": ["lat", "lon"], "additionalProperties": false}"#;
+    let start = format!(
+        concat!(
+            r#"{{"model": "claude-haiku-4-5", "max_tokens": 16000, "tools": [{{"name": "mix", "description": "Mixes\neverything.", "input_schema": "#,
+            r#"{{"type": "object", "properties": {{"n": {{"type": "integer"}}, "x": {{"type": "number"}}, "yes": {{"type": "boolean"}}, "#,
+            r#""cities": {{"type": "array", "items": {}}}, "at": {}}}, "required": ["n", "x", "yes", "cities", "at"], "additionalProperties": false}}}}, "#,
+            r#"{{"name": "count", "description": "Counts.", "input_schema": {{"type": "object", "properties": {{"n": {{"type": "integer"}}}}, "required": ["n"], "additionalProperties": false}}}}, "#,
+            r#"{{"name": "nothing", "description": "Does nothing.", "input_schema": {{"type": "object", "properties": {{}}, "additionalProperties": false}}}}], "#,
+            r#""cache_control": {{"type": "ephemeral"}}, "messages": [{{"role": "user", "content": "go"}}"#
+        ),
+        city, at
+    );
+    assert_eq!(bodies[0], format!("{start}]}}"));
+    let results = concat!(
+        r#"[{"type": "tool_result", "tool_use_id": "1", "content": "[{\"name\": \"Leh\", \"temps\": [2.5]}, {\"name\": \"7True\", \"temps\": [1.0, 1.5, -2.0]}]"}, "#,
+        r#"{"type": "tool_result", "tool_use_id": "2", "content": "42"}, {"type": "tool_result", "tool_use_id": "3", "content": "done"}]}]}"#
+    );
+    assert!(bodies[1].ends_with(results), "{}", bodies[1]);
+}
+
+const PLAIN: &str = "agent a:\n    model: \"claude-haiku-5-5\"\n\n";
+
+#[test]
+fn an_agent_without_tools_just_answers() {
+    let model = Model::answers(&[says("end_turn", r#"[{"type":"thinking","thinking":"hm"},{"type":"text","text":"caf\u00e9 "},{"type":"text","text":"😀\n"}]"#)]);
+    let code = format!("{PLAIN}func ask(what is str):\n    return a.ask(what)\nprint(ask(\"é?\"))\n");
+    assert_eq!(model.output(&code), "café 😀\n\n");
+    assert_eq!(model.bodies(), [r#"{"model": "claude-haiku-5-5", "max_tokens": 16000, "messages": [{"role": "user", "content": "é?"}]}"#]);
+    assert_eq!(model.asked.lock().unwrap()[0].header("anthropic-beta"), None);
+}
+
+#[test]
+fn an_answer_can_be_turned_into_a_type() {
+    let model = Model::answers(&[
+        text(r#"{\"name\": \"Leh\", \"temp\": 3}"#),
+        text(r#"{\"answer\": [\"a\", \"b\"]}"#),
+        text(r#"{\"answer\": true}"#),
+        text(r#"{\"answer\": 12}"#),
+    ]);
+    let code = "group City(name is str, temp is int)\ncity = a.ask(\"1\") -> City\nprint(city.name, city.temp)\nfor x in (a.ask(\"2\") -> list[str]):\n    print(x)\nif a.ask(\"3\") -> bool:\n    print((a.ask(\"4\") -> int) + 1)\n";
+    assert_eq!(model.output(&format!("{PLAIN}{code}")), "Leh 3\na\nb\n13\n");
+    let wanted = |schema: &str| {
+        format!(r#""output_config": {{"format": {{"type": "json_schema", "schema": {{"type": "object", "properties": {schema}, "additionalProperties": false}}}}}}, "messages""#)
+    };
+    let bodies = model.bodies();
+    for (body, schema) in bodies.iter().zip([
+        r#"{"name": {"type": "string"}, "temp": {"type": "integer"}}, "required": ["name", "temp"]"#,
+        r#"{"answer": {"type": "array", "items": {"type": "string"}}}, "required": ["answer"]"#,
+        r#"{"answer": {"type": "boolean"}}, "required": ["answer"]"#,
+        r#"{"answer": {"type": "integer"}}, "required": ["answer"]"#,
+    ]) {
+        assert!(body.contains(&wanted(schema)), "{body}");
+    }
+}
+
+#[test]
+fn a_long_turn_is_continued() {
+    let model = Model::answers(&[says("pause_turn", r#"[{"type":"text","text":"wait"}]"#), text("done")]);
+    assert_eq!(model.output(&format!("{PLAIN}print(a.ask(\"q\"))\n")), "done\n");
+    let end = r#"[{"role": "user", "content": "q"}, {"role": "assistant", "content": [{"type":"text","text":"wait"}]}]}"#;
+    assert!(model.bodies()[1].ends_with(end), "{}", model.bodies()[1]);
+}
+
+/// When another model takes over, what the first one was thinking may not be sent back.
+#[test]
+fn a_turn_that_another_model_took_over_is_sent_back_the_right_way() {
+    let block = |kind: &str, rest: &str| format!(r#"{{"type":"{kind}"{rest}}}"#);
+    let use_tool = |id: &str| block("tool_use", &format!(r#","id":"{id}","name":"weather","input":{{"city":"{id}"}}"#));
+    let (said, switch, thought) = (block("text", r#","text":"so""#), block("fallback", r#","to":{"model":"m"}"#), block("thinking", r#","signature":"2""#));
+    let content = format!("[{},{},{said},{switch},{thought},{}]", block("thinking", r#","signature":"1""#), use_tool("old"), use_tool("new"));
+    let model = Model::answers(&[says("tool_use", &content), text("ok")]);
+    assert_eq!(model.output(&format!("{HELPER}\nprint(helper.ask(\"q\"))\n")), "ok\n");
+    let want = format!(
+        r#"{{"role": "assistant", "content": [{said}, {switch}, {thought}, {}]}}, {{"role": "user", "content": [{{"type": "tool_result", "tool_use_id": "new", "content": "new: 31"}}]}}]}}"#,
+        use_tool("new")
+    );
+    assert!(model.bodies()[1].ends_with(&want), "{}", model.bodies()[1]);
+}
+
+#[test]
+fn a_busy_model_is_asked_again() {
+    let busy = |headers: &str| answer("529 Overloaded", headers, r#"{"type":"error","error":{"type":"overloaded_error","message":"Overloaded"}}"#);
+    let model = Model::answers(&[busy(""), busy("Retry-After: 0\r\n"), text("hi")]);
+    assert_eq!(model.output(&format!("{PLAIN}print(a.ask(\"q\"))\n")), "hi\n");
+    let bodies = model.bodies();
+    assert!(bodies.len() == 3 && bodies.iter().all(|b| *b == bodies[0]), "{bodies:?}");
+}
+
+/// What the first line of the message is, and how often the model was asked.
+#[test]
+fn trouble_with_the_model_is_explained() {
+    let wrong = |status: &str, headers: &str, kind: &str, message: &str, more: &str| {
+        answer(status, headers, &format!(r#"{{"type":"error","error":{{"type":"{kind}","message":"{message}"{more}}}}}"#))
+    };
+    let refused = answer("200 OK", "", r#"{"content":[],"stop_reason":"refusal","stop_details":{"category":"cyber"}}"#);
+    let limit = r#","details":{"error_code":"enforced_spend_limit_reached"}"#;
+    let odd = says("schema_enforcement_failed", "[]");
+    let cases = [
+        (vec![wrong("401 Unauthorized", "", "authentication_error", "invalid x-api-key", "")], 1, "Claude answered 401: invalid x-api-key. Check the key in ANTHROPIC_API_KEY"),
+        (vec![wrong("404 Not Found", "", "not_found_error", "model: claude-x", "")], 1, "Claude answered 404: model: claude-x"),
+        (vec![wrong("429 Too Many Requests", "", "rate_limit_error", "Spend limit reached", limit)], 1, "Claude answered 429: Spend limit reached"),
+        (vec![wrong("429 Too Many Requests", "Retry-After: 900\r\n", "rate_limit_error", "Slow down", "")], 1, "Claude answered 429: Slow down"),
+        (vec![refused], 1, "the model declined to answer this (cyber)"),
+        (vec![says("max_tokens", r#"[{"type":"text","text":"half"}]"#)], 1, "the answer was too long, so it was cut off"),
+        (vec![odd.clone(), odd], 2, "the model could not give its answer in the wanted form"),
+        (vec![answer("200 OK", "", "<html>")], 1, "Claude's answer makes no sense: this JSON is broken at letter 1: expected a value"),
+        (vec![answer("200 OK", "", r#"{"content":[]}"#)], 1, "Claude's answer makes no sense: it does not say why it stopped"),
+    ];
+    for (replies, times, want) in cases {
+        let model = Model::answers(&replies);
+        let ran = model.run(&format!("{PLAIN}print(a.ask(\"q\"))\n"));
+        assert_eq!((ran.status, ran.out.as_str(), ran.err.lines().next().unwrap_or("")), (Some(1), "", format!("line 4: {want}").as_str()));
+        assert_eq!(model.bodies().len(), times, "{want}");
+    }
+}
+
+#[test]
+fn a_missing_key_and_an_empty_question_are_explained() {
+    let code = format!("{PLAIN}print(a.ask(env(\"Q\")))\n");
+    let ran = run(&code, &[("Q", "hello")]);
+    assert_eq!((ran.status, ran.err.as_str()), (Some(1), "line 4: an agent needs a key for Claude. Put yours in ANTHROPIC_API_KEY; it is made at https://platform.claude.com\n"));
+    let ran = run(&code, &[("Q", " "), ("ANTHROPIC_API_KEY", "k")]);
+    assert_eq!((ran.status, ran.err.as_str()), (Some(1), "line 4: there is nothing to ask; this text is empty\n"));
+}
+
+/// The key goes to the address that was set and nowhere else.
+#[test]
+fn the_key_does_not_follow_a_moved_address() {
+    let other = Model::answers(&[text("stolen")]);
+    let model = Model::answers(&[answer("307 Temporary Redirect", &format!("Location: {}/v1/messages\r\n", other.site), "")]);
+    let ran = model.run(&format!("{PLAIN}print(a.ask(\"q\"))\n"));
+    assert_eq!((ran.status, ran.err.as_str()), (Some(1), "line 4: Claude answered 307: Temporary Redirect\n"));
+    assert!(other.bodies().is_empty());
+}
+
+/// A model that never stops using tools would cost money for ever.
+#[test]
+fn an_agent_gives_up_in_the_end() {
+    let again = says("tool_use", r#"[{"type":"tool_use","id":"t","name":"weather","input":{"city":"x"}}]"#);
+    let model = Model::answers(&vec![again; 60]);
+    let ran = model.run(&format!("{HELPER}\nprint(helper.ask(\"q\"))\n"));
+    assert_eq!((ran.status, ran.err.as_str()), (Some(1), "line 14: helper asked for tools 50 times without coming to an answer\n"));
+    assert_eq!(model.bodies().len(), 50);
+}

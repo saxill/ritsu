@@ -1,95 +1,13 @@
 //! Web requests, against small servers that run inside the test.
-use std::io::{BufRead, BufReader, Read, Write};
+mod common;
+
 use std::net::TcpListener;
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::{fs, thread};
+use std::thread;
 
-struct Request {
-    line: String,
-    headers: Vec<String>,
-    body: String,
-}
-
-impl Request {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find_map(|h| {
-            let (n, v) = h.split_once(':')?;
-            n.eq_ignore_ascii_case(name).then(|| v.trim())
-        })
-    }
-}
-
-fn read(stream: &mut impl Read) -> Option<Request> {
-    let mut reader = BufReader::new(stream);
-    let mut lines = Vec::new();
-    loop {
-        let mut line = String::new();
-        if reader.read_line(&mut line).ok()? == 0 {
-            return None;
-        }
-        let line = line.trim_end().to_string();
-        if line.is_empty() {
-            break;
-        }
-        lines.push(line);
-    }
-    let mut request = Request { line: lines.remove(0), headers: lines, body: String::new() };
-    let length = request.header("content-length").map_or(0, |l| l.parse().unwrap());
-    let mut body = vec![0; length];
-    reader.read_exact(&mut body).ok()?;
-    request.body = String::from_utf8(body).unwrap();
-    Some(request)
-}
-
-fn answer(status: &str, headers: &str, body: &str) -> String {
-    format!("HTTP/1.1 {status}\r\n{headers}Content-Length: {}\r\n\r\n{body}", body.len())
-}
-
-/// Answer every request with `respond`. Gives back the port.
-fn serve(respond: impl Fn(Request) -> String + Send + 'static) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = listener.local_addr().unwrap().port();
-    thread::spawn(move || {
-        for stream in listener.incoming() {
-            let mut stream = stream.unwrap();
-            if let Some(request) = read(&mut stream) {
-                let _ = stream.write_all(respond(request).as_bytes());
-            }
-        }
-    });
-    port
-}
-
-struct Ran {
-    status: Option<i32>,
-    out: String,
-    err: String,
-}
-
-fn run(code: &str, variables: &[(&str, &str)]) -> Ran {
-    static NEXT: AtomicUsize = AtomicUsize::new(0);
-    let name = format!("http{}", NEXT.fetch_add(1, Ordering::Relaxed));
-    let base: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let (source, exe) = (base.with_extension("rit"), base.with_extension("exe"));
-    fs::write(&source, code).unwrap();
-    let built = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("build").arg(&source).arg("-o").arg(&exe).output().unwrap();
-    assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
-    let mut command = Command::new(&exe);
-    for name in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "all_proxy", "ALL_PROXY", "no_proxy", "NO_PROXY", "SSL_CERT_FILE"] {
-        command.env_remove(name);
-    }
-    let done = command.env("RITSU_MEMORY", "1").envs(variables.iter().copied()).output().unwrap();
-    let text = |b: &[u8]| String::from_utf8_lossy(b).into_owned();
-    let ran = Ran { status: done.status.code(), out: text(&done.stdout), err: text(&done.stderr) };
-    if ran.status == Some(0) {
-        let counts: Vec<&str> = ran.err.trim().split(' ').collect();
-        assert_eq!(counts[1], counts[3], "leaked: {}", ran.err);
-    }
-    ran
-}
+use common::{answer, read, run, serve};
 
 fn output(code: &str, port: u16) -> String {
     let ran = run(code, &[("SITE", &format!("http://localhost:{port}"))]);

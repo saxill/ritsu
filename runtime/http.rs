@@ -15,17 +15,16 @@ use crate::fail;
 use crate::values::{List, Str, items, new_text, rt_record_new, text};
 
 const CONNECT: Duration = Duration::from_secs(10);
-/// AI models can think for a while before they answer.
 const WAIT: Duration = Duration::from_secs(300);
 const MOST_MOVES: usize = 10;
 const BIGGEST: u64 = 1 << 30;
 
-type Headers = Vec<(String, String)>;
+pub type Headers = Vec<(String, String)>;
 
-struct Answer {
-    status: u16,
-    reason: String,
-    body: String,
+pub struct Answer {
+    pub status: u16,
+    pub reason: String,
+    pub body: String,
 }
 
 /// Mistakes in the program itself, as opposed to trouble on the way.
@@ -117,11 +116,18 @@ unsafe fn ask(method: &str, url: &str, headers: *const List, body: Option<&str>,
     follow(method, Address::read(url).map_err(Mistake)?, given, body)
 }
 
+/// Send something to exactly this address, also if it says to go elsewhere.
+/// Gives back the answer and its headers, or what went wrong on the way.
+pub fn post(url: &str, headers: &Headers, body: &str, wait: Duration) -> std::result::Result<(Answer, Headers), String> {
+    let sent = Address::read(url).map_err(Mistake).and_then(|address| send("POST", &address, headers, Some(body), wait));
+    sent.map_err(|(Mistake(why) | OnTheWay(why))| why)
+}
+
 fn has(headers: &Headers, name: &str) -> bool {
     find(headers, name).is_some()
 }
 
-fn find<'a>(headers: &'a Headers, name: &str) -> Option<&'a str> {
+pub fn find<'a>(headers: &'a Headers, name: &str) -> Option<&'a str> {
     headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
 }
 
@@ -220,7 +226,7 @@ fn follow(method: &str, mut address: Address, mut headers: Headers, mut body: Op
     let mut method = method;
     let first = address.host.clone();
     for _ in 0..=MOST_MOVES {
-        let (answer, answered) = send(method, &address, &headers, body)?;
+        let (answer, answered) = send(method, &address, &headers, body, WAIT)?;
         let to = match (answer.status, find(&answered, "location")) {
             (301 | 302 | 303 | 307 | 308, Some(to)) => to,
             _ => return Ok(answer),
@@ -244,7 +250,7 @@ fn follow(method: &str, mut address: Address, mut headers: Headers, mut body: Op
     Err(OnTheWay(format!("{first} keeps sending this request somewhere else")))
 }
 
-fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>) -> Result<(Answer, Headers)> {
+fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>, wait: Duration) -> Result<(Answer, Headers)> {
     let proxy = proxy_for(address)?;
     let target = match &proxy {
         // A proxy needs to know the whole address; with https it only passes bytes on.
@@ -280,7 +286,7 @@ fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>) 
     message.push_str(body.unwrap_or(""));
 
     let trouble = |e: io::Error| OnTheWay(format!("could not reach {}: {}", address.host, reason(&e)));
-    let stream = connect(address, proxy.as_ref())?;
+    let stream = connect(address, proxy.as_ref(), wait)?;
     let mut reader = BufReader::new(stream);
     // A site may answer, and hang up, before it has read everything.
     let sent = reader.get_mut().write_all(message.as_bytes()).and_then(|()| reader.get_mut().flush());
@@ -334,7 +340,7 @@ impl Write for Stream {
     }
 }
 
-fn connect(address: &Address, proxy: Option<&Proxy>) -> Result<Stream> {
+fn connect(address: &Address, proxy: Option<&Proxy>, wait: Duration) -> Result<Stream> {
     let (host, port) = proxy.map_or((&address.host, address.port), |p| (&p.host, p.port));
     let trouble = |e: io::Error| OnTheWay(format!("could not reach {host}: {}", reason(&e)));
     let bare = host.trim_matches(['[', ']']);
@@ -354,7 +360,7 @@ fn connect(address: &Address, proxy: Option<&Proxy>) -> Result<Stream> {
     }
     let Some(mut stream) = found else { return Err(trouble(last)) };
     let _ = stream.set_nodelay(true);
-    stream.set_read_timeout(Some(WAIT)).and_then(|()| stream.set_write_timeout(Some(WAIT))).map_err(trouble)?;
+    stream.set_read_timeout(Some(wait)).and_then(|()| stream.set_write_timeout(Some(wait))).map_err(trouble)?;
     if !address.secure {
         return Ok(Stream::Plain(stream));
     }

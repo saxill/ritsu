@@ -1,0 +1,2 @@
+tool weather(city is str) -> str:
+    return city

@@ -1,0 +1,39 @@
+line 6: say what "weather" does on its first line, like: "Current weather for a city."
+  tool weather(city is str) -> str:
+  ^^^^
+
+line 9: an AI can only use names made of a-z, 0-9 and _, so give "städte" another name
+  tool städte() -> str:
+  ^^^^
+
+line 13: a "Node" can hold another "Node", and an AI can't be told how to make one; give "grow" something simpler
+  tool grow(node is Node) -> int:
+  ^^^^
+
+line 23: "size" is a func; start it with "tool" instead, so that an AI can use it
+      tools: [size, nws, news, news]
+              ^^^^
+
+line 23: there is no tool called "nws". Did you mean "news"?
+      tools: [size, nws, news, news]
+                    ^^^
+
+line 23: "news" is in this list twice
+      tools: [size, nws, news, news]
+                               ^^^^
+
+line 25: an agent has no "tell"; ask it something with helper.ask("...")
+  helper.tell("hi")
+         ^^^^
+
+line 26: "helper" is an agent; ask it something with helper.ask("...")
+  print(helper)
+        ^^^^^^
+
+line 27: "ask" needs text, not an int
+  helper.ask(5)
+             ^
+
+line 29: a program has one "serve"; put all its tools in that one
+  serve [weather]
+  ^^^^^

@@ -42,6 +42,11 @@ pub fn warnings(program: &Program) -> Vec<Error> {
     found
 }
 
+/// Whether a runtime function does something that can be noticed outside the program.
+fn acts_outside(name: &str) -> bool {
+    name.starts_with("rt_http") || matches!(name, "rt_agent_ask" | "rt_serve")
+}
+
 /// Which functions print something or use the web, themselves or through others.
 fn effects(program: &Program) -> Vec<bool> {
     let mut out = vec![false; program.funcs.len()];
@@ -54,7 +59,7 @@ fn effects(program: &Program) -> Vec<bool> {
                     e.visit(&mut |e| {
                         match &e.kind {
                             ExprKind::Call(other, _) => out[index] |= before[*other],
-                            ExprKind::Runtime(name, ..) => out[index] |= name.starts_with("rt_http"),
+                            ExprKind::Runtime(name, ..) => out[index] |= acts_outside(name),
                             _ => {}
                         }
                     });
@@ -224,7 +229,7 @@ fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Erro
             value.visit(&mut |e| {
                 acts |= match &e.kind {
                     ExprKind::Call(..) | ExprKind::Pop(_) => true,
-                    ExprKind::Runtime(name, ..) => name.starts_with("rt_http"),
+                    ExprKind::Runtime(name, ..) => acts_outside(name),
                     _ => false,
                 }
             });

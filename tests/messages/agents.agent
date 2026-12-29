@@ -1,0 +1,10 @@
+6:1 weather needs a first line of text saying what it does
+9:1 städte: only a-z 0-9 _ for AI
+13:1 Node holds Node; too deep for AI
+23:13 size: func -> tool
+23:19 unknown tool nws -> news
+23:30 news twice
+25:8 helper.tell -> helper.ask
+26:7 helper -> helper.ask(...)
+27:12 ask needs str, got int
+29:1 serve twice

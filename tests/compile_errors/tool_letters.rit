@@ -1,0 +1,3 @@
+tool météo(city is str) -> str:
+    "Weather."
+    return city

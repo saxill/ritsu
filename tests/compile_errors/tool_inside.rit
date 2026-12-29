@@ -1,0 +1,3 @@
+if True:
+    tool weather(city is str):
+        "Weather."

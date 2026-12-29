@@ -437,12 +437,7 @@ unsafe fn copy(word: u64, kind: &Kind) -> u64 {
 pub unsafe fn free(word: u64, kind: &Kind) {
     unsafe {
         match kind.tag {
-            3 => {
-                let at = word as *mut Str;
-                if (*at).room != 0 {
-                    free_text(at);
-                }
-            }
+            3 => free_str(word as *mut Str),
             4 => {
                 let list = (word as *mut List).read();
                 let items = Vec::from_raw_parts(list.data, list.len, list.room);
@@ -458,11 +453,27 @@ pub unsafe fn free(word: u64, kind: &Kind) {
                 for i in 0..kind.fields {
                     free(*at.add(i), kind.field_kind(i));
                 }
-                FREED += 1;
-                give(at.cast(), record_size(kind.fields));
+                free_record(at, kind.fields);
             }
             _ => {}
         }
+    }
+}
+
+/// Free a text, unless it is part of the program.
+pub unsafe fn free_str(at: *mut Str) {
+    unsafe {
+        if (*at).room != 0 {
+            free_text(at);
+        }
+    }
+}
+
+/// Free a record, but not what is in it.
+pub unsafe fn free_record(at: *mut u64, fields: usize) {
+    unsafe {
+        FREED += 1;
+        give(at.cast(), record_size(fields));
     }
 }
 
@@ -534,12 +545,12 @@ pub unsafe extern "C" fn rt_same(a: u64, b: u64, kind: &Kind) -> u8 {
 pub unsafe extern "C" fn rt_print_value(word: u64, kind: &Kind) {
     let mut out = String::new();
     unsafe { show(word, kind, &mut out) };
-    print!("{out}");
+    say!("{out}");
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_print_str(at: *const Str) {
-    print!("{}", unsafe { text(at) });
+    say!("{}", unsafe { text(at) });
 }
 
 /// Called when the program ends normally. RITSU_MEMORY=1 reports what was used.

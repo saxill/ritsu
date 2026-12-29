@@ -1,0 +1,3 @@
+warning, line 8: this line does nothing, because its result is not used
+      n + n
+      ^

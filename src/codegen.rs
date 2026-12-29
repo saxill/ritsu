@@ -86,6 +86,9 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
         Some(types::I64),
     ),
     ("rt_print_value", &[types::I64, types::I64], None),
+    ("rt_agent_ask", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_serving", &[], None),
+    ("rt_serve", &[types::I64], Some(types::I64)),
 ];
 
 /// The offsets of a list's parts. Must match `List` in runtime/values.rs.
@@ -229,6 +232,35 @@ impl Shared<'_> {
     }
 }
 
+impl Shared<'_> {
+    /// Describe an agent to the runtime. Must match `Agent` in runtime/tools.rs.
+    fn agent(&mut self, index: usize, answer: Option<&Type>) -> DataId {
+        let program = self.program;
+        let agent = &program.agents[index];
+        let mut addresses = vec![(0, self.text(&agent.name)), (8, self.text(&agent.about)), (16, self.text(&agent.model))];
+        if let Some(ty) = answer {
+            addresses.push((24, self.kind(ty)));
+        }
+        let mut data = DataDescription::new();
+        let mut bytes = vec![0u8; 40 + 32 * agent.tools.len()];
+        bytes[32..40].copy_from_slice(&(agent.tools.len() as u64).to_le_bytes());
+        data.define(bytes.into_boxed_slice());
+        for (i, tool) in agent.tools.iter().enumerate() {
+            let (tool, at) = (&program.tools[*tool], 40 + 32 * i);
+            addresses.push((at, self.text(&tool.name)));
+            addresses.push((at + 8, self.text(&tool.about)));
+            addresses.push((at + 16, self.kind(&tool.input)));
+            let run = self.module.declare_func_in_data(self.funcs[tool.run], &mut data);
+            data.write_function_addr(at as u32 + 24, run);
+        }
+        for (at, target) in addresses {
+            let target = self.module.declare_data_in_data(target, &mut data);
+            data.write_data_addr(at as u32, target, 0);
+        }
+        self.data(&mut data)
+    }
+}
+
 fn signature(module: &ObjectModule, inputs: &[types::Type], output: Option<types::Type>) -> Signature {
     let mut sig = module.make_signature();
     // The runtime expects a bool to fill its register; Cranelift leaves the
@@ -291,6 +323,9 @@ fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Conte
     let mut body = Body { shared, builder, f, vars, loops: Vec::new(), looked_at: Vec::new(), is_main, repeated: false };
     if is_main {
         body.call_runtime("rt_start", &[]);
+        if body.shared.program.serves {
+            body.call_runtime("rt_serving", &[]);
+        }
     }
     if !body.block(&f.body) {
         if is_main || f.returns.is_none() {
@@ -1145,6 +1180,10 @@ impl Body<'_, '_, '_> {
                 let found = self.call_runtime("rt_list_contains", &[vals[1].word, word, kind]).unwrap();
                 self.done(&exprs, &vals);
                 found
+            }
+            ExprKind::Agent(index, answer) => {
+                let id = self.shared.agent(*index, answer.as_ref());
+                self.data(id)
             }
             ExprKind::Runtime(name, args, with_line) => {
                 let exprs: Vec<&Expr> = args.iter().collect();

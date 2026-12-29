@@ -1,0 +1,6 @@
+tool weather(city is str) -> str:
+    "Current weather."
+    return city
+
+agent helper:
+    tools: [weather]

@@ -57,6 +57,9 @@ pub enum ExprKind {
     In(Box<Expr>, Box<Expr>),
     /// A runtime function that only reads its inputs. The flag adds the line number.
     Runtime(&'static str, Vec<Expr>, bool),
+    /// The description of one of the program's agents, for the runtime, and
+    /// the type its answer has to have if that is not text.
+    Agent(usize, Option<Type>),
 }
 
 #[derive(Debug)]
@@ -116,9 +119,33 @@ pub struct Func {
 
 pub type Records = HashMap<String, Vec<(String, Type)>>;
 
+/// A function that an AI model can use.
+#[derive(Debug)]
+pub struct Tool {
+    pub name: String,
+    pub about: String,
+    /// A group with everything the tool needs.
+    pub input: Type,
+    /// The function that takes such a group and gives back text.
+    pub run: usize,
+}
+
+/// A model and the tools it can use. "serve" is one too, without a model.
+#[derive(Debug)]
+pub struct Agent {
+    pub name: String,
+    pub about: String,
+    pub model: String,
+    pub tools: Vec<usize>,
+}
+
 pub struct Program {
     pub records: Records,
     pub funcs: Vec<Func>,
+    pub tools: Vec<Tool>,
+    pub agents: Vec<Agent>,
+    /// Talks to an AI app over its normal output, so nothing else may go there.
+    pub serves: bool,
     pub main: Func,
 }
 
@@ -127,7 +154,7 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use ExprKind::*;
         match &self.kind {
-            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } => vec![],
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) => vec![],
             Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Reverse(a) | Pop(a) => vec![a],
             Best { list, .. } => vec![list],
             // Taking an item off first could free what "a" looks into.
@@ -140,7 +167,7 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use ExprKind::*;
         match &mut self.kind {
-            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } => vec![],
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) => vec![],
             Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Reverse(a) | Pop(a) => vec![a],
             Best { list, .. } => vec![list],
             // Taking an item off first could free what "a" looks into.

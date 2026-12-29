@@ -6,17 +6,21 @@ use crate::lexer::{Tok, Token};
 /// that all such lines are reported at once.
 pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
     let mut p = Parser { tokens, at: 0, named_types: Vec::new(), errors: Vec::new() };
-    let mut program = Program { records: Vec::new(), named_types: Vec::new(), funcs: Vec::new(), main: Vec::new() };
+    let mut program = Program { records: Vec::new(), named_types: Vec::new(), funcs: Vec::new(), agents: Vec::new(), main: Vec::new() };
     while p.peek() != &Tok::End {
         if p.peek() == &Tok::Dedent {
             // Left over from a block that was skipped.
             p.next();
             continue;
         }
-        let read = if p.peek() == &Tok::Sym("func") {
+        let read = if p.peek() == &Tok::Sym("func") || p.starts("tool") {
             p.func().map(|f| program.funcs.push(f))
         } else if p.starts("group") {
             p.record().map(|r| program.records.push(r))
+        } else if p.starts("agent") {
+            p.agent().map(|a| program.agents.push(a))
+        } else if p.is_serve() {
+            p.serve().map(|s| program.main.push(s))
         } else {
             p.stmt().map(|s| program.main.push(s))
         };
@@ -139,14 +143,128 @@ impl Parser {
         }
     }
 
+    /// Starts with "func" or "tool".
     fn func(&mut self) -> Result<Func> {
         let (line, col) = self.here();
-        self.expect("func")?;
+        let is_tool = self.next() != Tok::Sym("func");
         let name = self.name("a function name")?;
         let params = self.params()?;
         let returns = if self.eat("->") { Some(self.type_name()?) } else { None };
-        let body = self.block()?;
-        Ok(Func { name, params, returns, body, line, col })
+        self.open_block()?;
+        let about = self.about();
+        let body = self.lines();
+        Ok(Func { name, is_tool, about, params, returns, body, line, col })
+    }
+
+    /// Lines at the top of a block that are only text, joined together.
+    fn about(&mut self) -> String {
+        let mut lines = Vec::new();
+        while let (Tok::Str(text), Some(Tok::Newline)) = (self.peek().clone(), self.tokens.get(self.at + 1).map(|t| &t.tok)) {
+            self.next();
+            self.next();
+            lines.push(text);
+        }
+        lines.join("\n").trim().to_string()
+    }
+
+    /// agent helper:
+    ///     "What it is told first."
+    ///     model: "claude-opus-5-6"
+    ///     tools: [weather]
+    fn agent(&mut self) -> Result<Agent> {
+        let (line, col) = self.here();
+        self.next();
+        let name = self.name("a name for the agent")?;
+        self.open_block()?;
+        let mut agent = Agent { name, about: self.about(), model: String::new(), tools: Vec::new(), line, col };
+        let before = self.errors.len();
+        let mut seen = Vec::new();
+        while !matches!(self.peek(), Tok::Dedent | Tok::End) {
+            let read = self.agent_setting(&mut agent, &mut seen);
+            self.note(read);
+        }
+        if self.peek() == &Tok::Dedent {
+            self.next();
+        }
+        if agent.model.is_empty() && self.errors.len() == before {
+            let msg = format!("say which model \"{}\" uses, like model: \"claude-opus-5-6\"", agent.name);
+            // The block was read to its end, so there is nothing to skip.
+            self.errors.extend(err::<()>(line, col, msg).short("missing model: \"claude-opus-5-6\"").err());
+        }
+        Ok(agent)
+    }
+
+    fn agent_setting(&mut self, agent: &mut Agent, seen: &mut Vec<String>) -> Result<()> {
+        let (line, col) = self.here();
+        let word = self.name("\"model\" or \"tools\"")?;
+        if !matches!(word.as_str(), "model" | "tools") {
+            return err(line, col, format!("an agent has \"model\" and \"tools\", not \"{word}\""))
+                .short(format!("agent has model, tools; no {word}"));
+        }
+        if seen.contains(&word) {
+            return err(line, col, format!("this agent already has \"{word}\"")).short(format!("{word} twice"));
+        }
+        if !self.eat(":") {
+            return self.fail(format!("write \":\" after \"{word}\"")).short(format!("missing : after {word}"));
+        }
+        if word == "tools" {
+            agent.tools = self.tool_names()?;
+        } else {
+            match self.peek().clone() {
+                Tok::Str(model) if !model.trim().is_empty() => {
+                    self.next();
+                    agent.model = model.trim().to_string();
+                }
+                _ => {
+                    return err(line, col, "write the model as text, like model: \"claude-opus-5-6\"")
+                        .short("model: \"claude-opus-5-6\"");
+                }
+            }
+        }
+        seen.push(word);
+        self.end_line()
+    }
+
+    /// [weather, news]
+    fn tool_names(&mut self) -> Result<Vec<Named>> {
+        if !self.eat("[") {
+            return self.fail("write the tools in square brackets, like [weather]").short("tools go in [ ]");
+        }
+        let mut names = Vec::new();
+        while !self.eat("]") {
+            let (line, col) = self.here();
+            let name = self.name("the name of a tool")?;
+            names.push(Named { name, line, col });
+            if !self.eat(",") {
+                self.expect("]")?;
+                break;
+            }
+        }
+        Ok(names)
+    }
+
+    /// "serve [...]" and nothing after it. Otherwise "serve" is an ordinary
+    /// name, as in serve[0] = 1.
+    fn is_serve(&self) -> bool {
+        let rest = &self.tokens[self.at..];
+        if !matches!(rest, [Token { tok: Tok::Name(n), .. }, Token { tok: Tok::Sym("["), .. }, ..] if n == "serve") {
+            return false;
+        }
+        let end = rest.iter().position(|t| matches!(t.tok, Tok::Newline | Tok::End)).unwrap_or(rest.len());
+        let line = &rest[2..end];
+        let inside = line.split_last().filter(|(last, _)| last.tok == Tok::Sym("]"));
+        inside.is_some_and(|(_, inside)| !inside.iter().any(|t| matches!(t.tok, Tok::Sym("[" | "]" | "="))))
+    }
+
+    fn serve(&mut self) -> Result<Stmt> {
+        let (line, col) = self.here();
+        self.next();
+        let tools = self.tool_names()?;
+        if tools.is_empty() {
+            return err(line, col, "say which tools, like: serve [weather]").short("serve needs tools");
+        }
+        self.end_line()?;
+        Ok(Stmt { kind: StmtKind::Serve(tools), line, col })
     }
 
     /// This word followed by a name, as in "group City". On its own the word is
@@ -177,6 +295,9 @@ impl Parser {
             ("import" | "from", Some(Tok::Name(_))) => self.fail("there are no imports in Ritsu").short("no imports"),
             ("let" | "var" | "const", Some(Tok::Name(name))) => {
                 self.fail(format!("leave out \"{word}\"; write {name} = ...")).short(format!("drop {word}"))
+            }
+            ("serve", Some(Tok::Name(name))) => {
+                self.fail(format!("write the tools in square brackets, like: serve [{name}]")).short(format!("serve [{name}]"))
             }
             ("print", Some(Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::Name(_))) => {
                 self.fail("put brackets around it, like print(\"a\")").short("print needs brackets")
@@ -230,6 +351,12 @@ impl Parser {
 
     /// A ":" followed by indented lines.
     fn block(&mut self) -> Result<Vec<Stmt>> {
+        self.open_block()?;
+        Ok(self.lines())
+    }
+
+    /// The ":" and the step to the right after it.
+    fn open_block(&mut self) -> Result<()> {
         match self.peek() {
             Tok::Newline => return self.fail("this line needs \":\" at the end").short("missing :"),
             Tok::Sym("=") => return self.fail("use \"==\" to compare").short("= -> =="),
@@ -243,6 +370,11 @@ impl Parser {
             return self.fail("expected an indented line after \":\"");
         }
         self.next();
+        Ok(())
+    }
+
+    /// The lines of a block, up to where it ends.
+    fn lines(&mut self) -> Vec<Stmt> {
         let mut body = Vec::new();
         while !matches!(self.peek(), Tok::Dedent | Tok::End) {
             let read = self.stmt().map(|s| body.push(s));
@@ -251,7 +383,7 @@ impl Parser {
         if self.peek() == &Tok::Dedent {
             self.next();
         }
-        Ok(body)
+        body
     }
 
     fn end_line(&mut self) -> Result<()> {
@@ -292,6 +424,9 @@ impl Parser {
             Tok::Sym(word @ ("else" | "elif")) => {
                 return self.fail(format!("this \"{word}\" has no \"if\" right above it"));
             }
+            Tok::Name(_) if self.starts("tool") => return self.fail("a tool can't be inside another block"),
+            Tok::Name(_) if self.starts("agent") => return self.fail("an agent can't be inside another block"),
+            Tok::Name(_) if self.is_serve() => return self.fail("\"serve\" can't be inside another block"),
             Tok::Sym("func") => return self.fail("a func cannot be inside another block"),
             Tok::Indent => return self.fail("this line is indented more than it should be"),
             _ => {}

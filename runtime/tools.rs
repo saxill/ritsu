@@ -1,0 +1,128 @@
+//! Functions that AI models use: how a model is told about them, and how they
+//! are run with the inputs that a model gives.
+
+use crate::guard::{self, Run};
+use crate::json::{self, Json, write_text};
+use crate::values::{Kind, Str, free, free_str, text};
+
+/// A model and what it can use. The compiler makes these; they must match
+/// `agent` in src/codegen.rs. "serve" is one too, without a model.
+#[repr(C)]
+pub struct Agent {
+    name: *const Str,
+    about: *const Str,
+    model: *const Str,
+    /// What an answer has to be, or null for text.
+    answer: *const Kind,
+    count: usize,
+    // The tools follow.
+}
+
+#[repr(C)]
+pub struct Tool {
+    name: *const Str,
+    about: *const Str,
+    /// A group with everything the tool needs.
+    input: *const Kind,
+    run: Run,
+}
+
+impl Agent {
+    pub fn name(&self) -> &str {
+        unsafe { text(self.name) }
+    }
+
+    pub fn about(&self) -> &str {
+        unsafe { text(self.about) }
+    }
+
+    pub fn model(&self) -> &str {
+        unsafe { text(self.model) }
+    }
+
+    pub fn answer(&self) -> Option<&Kind> {
+        unsafe { self.answer.as_ref() }
+    }
+
+    pub fn tools(&self) -> &[Tool] {
+        unsafe { std::slice::from_raw_parts((&raw const *self).add(1).cast(), self.count) }
+    }
+
+    pub fn tool(&self, name: &str) -> Option<&Tool> {
+        self.tools().iter().find(|tool| unsafe { text(tool.name) } == name)
+    }
+
+    /// The JSON that tells a model about the tools. Claude and MCP each have
+    /// their own word for the inputs.
+    pub fn describe_tools(&self, inputs: &str, out: &mut String) {
+        out.push('[');
+        for (i, tool) in self.tools().iter().enumerate() {
+            out.push_str(if i > 0 { ", {\"name\": " } else { "{\"name\": " });
+            write_text(unsafe { text(tool.name) }, out);
+            out.push_str(", \"description\": ");
+            write_text(unsafe { text(tool.about) }, out);
+            out.push_str(&format!(", \"{inputs}\": "));
+            describe(unsafe { &*tool.input }, out);
+            out.push('}');
+        }
+        out.push(']');
+    }
+}
+
+impl Tool {
+    /// Use the tool. Gives back what it says, or why it could not be done.
+    pub fn use_with(&self, input: Json) -> Result<String, String> {
+        unsafe {
+            let kind = &*self.input;
+            let group = json::read(input.source(), kind).map_err(|why| format!("the inputs are wrong: {why}"))?;
+            // The tool only looks at the group, so it is still whole after a failure.
+            let said = guard::run(self.run, group as *const u64).map(|made| {
+                let said = text(made).to_string();
+                free_str(made);
+                said
+            });
+            free(group, kind);
+            said
+        }
+    }
+}
+
+/// Describe a kind of value the way AI models know it (JSON Schema).
+pub fn describe(kind: &Kind, out: &mut String) {
+    match kind.tag {
+        0 => out.push_str("{\"type\": \"integer\"}"),
+        1 => out.push_str("{\"type\": \"number\"}"),
+        2 => out.push_str("{\"type\": \"boolean\"}"),
+        3 => out.push_str("{\"type\": \"string\"}"),
+        4 => {
+            out.push_str("{\"type\": \"array\", \"items\": ");
+            describe(unsafe { kind.item() }, out);
+            out.push('}');
+        }
+        _ => {
+            let fields: Vec<(&str, &Kind)> = (0..kind.fields).map(|i| unsafe { kind.field(i) }).collect();
+            describe_group(&fields, out);
+        }
+    }
+}
+
+pub fn describe_group(fields: &[(&str, &Kind)], out: &mut String) {
+    let comma = |i: usize| if i > 0 { ", " } else { "" };
+    out.push_str("{\"type\": \"object\", \"properties\": {");
+    for (i, (name, kind)) in fields.iter().enumerate() {
+        out.push_str(comma(i));
+        write_text(name, out);
+        out.push_str(": ");
+        describe(kind, out);
+    }
+    out.push('}');
+    if !fields.is_empty() {
+        out.push_str(", \"required\": [");
+        for (i, (name, _)) in fields.iter().enumerate() {
+            out.push_str(comma(i));
+            write_text(name, out);
+        }
+        out.push(']');
+    }
+    out.push_str(", \"additionalProperties\": false}");
+}

@@ -46,12 +46,18 @@ struct Checker<'a> {
     done: Vec<Option<typed::Func>>,
     top_level_names: HashSet<String>,
     records: typed::Records,
+    /// Everything that starts with "tool", and which function each one is.
+    tools: Vec<usize>,
+    agents: Vec<typed::Agent>,
+    /// Whether "serve" has been seen.
+    serves: bool,
     /// What each unknown type turned out to be, and where it came from.
     unknowns: Vec<(Option<Type>, usize, usize)>,
 }
 
 pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<Error>> {
     let mut checker = Checker::new(source).map_err(|e| vec![e])?;
+    checker.check_tools();
     for i in 0..source.funcs.len() {
         if !checker.started[i] {
             checker.func(i);
@@ -70,8 +76,38 @@ pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<E
         return Err(checker.errors);
     }
     let main = typed::Func { name: "main".into(), locals: scope.locals, names: scope.slot_names, body, ..Default::default() };
-    let funcs = checker.done.into_iter().map(Option::unwrap).collect();
-    Ok(typed::Program { records: checker.records, funcs, main })
+    let mut funcs: Vec<typed::Func> = checker.done.into_iter().map(Option::unwrap).collect();
+    let tools = checker.tools.iter().map(|index| tool(source, &mut funcs, *index)).collect();
+    Ok(typed::Program { records: checker.records, funcs, tools, agents: checker.agents, serves: checker.serves, main })
+}
+
+/// Describe a tool, and add the function that an AI model uses it through: it
+/// takes one group with all the inputs, and gives back text.
+fn tool(source: &ast::Program, funcs: &mut Vec<typed::Func>, index: usize) -> typed::Tool {
+    let made = |ty, kind| typed::Expr { ty, line: 0, kind, proof: Proof::default() };
+    let f = &source.funcs[index];
+    let input = Type::Group(f.params.clone());
+    let part = |(i, (_, ty)): (usize, &(String, Type))| made(ty.clone(), T::Field(Box::new(local(input.clone(), 0, 0)), i));
+    let call = T::Call(index, f.params.iter().enumerate().map(part).collect());
+    let body = match funcs[index].returns.clone() {
+        None => {
+            let done = made(Type::Str, T::Str("done".into()));
+            vec![TS::Expr(made(Type::Nothing, call)), TS::Return(Some(done))]
+        }
+        Some(Type::Str) => vec![TS::Return(Some(made(Type::Str, call)))],
+        Some(ty) => vec![TS::Return(Some(made(Type::Str, T::Convert(Box::new(made(ty, call))))))],
+    };
+    funcs.push(typed::Func {
+        // No function in the source can have this name.
+        name: format!("{}.tool", f.name),
+        params: 1,
+        locals: vec![input.clone()],
+        names: vec![String::new()],
+        returns: Some(Type::Str),
+        body: body.into_iter().map(typed::Stmt::new).collect(),
+        ..Default::default()
+    });
+    typed::Tool { name: f.name.clone(), about: f.about.clone(), input, run: funcs.len() - 1 }
 }
 
 impl<'a> Checker<'a> {
@@ -84,6 +120,15 @@ impl<'a> Checker<'a> {
             }
             if by_name.insert(f.name.as_str(), i).is_some() || records.contains_key(&f.name) {
                 return err(f.line, f.col, format!("there are two things called \"{}\"", f.name));
+            }
+        }
+        let mut names = HashSet::new();
+        for a in &source.agents {
+            if BUILT_IN.contains(&a.name.as_str()) || a.name == "http" {
+                return err(a.line, a.col, format!("\"{}\" is built in; give this agent another name", a.name));
+            }
+            if !names.insert(&a.name) || by_name.contains_key(a.name.as_str()) || records.contains_key(&a.name) {
+                return err(a.line, a.col, format!("there are two things called \"{}\"", a.name));
             }
         }
         let mut top_level_names = HashSet::new();
@@ -99,6 +144,9 @@ impl<'a> Checker<'a> {
             done: (0..count).map(|_| None).collect(),
             top_level_names,
             records,
+            tools: (0..count).filter(|i| source.funcs[*i].is_tool).collect(),
+            agents: Vec::new(),
+            serves: false,
             unknowns: Vec::new(),
         })
     }
@@ -176,6 +224,11 @@ fn always_inside(ty: &Type) -> Vec<&str> {
     }
 }
 
+/// Names that AI models accept for tools and their inputs.
+fn is_plain(name: &str) -> bool {
+    name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
 /// Something in this type that is not known yet.
 fn unknown_in(ty: &Type) -> Option<usize> {
     match ty {
@@ -236,6 +289,147 @@ fn widen(value: typed::Expr, want: &Type) -> typed::Expr {
 
 fn local(ty: Type, line: usize, slot: usize) -> typed::Expr {
     typed::Expr { ty, line, kind: T::Local { slot, last: false }, proof: Proof::default() }
+}
+
+/// What agents and "serve" are made of.
+impl<'a> Checker<'a> {
+    /// Everything an AI model has to be told has to be there, and possible to tell.
+    fn check_tools(&mut self) {
+        let source = self.source;
+        for f in source.funcs.iter().filter(|f| f.is_tool) {
+            let checked = self.check_tool(f);
+            self.note(checked);
+        }
+        for a in &source.agents {
+            let tools = self.tool_list(&a.tools);
+            self.agents.push(typed::Agent { name: a.name.clone(), about: a.about.clone(), model: a.model.clone(), tools });
+        }
+    }
+
+    fn check_tool(&self, f: &ast::Func) -> Result<()> {
+        if f.about.is_empty() {
+            let msg = format!("say what \"{}\" does on its first line, like: \"Current weather for a city.\"", f.name);
+            return err(f.line, f.col, msg).short(format!("{} needs a first line of text saying what it does", f.name));
+        }
+        if !is_plain(&f.name) {
+            return self.not_plain(&f.name, f.line, f.col);
+        }
+        self.can_be_told(&Type::Group(f.params.clone()), &format!("give \"{}\" something simpler", f.name), f.line, f.col)
+    }
+
+    fn not_plain(&self, name: &str, line: usize, col: usize) -> Result<()> {
+        err(line, col, format!("an AI can only use names made of a-z, 0-9 and _, so give \"{name}\" another name"))
+            .short(format!("{name}: only a-z 0-9 _ for AI"))
+    }
+
+    /// Whether an AI model can be told how to make a value of this type.
+    fn can_be_told(&self, ty: &Type, instead: &str, line: usize, col: usize) -> Result<()> {
+        self.look_inside(ty, &mut Vec::new(), instead, line, col)
+    }
+
+    fn look_inside(&self, ty: &Type, outside: &mut Vec<String>, instead: &str, line: usize, col: usize) -> Result<()> {
+        if let Type::List(of) = ty {
+            return self.look_inside(of, outside, instead, line, col);
+        }
+        if let Type::Record(name) = ty {
+            if outside.contains(name) {
+                let msg = format!("a \"{name}\" can hold another \"{name}\", and an AI can't be told how to make one; {instead}");
+                return err(line, col, msg).short(format!("{name} holds {name}; too deep for AI"));
+            }
+            outside.push(name.clone());
+        }
+        for (name, ty) in self.fields(ty).unwrap_or_default() {
+            if !is_plain(name) {
+                return self.not_plain(name, line, col);
+            }
+            self.look_inside(ty, outside, instead, line, col)?;
+        }
+        if let Type::Record(_) = ty {
+            outside.pop();
+        }
+        Ok(())
+    }
+
+    /// The tools with these names, as positions in `self.tools`.
+    fn tool_list(&mut self, names: &[ast::Named]) -> Vec<usize> {
+        let mut found = Vec::new();
+        for wanted in names {
+            let one = self.tool_named(wanted).and_then(|tool| {
+                if found.contains(&tool) {
+                    return err(wanted.line, wanted.col, format!("\"{}\" is in this list twice", wanted.name))
+                        .short(format!("{} twice", wanted.name));
+                }
+                Ok(tool)
+            });
+            found.extend(self.note(one));
+        }
+        found
+    }
+
+    fn tool_named(&self, wanted: &ast::Named) -> Result<usize> {
+        let ast::Named { name, line, col } = wanted;
+        let index = self.by_name.get(name.as_str());
+        if let Some(tool) = index.and_then(|index| self.tools.iter().position(|t| t == index)) {
+            return Ok(tool);
+        }
+        if index.is_some() {
+            return err(*line, *col, format!("\"{name}\" is a func; start it with \"tool\" instead, so that an AI can use it"))
+                .short(format!("{name}: func -> tool"));
+        }
+        let meant = closest(name, self.tools.iter().map(|i| self.source.funcs[*i].name.as_str()));
+        err(*line, *col, format!("there is no tool called \"{name}\"{}", did_you_mean(meant))).short(unknown("tool ", name, meant))
+    }
+
+    /// Which agent this is, unless a variable has the same name.
+    fn agent(&self, scope: &Scope, expr: &ast::Expr) -> Option<usize> {
+        let A::Name(name) = &expr.kind else { return None };
+        self.source.agents.iter().position(|a| a.name == *name && !scope.names.contains_key(name))
+    }
+
+    /// helper.ask("..."). If the answer is turned into another type, the model
+    /// is told to answer in that form.
+    fn ask(
+        &mut self,
+        scope: &mut Scope,
+        agent: usize,
+        method: &str,
+        args: &[ast::Expr],
+        answer: Option<&Type>,
+        line: usize,
+        col: usize,
+    ) -> Result<typed::Expr> {
+        let made = |ty, kind| typed::Expr { ty, line, kind, proof: Proof::default() };
+        if method != "ask" {
+            let name = &self.source.agents[agent].name;
+            return err(line, col, format!("an agent has no \"{method}\"; ask it something with {name}.ask(\"...\")"))
+                .short(format!("{name}.{method} -> {name}.ask"));
+        }
+        let [question] = args else {
+            return err(line, col, format!("\"ask\" takes 1 input, not {}", args.len()));
+        };
+        let value = self.value(scope, question)?;
+        if value.ty != Type::Str {
+            return err(question.line, question.col, format!("\"ask\" needs text, not {}", value.ty.a()))
+                .short(format!("ask needs str, got {}", value.ty.name()));
+        }
+        if let Some(answer) = answer {
+            self.can_be_told(answer, "ask for something simpler", line, col)?;
+        }
+        let described = made(Type::Int, T::Agent(agent, answer.cloned()));
+        Ok(made(Type::Str, T::Runtime("rt_agent_ask", vec![described, value], true)))
+    }
+
+    fn serve(&mut self, names: &[ast::Named], line: usize, col: usize) -> Result<typed::Stmt> {
+        if self.serves {
+            return err(line, col, "a program has one \"serve\"; put all its tools in that one").short("serve twice");
+        }
+        self.serves = true;
+        let tools = self.tool_list(names);
+        self.agents.push(typed::Agent { name: "serve".into(), about: String::new(), model: String::new(), tools });
+        let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
+        let serve = T::Runtime("rt_serve", vec![described], false);
+        Ok(typed::Stmt::new(TS::Expr(typed::Expr { ty: Type::Int, line, kind: serve, proof: Proof::default() })))
+    }
 }
 
 impl<'a> Checker<'a> {
@@ -614,6 +808,7 @@ impl<'a> Checker<'a> {
                 }
                 _ => Ok(typed::Stmt::new(TS::Expr(self.expr(scope, expr)?))),
             },
+            S::Serve(names) => self.serve(names, line, col),
         }
     }
 
@@ -793,7 +988,11 @@ impl<'a> Checker<'a> {
                     if let Some((msg, short)) = foreign_name(name) {
                         return err(line, col, msg).short(short);
                     }
-                    let known = scope.names.keys().map(String::as_str);
+                    if self.agent(scope, expr).is_some() {
+                        return err(line, col, format!("\"{name}\" is an agent; ask it something with {name}.ask(\"...\")"))
+                            .short(format!("{name} -> {name}.ask(...)"));
+                    }
+                    let known = scope.names.keys().map(String::as_str).chain(self.source.agents.iter().map(|a| a.name.as_str()));
                     let meant = closest(name, known.chain(self.by_name.keys().copied()).chain(BUILT_IN.iter().copied()));
                     let msg = if scope.func.is_some() && self.top_level_names.contains(name) {
                         format!("\"{name}\" is outside this function; pass it in as an input")
@@ -869,7 +1068,18 @@ impl<'a> Checker<'a> {
                 made(ty, T::Binary(op, Box::new(a), Box::new(b)))
             }
             A::Convert(inner, to) => {
-                let inner = self.value(scope, inner)?;
+                let inner = match &inner.kind {
+                    A::Method(base, name, args) if *to != Type::Str && self.agent(scope, base).is_some() => {
+                        let agent = self.agent(scope, base).unwrap();
+                        let answer = self.ask(scope, agent, name, args, Some(to), line, col)?;
+                        if *to == Type::Bool {
+                            let yes = typed::Expr { ty: Type::Str, line, kind: T::Str("true".into()), proof: Proof::default() };
+                            return made(Type::Bool, T::Binary(BinOp::Eq, Box::new(answer), Box::new(yes)));
+                        }
+                        answer
+                    }
+                    _ => self.value(scope, inner)?,
+                };
                 // Lists and groups become JSON.
                 let to_text = *to == Type::Str && inner.ty != Type::Str;
                 let from_text = inner.ty == Type::Str && *to != Type::Bool;
@@ -1004,6 +1214,9 @@ impl<'a> Checker<'a> {
             A::Method(base, name, args) => {
                 if matches!(&base.kind, A::Name(n) if n == "http" && !scope.names.contains_key("http")) {
                     return self.web(scope, name, args, line, col);
+                }
+                if let Some(agent) = self.agent(scope, base) {
+                    return self.ask(scope, agent, name, args, None, line, col);
                 }
                 self.method(scope, base, name, args, line, col)
             }
