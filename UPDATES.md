@@ -24,6 +24,11 @@ Newest first. Every change to the language gets a line here.
 - 10 web tests against small servers inside the test, and live weather from two real websites (`examples/weather.rit`).
 - 8,000 damaged JSON texts: Ritsu and Python agree on every one. The test is `tests/fuzz/json_fuzz.py`.
 
+**Speed on this Mac, against Python 3.15**
+
+- Writing and reading 300,000 groups as JSON, three times: Ritsu 2.49s, Python 5.89s (`bench/json`).
+- A program that loads one https page (example.com, middle of 9 tries): Ritsu 49 ms, Python 208 ms. Most of the difference is Python starting up.
+
 **Good to know**
 
 - Building still takes about 0.1s. A program that uses the web is about 1.8 MB, others are about 0.5 MB.

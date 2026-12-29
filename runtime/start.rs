@@ -190,6 +190,19 @@ mod system {
         };
     }
 
+    /// Drop what follows the decimal point. Newer versions of Rust ask for this
+    /// by name, and the C library that every Windows has does not include it.
+    #[unsafe(no_mangle)]
+    extern "C" fn trunc(value: f64) -> f64 {
+        let bits = value.to_bits();
+        let whole_bits = (bits >> 52 & 0x7ff) as i32 - 1023;
+        match whole_bits {
+            ..0 => f64::from_bits(bits & 1 << 63),
+            0..52 => f64::from_bits(bits & !(u64::MAX >> 12 >> whole_bits)),
+            _ => value,
+        }
+    }
+
     /// Rust's library asks to be told when the program ends, to tidy up memory
     /// that Windows takes back anyway.
     #[unsafe(no_mangle)]

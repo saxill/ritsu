@@ -1,0 +1,12 @@
+group City(name is str, temp is float, tags is list[str])
+
+cities = []
+for i in range(300000):
+    cities.add(City("city " + (i -> str), i / 7, ["hot", "dry"]))
+total = 0
+back is list[City] = []
+for round in range(3):
+    text = cities -> str
+    back = text -> list[City]
+    total += len(text) + len(back)
+print(total > 0, back == cities)

@@ -84,7 +84,7 @@ fn main() {
         .iter()
         .map(|triple| {
             let folder = out.join("runtime").join(triple);
-            (folder.join(triple).join("release/libritsu_rt.a"), runtime(&host, triple, &folder))
+            (folder.join(triple).join("release/libritsu_rt.a"), runtime(&sysroot, &host, triple, &folder))
         })
         .collect();
     for triple in TRIPLES {
@@ -122,7 +122,7 @@ fn main() {
 }
 
 /// Start building the runtime for one kind of computer.
-fn runtime(host: &str, triple: &str, target_folder: &Path) -> Child {
+fn runtime(sysroot: &Path, host: &str, triple: &str, target_folder: &Path) -> Child {
     let mut cargo = Command::new(env::var("CARGO").unwrap());
     cargo.args(["build", "--release", "--locked", "--manifest-path", "runtime/Cargo.toml", "--target", triple, "--target-dir"]);
     cargo.arg(target_folder);
@@ -137,12 +137,42 @@ fn runtime(host: &str, triple: &str, target_folder: &Path) -> Child {
         let include = env::current_dir().unwrap().join("runtime/include");
         cargo.env(format!("CC_{name}"), "clang");
         cargo.env("CC_SHELL_ESCAPED_FLAGS", "1");
-        cargo.env(format!("CFLAGS_{name}"), format!("-ffreestanding -DNDEBUG -isystem '{}'", include.display().to_string().replace('\\', "/")));
+        cargo.env(format!("CFLAGS_{name}"), format!("-ffreestanding -nostdlibinc -DNDEBUG -isystem '{}'", include.display().to_string().replace('\\', "/")));
         if host.contains("apple") {
-            cargo.env(format!("AR_{name}"), "ar");
+            let windows = triple.contains("windows");
+            let archiver = if windows { windows_archiver(sysroot, host, target_folder) } else { PathBuf::from("ar") };
+            cargo.env(format!("AR_{name}"), archiver);
         }
     }
     cargo.stdout(Stdio::null()).spawn().expect("could not run cargo")
+}
+
+/// Apple's "ar" is made for Mac files and can lose parts of Windows ones. This
+/// stands in for it, using the linker that comes with Rust.
+fn windows_archiver(sysroot: &Path, host: &str, folder: &Path) -> PathBuf {
+    let linker = sysroot.join("lib/rustlib").join(host).join("bin/rust-lld");
+    let script = format!(
+        r#"#!/bin/sh
+# Called as: ar cq library.a file.o file.o ..., and later: ar s library.a
+export DYLD_LIBRARY_PATH='{}'
+case "$1" in
+  c*) out="$2"; shift 2; if [ -f "$out" ]; then set -- "$out" "$@"; fi
+      exec '{}' -flavor link /lib /nologo "/out:$out" "$@" ;;
+  *) exit 0 ;;
+esac
+"#,
+        sysroot.join("lib").display(),
+        linker.display()
+    );
+    fs::create_dir_all(folder).unwrap();
+    let path = folder.join("windows-ar");
+    fs::write(&path, script).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    path
 }
 
 fn import_library(sysroot: &Path, host: &str, folder: &Path, library: &str, names: &[&str]) -> String {
