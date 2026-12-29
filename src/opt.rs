@@ -38,8 +38,8 @@ impl Fact {
 
     /// What is known about a result, given that it was checked to fit.
     fn fitted(mut self) -> Fact {
-        self.low = self.low.max(LOWEST);
-        self.high = self.high.min(HIGHEST);
+        self.low = self.low.clamp(LOWEST, HIGHEST);
+        self.high = self.high.clamp(LOWEST, HIGHEST);
         self
     }
 
@@ -182,10 +182,9 @@ impl Known {
         match op {
             BinOp::Add => {
                 // len(xs) + something below 1 is still at most len(xs).
-                let mut fact = Fact::between(a.low + b.low, a.high + b.high);
-                fact.below = a.plus(b.high).below;
-                fact.below.extend(b.plus(a.high).below);
-                fact
+                let mut fact = a.plus(b.high);
+                fact.and(&b.plus(a.high));
+                Fact { low: a.low + b.low, ..fact }
             }
             BinOp::Sub => Fact { below: a.plus(-b.low).below, ..Fact::between(a.low - b.high, a.high - b.low) },
             BinOp::Mul => {
@@ -525,6 +524,53 @@ mod tests {
         found.sort_unstable();
         found.dedup();
         found
+    }
+
+    /// The most lengths that are remembered for one number at the end of a program.
+    fn most_lengths(source: &str) -> usize {
+        at_the_end(source).iter().map(|fact| fact.below.len()).max().unwrap()
+    }
+
+    /// What is known about each number at the end of a program.
+    fn at_the_end(source: &str) -> Vec<Fact> {
+        let parsed = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap();
+        let mut program = crate::check::check(&parsed).unwrap();
+        crate::own::analyze(&mut program);
+        let mut body = std::mem::take(&mut program.main.body);
+        let known = Optimizer { func: &program.main }.block(&mut body, Some(Known::default())).unwrap();
+        known.0.values().cloned().collect()
+    }
+
+    #[test]
+    fn adding_numbers_remembers_each_list_once() {
+        // Remembering it twice doubles the work with every line, until the build never ends.
+        let twice = "n = n + n\n".repeat(8);
+        assert_eq!(most_lengths(&format!("xs = [1, 2]\nn = len(xs)\n{twice}")), 1);
+        let mixed = "h = h + h % 7 + h\n".repeat(4);
+        assert_eq!(most_lengths(&format!("xs = [1, 2]\nys = [3]\nh = len(xs) + len(ys)\n{mixed}")), 2);
+    }
+
+    #[test]
+    fn a_sum_keeps_the_closest_limit() {
+        // Both sides say something about the same list, and the second says more.
+        assert_eq!(checked("xs = [1, 2]\ni = 0\nfor k in range(len(xs)):\n    i = min(0, k) + k\n    print(xs[i])\n"), []);
+        assert_eq!(checked("xs = [1, 2]\ni = 0\nfor k in range(len(xs)):\n    i = k + min(0, k)\n    print(xs[i])\n"), []);
+    }
+
+    #[test]
+    fn a_sum_that_can_go_past_either_end_is_checked() {
+        assert_eq!(checked("xs = [1, 2]\nfor i in range(len(xs)):\n    print(xs[i + -1])\n"), [(3, "position")]);
+        let after = "func f(xs is list[int], n is int):\n    for i in range(len(xs)):\n        print(xs[i + n % 2])\n";
+        assert_eq!(checked(after), [(3, "position")]);
+    }
+
+    #[test]
+    fn a_number_that_only_grows_stays_within_an_int() {
+        // The program stops long before the end, but the compiler still reads every line.
+        for grow in ["n = n * n\n", "n = n + n\n", "n = -n - 9 - n * n\n"] {
+            let facts = at_the_end(&format!("n = 3\n{}", grow.repeat(130)));
+            assert!(facts.iter().all(|f| f.low >= LOWEST && f.low <= HIGHEST && f.high >= LOWEST && f.high <= HIGHEST), "{grow}{facts:?}");
+        }
     }
 
     #[test]

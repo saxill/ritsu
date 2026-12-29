@@ -2,6 +2,12 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Fixed: some programs took forever to build
+
+- Lines that add a number to itself, like `n = n + n`, made the new optimizer remember the same fact twice, then four times, and so on. 24 such lines took 6 seconds to build and 60 never finished. Now any number of them builds in the usual 0.1s.
+- Fixed: a number that only grows could get too big for the optimizer itself. Programs were not affected.
+- **Checked:** about 57,000 runs of random programs gave the same results as Ritsu without the optimizer. Four new tests, one of which hung on the old version.
+
 ## 2026-12-30: Ritsu's own optimizer
 
 Part of the compiler (`src/opt.rs`). Nothing to install or switch on, and building still takes 0.11s.
