@@ -15,6 +15,8 @@ Newest first. Every change to the language gets a line here.
   - `sort(xs)` or `add_one(xs)` on its own line, with the result thrown away.
   - A line that does nothing, such as `x == 5`.
 - **Checked:** 5,000 working programs damaged at random. The compiler explained or built every one, without crashing. The test is `tests/fuzz/typos.py`.
+- Passes on Linux (Intel and ARM), Windows and an Apple Silicon Mac.
+- Added a starter program, `examples/hello.rit`.
 
 ## 2026-12-29: Programs for other computers
 
