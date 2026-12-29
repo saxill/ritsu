@@ -1,0 +1,2 @@
+names = "[\"a\nb\"]" -> list[str]
+print(names[0])

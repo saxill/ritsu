@@ -125,6 +125,8 @@ fn mistakes_get_an_answer_and_the_program_goes_on() {
     let no_meta = r#"_meta has to say \"io.modelcontextprotocol/protocolVersion\" and \"io.modelcontextprotocol/clientCapabilities\""#;
     let cases: Vec<(String, String)> = vec![
         ("{\"jsonrpc\"".into(), error("null", -32700, r#"this JSON is broken at letter 11: expected \":\""#, "")),
+        // A tab has to be written as \\t. This one may not come back in the answer.
+        ("{\"id\":\"a\tb\",\"method\":\"ping\"}".into(), error("null", -32700, "this JSON is broken at letter 9: expected a closing quote", "")),
         ("[]".into(), error("null", -32600, "this is not a request", "")),
         (r#"{"jsonrpc":"2.0","id":5}"#.into(), error("5", -32600, "this is not a request", "")),
         (r#"{"jsonrpc":"2.0","id":null,"method":"ping"}"#.into(), error("null", -32600, "the id has to be text or a whole number", "")),

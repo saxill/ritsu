@@ -58,9 +58,9 @@ def one(seed):
         i, j = r.randrange(len(text)), r.randrange(len(text)); k = r.randrange(4)
         if k == 0: text = text[:i] + text[i + 1:]
         elif k == 1: text = text[:i] + text[j] + text[i:]
-        elif k == 2: text = text[:i] + r.choice('{}[]",:\\u0e-.tn ') + text[i + 1:]
+        elif k == 2: text = text[:i] + r.choice('{}[]",:\\u0e-.tn \n\t\x01') + text[i + 1:]
         else: text = text[:i]
-    try: want = fits(json.loads(text, parse_constant=refuse, strict=False, object_pairs_hook=once))
+    try: want = fits(json.loads(text, parse_constant=refuse, object_pairs_hook=once))
     except Twice: return seed, None, text
     except (ValueError, RecursionError): want = None
     got = subprocess.run([exe], capture_output=True, timeout=20, env={**os.environ, 'DATA': text})

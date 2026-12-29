@@ -427,16 +427,19 @@ impl<'a> Reader<'a> {
         self.at += 1;
         let mut out = String::new();
         loop {
-            // Quotes and backslashes are never part of a longer letter.
+            // None of these is ever part of a longer letter. A new line, a tab
+            // and the like have to be written with a backslash.
             let rest = &self.text[self.at..];
-            let Some(plain) = rest.find(['"', '\\']) else {
-                self.at = self.text.len();
-                return self.broken("a closing quote");
-            };
+            let plain = rest.bytes().position(|b| matches!(b, b'"' | b'\\' | 0..b' ')).unwrap_or(rest.len());
             out.push_str(&rest[..plain]);
-            self.at += plain + 1;
-            if rest.as_bytes()[plain] == b'"' {
-                return Ok(out);
+            self.at += plain;
+            match self.peek() {
+                Some(b'"') => {
+                    self.at += 1;
+                    return Ok(out);
+                }
+                Some(b'\\') => self.at += 1,
+                _ => return self.broken("a closing quote"),
             }
             let escape = self.peek();
             self.at += 1;
