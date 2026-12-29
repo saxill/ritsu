@@ -25,6 +25,7 @@ print(helper.ask("Do I need an umbrella in Delhi?"))
 - **`ritsu guide`** prints the whole language on one page, offline. `ritsu guide --skill` prints it as a skill file for coding agents. Every program in the guide is built and run by the tests.
 - New examples: `examples/tools.rit` and `examples/agent.rit`.
 - **Good to know:** each `ask` starts fresh. It stops after 50 rounds of tools. If Claude's safety check declines a question, Claude may let another of its models answer.
+- Fixed: programs built on a newer Mac for Linux could not use the web. Apple's tool for packing the parts dropped the encryption code; Ritsu now packs them itself.
 - **Checked** against a pretend model server and a pretend AI app, and connected to the real Claude Code. Not yet tried with a real model, which needs a key.
 
 ## 2026-12-30: Fixed: some programs took forever to build

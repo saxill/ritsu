@@ -66,6 +66,15 @@ const WINDOWS: &[(&str, &[&str])] = &[
 ];
 
 fn main() {
+    // This program also stands in for "ar"; see `runtime`.
+    let args: Vec<String> = env::args().skip(1).collect();
+    if let Some((what, files)) = args.split_first() {
+        // It is also asked to list what is inside, which nobody needs.
+        if what.starts_with('c') {
+            archive(Path::new(&files[0]), &files[1..]);
+        }
+        return;
+    }
     for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "agent.rs", "guard.rs", "http.rs", "json.rs", "pool.rs", "serve.rs", "start.rs", "tools.rs", "values.rs"] {
         println!("cargo:rerun-if-changed=runtime/{part}");
     }
@@ -84,7 +93,7 @@ fn main() {
         .iter()
         .map(|triple| {
             let folder = out.join("runtime").join(triple);
-            (folder.join(triple).join("release/libritsu_rt.a"), runtime(&sysroot, &host, triple, &folder))
+            (folder.join(triple).join("release/libritsu_rt.a"), runtime(triple, &folder))
         })
         .collect();
     for triple in TRIPLES {
@@ -122,7 +131,7 @@ fn main() {
 }
 
 /// Start building the runtime for one kind of computer.
-fn runtime(sysroot: &Path, host: &str, triple: &str, target_folder: &Path) -> Child {
+fn runtime(triple: &str, target_folder: &Path) -> Child {
     let mut cargo = Command::new(env::var("CARGO").unwrap());
     cargo.args(["build", "--release", "--locked", "--manifest-path", "runtime/Cargo.toml", "--target", triple, "--target-dir"]);
     cargo.arg(target_folder);
@@ -138,41 +147,29 @@ fn runtime(sysroot: &Path, host: &str, triple: &str, target_folder: &Path) -> Ch
         cargo.env(format!("CC_{name}"), "clang");
         cargo.env("CC_SHELL_ESCAPED_FLAGS", "1");
         cargo.env(format!("CFLAGS_{name}"), format!("-ffreestanding -nostdlibinc -DNDEBUG -isystem '{}'", include.display().to_string().replace('\\', "/")));
-        if host.contains("apple") {
-            let windows = triple.contains("windows");
-            let archiver = if windows { windows_archiver(sysroot, host, target_folder) } else { PathBuf::from("ar") };
-            cargo.env(format!("AR_{name}"), archiver);
-        }
+        // Apple's "ar" is made for Mac files, and newer ones lose the parts of others.
+        cargo.env(format!("AR_{name}"), env::current_exe().unwrap());
     }
     cargo.stdout(Stdio::null()).spawn().expect("could not run cargo")
 }
 
-/// Apple's "ar" is made for Mac files and can lose parts of Windows ones. This
-/// stands in for it, using the linker that comes with Rust.
-fn windows_archiver(sysroot: &Path, host: &str, folder: &Path) -> PathBuf {
-    let linker = sysroot.join("lib/rustlib").join(host).join("bin/rust-lld");
-    let script = format!(
-        r#"#!/bin/sh
-# Called as: ar cq library.a file.o file.o ..., and later: ar s library.a
-export DYLD_LIBRARY_PATH='{}'
-case "$1" in
-  c*) out="$2"; shift 2; if [ -f "$out" ]; then set -- "$out" "$@"; fi
-      exec '{}' -flavor link /lib /nologo "/out:$out" "$@" ;;
-  *) exit 0 ;;
-esac
-"#,
-        sysroot.join("lib").display(),
-        linker.display()
-    );
-    fs::create_dir_all(folder).unwrap();
-    let path = folder.join("windows-ar");
-    fs::write(&path, script).unwrap();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();
+/// Put files in a library, or add them to one. Rust makes a new library of the
+/// parts, so the names don't matter and there is no need for a list of what is inside.
+fn archive(library: &Path, files: &[String]) {
+    const START: &[u8] = b"!<arch>\n";
+    let mut all = fs::read(library).unwrap_or(START.to_vec());
+    for file in files {
+        let part = fs::read(file).unwrap_or_else(|e| panic!("could not read {file}: {e}"));
+        // Every part has another name, because its place in the library is part of it.
+        let name = format!("{}.o/", all.len());
+        let about = format!("{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n", 0, 0, 0, 644, part.len());
+        all.extend(about.bytes());
+        all.extend(part);
+        if all.len() % 2 == 1 {
+            all.push(b'\n');
+        }
     }
-    path
+    fs::write(library, all).unwrap();
 }
 
 fn import_library(sysroot: &Path, host: &str, folder: &Path, library: &str, names: &[&str]) -> String {
