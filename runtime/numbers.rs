@@ -26,7 +26,7 @@ pub extern "C" fn rt_float_power(a: f64, power: f64, line: i64) -> f64 {
         fail(line, "0.0 can't be raised to a negative power");
     }
     if a < 0.0 && a.is_finite() && power.is_finite() && power != power.floor() {
-        fail(line, &format!("{a:?} can't be raised to the power {power:?}, because that is not a whole number"));
+        fail(line, format!("{a:?} can't be raised to the power {power:?}, because that is not a whole number"));
     }
     a.powf(power)
 }
@@ -105,7 +105,7 @@ pub extern "C" fn rt_math_ceil(value: f64, line: i64) -> i64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_math_sqrt(value: f64, line: i64) -> f64 {
     if value < 0.0 {
-        fail(line, &format!("{value:?} has no square root, because it is below 0"));
+        fail(line, format!("{value:?} has no square root, because it is below 0"));
     }
     value.sqrt()
 }
@@ -127,7 +127,7 @@ pub extern "C" fn rt_math_atan2(y: f64, x: f64) -> f64 {
 
 fn between_ones(name: &str, value: f64, line: i64) {
     if value.abs() > 1.0 {
-        fail(line, &format!("{name} needs a number from -1 to 1, not {value:?}"));
+        fail(line, format!("{name} needs a number from -1 to 1, not {value:?}"));
     }
 }
 
@@ -145,7 +145,7 @@ pub extern "C" fn rt_math_acos(value: f64, line: i64) -> f64 {
 
 fn above_zero(value: f64, line: i64) {
     if value <= 0.0 {
-        fail(line, &format!("{value:?} has no logarithm, because it is not above 0"));
+        fail(line, format!("{value:?} has no logarithm, because it is not above 0"));
     }
 }
 
@@ -219,7 +219,7 @@ pub extern "C" fn rt_random_float() -> f64 {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_random_int(low: i64, high: i64, line: i64) -> i64 {
     if low > high {
-        fail(line, &format!("there is no number from {low} to {high}"));
+        fail(line, format!("there is no number from {low} to {high}"));
     }
     let more = match (high.wrapping_sub(low) as u64).checked_add(1) {
         Some(count) => below(count),

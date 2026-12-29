@@ -8,11 +8,7 @@ use std::mem::ManuallyDrop;
 
 use crate::dict::{self, Dict};
 use crate::fail;
-use crate::pool::{give, take};
-
-/// Pieces of memory handed out and given back, for finding leaks.
-pub static mut MADE: u64 = 0;
-pub static mut FREED: u64 = 0;
+use crate::pool::{self, What, give, take};
 
 #[repr(C)]
 pub struct Str {
@@ -92,8 +88,7 @@ pub unsafe fn text<'a>(at: *const Str) -> &'a str {
 pub fn with_room(room: usize) -> *mut Str {
     let room = room.max(16);
     unsafe {
-        MADE += 1;
-        let at = take(HEADER + room).cast::<Str>();
+        let at = take(HEADER + room, What::Plain).cast::<Str>();
         at.write(Str { len: 0, room });
         at
     }
@@ -164,10 +159,7 @@ pub unsafe fn join(a: *mut Str, more: &str, owned: bool) -> *mut Str {
 }
 
 unsafe fn free_text(at: *mut Str) {
-    unsafe {
-        FREED += 1;
-        give(at.cast(), HEADER + (*at).room);
-    }
+    unsafe { give(at.cast(), HEADER + (*at).room) }
 }
 
 #[unsafe(no_mangle)]
@@ -196,7 +188,7 @@ pub unsafe extern "C" fn rt_str_at(a: *const Str, index: i64, line: i64) -> *mut
     };
     match found {
         Some(letter) => new_text(letter.encode_utf8(&mut [0; 4])),
-        None => fail(line, &format!("position {index} is outside a text of {}", text.chars().count())),
+        None => fail(line, format!("position {index} is outside a text of {}", text.chars().count())),
     }
 }
 
@@ -342,21 +334,20 @@ pub extern "C" fn rt_bool_to_str(value: u8) -> *mut Str {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_str_to_int(a: *const Str, line: i64) -> i64 {
     let text = unsafe { text(a) };
-    text.trim().parse().unwrap_or_else(|_| fail(line, &format!("{text:?} is not an int")))
+    text.trim().parse().unwrap_or_else(|_| fail(line, format!("{text:?} is not an int")))
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_str_to_float(a: *const Str, line: i64) -> f64 {
     let text = unsafe { text(a) };
-    text.trim().parse().unwrap_or_else(|_| fail(line, &format!("{text:?} is not a float")))
+    text.trim().parse().unwrap_or_else(|_| fail(line, format!("{text:?} is not a float")))
 }
 
 // ---- lists and records
 
 pub fn list_of(items: Vec<u64>) -> *mut List {
     let mut items = ManuallyDrop::new(items);
-    unsafe { MADE += 1 };
-    let list = take(size_of::<List>()).cast::<List>();
+    let list = take(size_of::<List>(), What::List).cast::<List>();
     unsafe { list.write(List { len: items.len(), data: items.as_mut_ptr(), room: items.capacity() }) };
     list
 }
@@ -475,7 +466,7 @@ pub unsafe extern "C" fn rt_list_shuffle(list: *mut List) {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_fail_position(line: i64, index: i64, len: i64) -> ! {
-    fail(line, &format!("position {index} is outside a list of {len}"))
+    fail(line, format!("position {index} is outside a list of {len}"))
 }
 
 #[unsafe(no_mangle)]
@@ -569,8 +560,7 @@ fn record_size(fields: usize) -> usize {
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_record_new(fields: i64) -> *mut u64 {
-    unsafe { MADE += 1 };
-    take(record_size(fields as usize)).cast()
+    take(record_size(fields as usize), What::Plain).cast()
 }
 
 // ---- any kind of value
@@ -627,12 +617,17 @@ pub unsafe fn free(word: u64, kind: &Kind) {
     }
 }
 
-/// Free a list, but not what is in it.
-unsafe fn free_list(at: *mut List) {
+unsafe fn drop_items(at: *mut List) {
     unsafe {
         let list = at.read();
         drop(Vec::from_raw_parts(list.data, list.len, list.room));
-        FREED += 1;
+    }
+}
+
+/// Free a list, but not what is in it.
+unsafe fn free_list(at: *mut List) {
+    unsafe {
+        drop_items(at);
         give(at.cast(), size_of::<List>());
     }
 }
@@ -648,9 +643,56 @@ pub unsafe fn free_str(at: *mut Str) {
 
 /// Free a record, but not what is in it.
 pub unsafe fn free_record(at: *mut u64, fields: usize) {
+    unsafe { give(at.cast(), record_size(fields)) }
+}
+
+/// Every piece of memory that a value is made of, with its size.
+unsafe fn pieces(word: u64, kind: &Kind, found: &mut impl FnMut(*mut u8, usize)) {
     unsafe {
-        FREED += 1;
-        give(at.cast(), record_size(fields));
+        match kind.tag {
+            3 => {
+                let at = word as *mut Str;
+                if (*at).room != 0 {
+                    found(at.cast(), HEADER + (*at).room);
+                }
+            }
+            4 => {
+                if kind.item().on_heap() {
+                    items(word as *const List).iter().for_each(|i| pieces(*i, kind.item(), found));
+                }
+                found(word as *mut u8, size_of::<List>());
+            }
+            5 => {
+                (0..kind.fields).for_each(|i| pieces(*(word as *const u64).add(i), kind.field_kind(i), found));
+                found(word as *mut u8, record_size(kind.fields));
+            }
+            6 => {
+                for entry in (*(word as *const Dict)).entries() {
+                    pieces(entry.key, dict::key_kind(kind), found);
+                    pieces(entry.value, kind.item(), found);
+                }
+                found(word as *mut u8, size_of::<Dict>());
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Give a value to a "try" that is `up` steps further out, or to none, so that
+/// it stays when something fails in here.
+pub unsafe fn keep(word: u64, kind: &Kind, ring: *mut pool::Links) {
+    unsafe { pieces(word, kind, &mut |at, size| pool::move_to(at, size, ring)) }
+}
+
+/// Free everything that was made since a ring was started. The values are not
+/// followed: each piece they are made of is in the ring itself.
+pub unsafe fn free_ring(ring: *mut pool::Links) {
+    unsafe {
+        pool::free_ring(ring, |at, what| match what {
+            What::Plain => {}
+            What::List => drop_items(at.cast()),
+            What::Dict => (*at.cast::<Dict>()).drop_entries(),
+        });
     }
 }
 
@@ -668,6 +710,14 @@ pub unsafe fn same(a: u64, b: u64, kind: &Kind) -> bool {
             _ => a == b,
         }
     }
+}
+
+/// A value as text, the way it is shown inside a list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_show(word: u64, kind: &Kind) -> *mut Str {
+    let mut out = String::new();
+    unsafe { show(word, kind, &mut out) };
+    new_text(&out)
 }
 
 pub unsafe fn show(word: u64, kind: &Kind, out: &mut String) {
@@ -748,7 +798,7 @@ pub unsafe extern "C" fn rt_print_str(at: *const Str) {
 pub extern "C" fn rt_finish() {
     crate::flush();
     if std::env::var_os("RITSU_MEMORY").is_some() {
-        let (made, freed) = unsafe { (MADE, FREED) };
+        let (made, freed) = pool::counts();
         eprintln!("memory: {made} made, {freed} freed");
     }
 }

@@ -32,11 +32,7 @@ pub fn warnings(program: &Program) -> Vec<Error> {
         }
     }
     for f in program.funcs.iter().chain([&program.main]) {
-        each_stmt(&f.body, &mut |stmt| {
-            if let StmtKind::Expr(value) = &stmt.kind {
-                found.extend(unused(program, f, stmt, value));
-            }
-        });
+        all_unused(program, f, &f.body, false, &mut found);
     }
     found.sort_by_key(|e| (e.line, e.col));
     found
@@ -153,6 +149,11 @@ impl Lost {
                 self.loops.pop();
                 top || head
             }
+            StmtKind::Try(t) => {
+                // Every line may be the last one before the "except".
+                let failed = self.block(&t.handler, after, note);
+                self.block(&t.body, after || failed, note && !failed) || failed
+            }
             StmtKind::Break => self.loops.last().unwrap().0,
             StmtKind::Continue => self.loops.last().unwrap().1,
             StmtKind::Return(value) => value.as_ref().is_some_and(reads),
@@ -205,8 +206,21 @@ fn call_example(program: &Program, index: usize, input: usize) -> String {
     assignment(&f.name, name.as_deref().unwrap_or("x"), input, f.params)
 }
 
-/// A line that works something out and then does nothing with it.
-fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Error> {
+fn all_unused(program: &Program, f: &Func, body: &[Stmt], tried: bool, found: &mut Vec<Error>) {
+    for stmt in body {
+        if let StmtKind::Expr(value) = &stmt.kind {
+            found.extend(unused(program, f, stmt, value, tried));
+        }
+        for (i, body) in stmt.bodies().into_iter().enumerate() {
+            let in_try = matches!(stmt.kind, StmtKind::Try(_)) && i == 0;
+            all_unused(program, f, body, tried || in_try, found);
+        }
+    }
+}
+
+/// A line that works something out and then does nothing with it. In a "try"
+/// that can be useful: it shows whether it works.
+fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr, tried: bool) -> Option<Error> {
     let warning = |msg: String, short: String| Some(Error { line: stmt.line, col: stmt.col, msg, short: Some(short) });
     let thrown_away = |func: &str, what: &str, fix: String| {
         warning(
@@ -232,7 +246,7 @@ fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Erro
             thrown_away(&called.name, "the changed value", fix)
         }
         _ => {
-            let mut acts = false;
+            let mut acts = tried;
             value.visit(&mut |e| {
                 acts |= match &e.kind {
                     ExprKind::Call(..) | ExprKind::Pop(..) => true,

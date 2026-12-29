@@ -1,51 +1,130 @@
-//! Going on after a tool that an AI model used has failed. The model is told
-//! what went wrong; ending the whole program would help nobody.
+//! Going on after something has failed: "try" in a program, and tools that AI
+//! models use. A model is told what went wrong; ending the whole program would
+//! help nobody.
 //!
-//! A failure can happen deep inside the program's own code, which knows nothing
-//! of errors that can be caught. So the place on the stack where the tool was
-//! called is remembered, and a failure goes straight back there. What the tool
-//! was working with is not freed.
+//! A failure can happen deep inside the program's own code, which spends no
+//! time on looking whether anything failed. So the place on the stack where the
+//! "try" started is remembered, and a failure goes straight back there. Every
+//! piece of memory that was made since then is freed, except what was given to
+//! a variable of outside: the compiler asks `rt_keep` for that.
 
 use std::arch::naked_asm;
-use std::cell::Cell;
-use std::ptr::null;
+use std::cell::{Cell, UnsafeCell};
+use std::ptr::{null, null_mut};
 
-use crate::values::Str;
+use crate::pool::{self, Links};
+use crate::values::{self, Kind, Str, new_text};
 
 /// A tool: takes the address of a group with its inputs, gives back text.
 pub type Run = unsafe extern "C" fn(*const u64) -> *mut Str;
 
+/// The lines inside a "try": takes the address of the variables it shares with
+/// what is around it, and says how it ended.
+type Lines = unsafe extern "C" fn(*mut u64) -> i64;
+
+pub struct Failure {
+    pub line: i64,
+    pub what: String,
+}
+
 struct Guard {
     /// Where the stack was, with the registers a function must not change on top.
     stack: Cell<usize>,
-    failure: Cell<Option<String>>,
+    failure: Cell<Option<Failure>>,
+    /// The one that was running when this one started.
+    outside: *const Guard,
+    /// Every piece of memory made since then.
+    ring: UnsafeCell<Links>,
+    /// The program itself says what went wrong, or does not care.
+    quiet: bool,
 }
 
 thread_local! {
-    /// The tool that is running now, if there is one.
+    /// What is running now, if anything is.
     static INNERMOST: Cell<*const Guard> = const { Cell::new(null()) };
 }
 
-/// Run a tool. Gives back its text, or what went wrong.
-pub unsafe fn run(tool: Run, input: *const u64) -> Result<*mut Str, String> {
-    let guard = Guard { stack: Cell::new(0), failure: Cell::new(None) };
-    let outside = INNERMOST.replace(&guard);
-    let made = unsafe { enter(tool, input, guard.stack.as_ptr()) };
-    INNERMOST.set(outside);
-    match guard.failure.take() {
-        Some(failure) => Err(failure),
-        None => Ok(made),
+/// Run something. Gives back its result, or what went wrong.
+pub unsafe fn run(work: Run, input: *const u64, quiet: bool) -> Result<*mut Str, Failure> {
+    let outside = INNERMOST.get();
+    let guard = Guard { stack: Cell::new(0), failure: Cell::new(None), outside, ring: UnsafeCell::new(pool::new_ring()), quiet };
+    unsafe {
+        let ring = guard.ring.get();
+        let ring_outside = pool::use_ring(ring);
+        INNERMOST.set(&guard);
+        let made = enter(work, input, guard.stack.as_ptr());
+        INNERMOST.set(outside);
+        pool::use_ring(ring_outside);
+        match guard.failure.take() {
+            Some(failure) => {
+                values::free_ring(ring);
+                Err(failure)
+            }
+            None => {
+                // What was made now belongs to what is around this.
+                if !ring_outside.is_null() {
+                    pool::join(ring_outside, ring);
+                }
+                pool::part(ring);
+                Ok(made)
+            }
+        }
     }
 }
 
-/// End the tool that is running, if there is one. Does not come back then.
-pub fn tool_failed(what: &str) {
-    let guard = INNERMOST.get();
-    if !guard.is_null() {
-        unsafe {
-            (*guard).failure.set(Some(what.to_string()));
-            leave((*guard).stack.get());
+/// Whether nobody has to be told about a failure right now.
+pub fn is_quiet() -> bool {
+    unsafe { INNERMOST.get().as_ref() }.is_some_and(|guard| guard.quiet)
+}
+
+/// End what is running, if there is anything. Does not come back then.
+pub fn failed(line: i64, what: String) {
+    if let Some(guard) = unsafe { INNERMOST.get().as_ref() } {
+        guard.failure.set(Some(Failure { line, what }));
+        unsafe { leave(guard.stack.get()) };
+    }
+}
+
+/// Run the lines of a "try". Gives back how they ended, or -1 if something
+/// failed. `why` is then what went wrong, unless it is null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_try(lines: Lines, shared: *mut u64, why: *mut *mut Str) -> i64 {
+    unsafe {
+        // The result of both is one register.
+        let lines = std::mem::transmute::<Lines, Run>(lines);
+        match run(lines, shared, true) {
+            Ok(end) => end as i64,
+            Err(failure) => {
+                if !why.is_null() {
+                    *why = new_text(&failure.what);
+                }
+                -1
+            }
         }
+    }
+}
+
+/// A value is about to be given to a variable of `up` "try"s further out.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_keep(word: u64, kind: &Kind, up: i64) {
+    unsafe {
+        let mut guard = INNERMOST.get();
+        for _ in 0..up {
+            guard = (*guard).outside;
+        }
+        let ring = guard.as_ref().map_or(null_mut(), |guard| guard.ring.get());
+        values::keep(word, kind, ring);
+    }
+}
+
+/// A value was taken out of a list or dict of outside. Gives back one that is
+/// freed if something fails.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_adopt(word: u64, kind: &Kind) -> u64 {
+    unsafe {
+        let made = values::copy(word, kind);
+        values::free(word, kind);
+        made
     }
 }
 

@@ -20,6 +20,7 @@ use error::Reader;
 use target::Target;
 
 const USAGE: &str = "usage: ritsu run <file.rit> [--agent] [what the program itself is given]
+       ritsu test <file.rit> [--agent]
        ritsu build <file.rit> [-o name] [--for computer] [--copies] [--agent]
        ritsu guide [--skill]
 
@@ -42,7 +43,8 @@ description: Write, build and fix programs in the Ritsu language (.rit files), i
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
-        Some((command, rest)) if command == "run" => run_command(rest),
+        Some((command, rest)) if command == "run" => run_command(rest, false),
+        Some((command, rest)) if command == "test" => run_command(rest, true),
         Some((command, rest)) if command == "build" => build_command(rest),
         Some((command, [])) if command == "guide" => print(GUIDE),
         Some((command, [skill])) if command == "guide" && skill == "--skill" => print(&format!("{SKILL}\n{GUIDE}")),
@@ -61,7 +63,7 @@ fn print(text: &str) -> Result<ExitCode, String> {
 }
 
 /// "--agent" goes before or right after the file. What follows is for the program.
-fn run_command(args: &[String]) -> Result<ExitCode, String> {
+fn run_command(args: &[String], testing: bool) -> Result<ExitCode, String> {
     let is_flag = |at: usize| args.get(at).is_some_and(|arg| arg == "--agent");
     let (source, rest, reader) = match (is_flag(0), is_flag(1)) {
         (true, _) => (args.get(1), 2, Reader::Agent),
@@ -69,7 +71,9 @@ fn run_command(args: &[String]) -> Result<ExitCode, String> {
         _ => (args.first(), 1, Reader::Person),
     };
     match source {
-        Some(source) if !source.starts_with('-') => run(Path::new(source), &args[rest..], reader),
+        Some(source) if !source.starts_with('-') && !(testing && args.len() > rest) => {
+            run(Path::new(source), &args[rest..], testing, reader)
+        }
         _ => Err(USAGE.into()),
     }
 }
@@ -96,7 +100,7 @@ fn build_command(args: &[String]) -> Result<ExitCode, String> {
         }
         name
     });
-    let copies = build(source, &out, &target, reader)?;
+    let copies = build(source, &out, &target, false, reader)?;
     if list_copies {
         for (line, what) in copies {
             println!("line {line}: copies {what}");
@@ -123,7 +127,7 @@ impl Drop for Scratch {
     }
 }
 
-fn build(source: &Path, out: &Path, target: &Target, reader: Reader) -> Result<Vec<codegen::Copied>, String> {
+fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Reader) -> Result<Vec<codegen::Copied>, String> {
     if source.extension().is_none_or(|e| e != "rit") {
         return Err(format!("{} is not a .rit file", source.display()));
     }
@@ -135,8 +139,12 @@ fn build(source: &Path, out: &Path, target: &Target, reader: Reader) -> Result<V
     let mut program = lexer::lex(&text)
         .map_err(|e| vec![e])
         .and_then(parser::parse)
-        .and_then(|parsed| check::check(&parsed))
+        .and_then(|parsed| check::check(&parsed, testing))
         .map_err(|found| error::show(&found, "", &text, reader))?;
+    if program.tests.as_ref().is_some_and(Vec::is_empty) {
+        let name = source.display();
+        return Err(format!("{name} has no tests yet. One looks like this:\n\ntest \"adding\":\n    assert 1 + 1 == 2"));
+    }
     let warnings = warn::warnings(&program);
     if !warnings.is_empty() {
         eprintln!("{}", error::show(&warnings, "warning", &text, reader));
@@ -150,10 +158,10 @@ fn build(source: &Path, out: &Path, target: &Target, reader: Reader) -> Result<V
     Ok(copies)
 }
 
-fn run(source: &Path, args: &[String], reader: Reader) -> Result<ExitCode, String> {
+fn run(source: &Path, args: &[String], testing: bool, reader: Reader) -> Result<ExitCode, String> {
     let scratch = Scratch::new()?;
     let exe = scratch.0.join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    build(source, &exe, &Target::here()?, reader)?;
+    build(source, &exe, &Target::here()?, testing, reader)?;
     let mut command = Command::new(&exe);
     command.args(args);
     // Lets the program show the line it stopped at.

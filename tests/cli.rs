@@ -185,3 +185,25 @@ fn a_program_gets_what_was_typed_after_it_and_while_it_runs() {
     assert_eq!(String::from_utf8_lossy(&done.stdout).replace("\r\n", "\n"), want);
     assert_eq!(String::from_utf8_lossy(&done.stderr), "5 there is no more input\n");
 }
+
+#[test]
+fn tests_in_a_program_are_run_by_ritsu_test() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tests");
+    fs::create_dir_all(&dir).unwrap();
+    let code = "func add(a is int, b is int) -> int:\n    return a + b\n\nprint(\"only when it runs\")\n\ntest \"adding\":\n    assert add(1, 2) == 3\n\ntest \"words\":\n    print(\"inside\")\n    word = \"a\" + (add(1, 1) -> str)\n    assert word == \"a3\"\n";
+    fs::write(dir.join("t.rit"), code).unwrap();
+    fs::write(dir.join("none.rit"), "print(1)\n").unwrap();
+    let ritsu = |args: &[&str]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&dir).output().unwrap();
+        let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
+        (done.status.code().unwrap(), text(&done.stdout), text(&done.stderr))
+    };
+    let full = "ok      adding\ninside\nfailed  words\n        line 12: assert failed: \"a2\" == \"a3\"\n          assert word == \"a3\"\n\n1 passed, 1 failed\n";
+    assert_eq!(ritsu(&["test", "t.rit"]), (1, full.into(), String::new()));
+    let short = "inside\nfailed words: 12 assert failed: \"a2\" == \"a3\"\n1 passed, 1 failed\n";
+    assert_eq!(ritsu(&["test", "t.rit", "--agent"]), (1, short.into(), String::new()));
+    assert_eq!(ritsu(&["run", "t.rit"]), (0, "only when it runs\n".into(), String::new()));
+    let (status, out, err) = ritsu(&["test", "none.rit"]);
+    assert_eq!((status, out.as_str()), (1, ""));
+    assert!(err.starts_with("none.rit has no tests yet."), "{err}");
+}

@@ -11,7 +11,7 @@ use std::time::Duration;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use crate::fail;
+use crate::{fail, or_fail};
 use crate::values::{List, Str, items, new_text, rt_record_new, text};
 
 const CONNECT: Duration = Duration::from_secs(10);
@@ -63,14 +63,15 @@ pub unsafe extern "C" fn rt_http_request(
 ) -> *mut u64 {
     let (method, url, body) = unsafe { (text(method), text(url), text(body)) };
     if method.is_empty() || !method.bytes().all(|b| b.is_ascii_uppercase()) {
-        fail(line, &format!("{method:?} is not a request method; use one like \"GET\" or \"DELETE\""));
+        fail(line, format!("{method:?} is not a request method; use one like \"GET\" or \"DELETE\""));
     }
     let body = (!body.is_empty() || matches!(method, "POST" | "PUT" | "PATCH")).then_some(body);
-    let (status, body) = match unsafe { ask(method, url, headers, body, json != 0) } {
-        Ok(answer) => (answer.status, answer.body),
-        Err(OnTheWay(why)) => (0, why),
-        Err(Mistake(what)) => fail(line, &what),
+    let answer = match unsafe { ask(method, url, headers, body, json != 0) } {
+        Ok(answer) => Ok((answer.status, answer.body)),
+        Err(OnTheWay(why)) => Ok((0, why)),
+        Err(Mistake(what)) => Err(what),
     };
+    let (status, body) = or_fail(answer, line);
     let record = rt_record_new(2);
     unsafe {
         record.write(u64::from(status));
@@ -80,8 +81,12 @@ pub unsafe extern "C" fn rt_http_request(
 }
 
 fn page(url: &str, answer: Result<Answer>, line: i64) -> *mut Str {
+    new_text(&or_fail(read_page(url, answer), line))
+}
+
+fn read_page(url: &str, answer: Result<Answer>) -> std::result::Result<String, String> {
     match answer {
-        Ok(answer) if answer.status < 400 => new_text(&answer.body),
+        Ok(answer) if answer.status < 400 => Ok(answer.body),
         Ok(answer) => {
             // What follows "?" can hold a secret, so it is not shown.
             let shown = url.split(['?', '#']).next().unwrap_or(url);
@@ -90,9 +95,9 @@ fn page(url: &str, answer: Result<Answer>, line: i64) -> *mut Str {
             if !said.is_empty() && !said.starts_with('<') {
                 let _ = write!(msg, ": {said}");
             }
-            fail(line, &msg)
+            Err(msg)
         }
-        Err(OnTheWay(why) | Mistake(why)) => fail(line, &why),
+        Err(OnTheWay(why) | Mistake(why)) => Err(why),
     }
 }
 

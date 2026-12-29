@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::values::{List, Str, items, list_of, new_text, rt_record_new, text};
-use crate::{fail, flush};
+use crate::{fail, flush, or_fail};
 
 /// What went wrong, without the system's number for it.
 fn why(error: &std::io::Error) -> String {
@@ -20,38 +20,39 @@ fn why(error: &std::io::Error) -> String {
 
 // ---- files
 
+type Result<T> = std::result::Result<T, String>;
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_read(path: *const Str, line: i64) -> *mut Str {
-    let path = unsafe { text(path) };
-    let bytes = std::fs::read(path).unwrap_or_else(|e| {
-        let is_folder = std::path::Path::new(path).is_dir();
-        let why = if is_folder { "it is a folder; use file.list".into() } else { why(&e) };
-        fail(line, &format!("could not read {path:?}: {why}"))
-    });
-    match String::from_utf8(bytes) {
-        Ok(found) => new_text(&found),
-        Err(_) => fail(line, &format!("could not read {path:?}: it is not text")),
-    }
+    new_text(&or_fail(read(unsafe { text(path) }), line))
 }
 
-fn write(path: &str, how: &mut std::fs::OpenOptions, what: &str, line: i64) {
-    let done = how.create(true).open(path).and_then(|mut file| file.write_all(what.as_bytes()));
-    if let Err(e) = done {
+fn read(path: &str) -> Result<String> {
+    let bytes = std::fs::read(path).map_err(|e| {
+        let is_folder = std::path::Path::new(path).is_dir();
+        let why = if is_folder { "it is a folder; use file.list".into() } else { why(&e) };
+        format!("could not read {path:?}: {why}")
+    })?;
+    String::from_utf8(bytes).map_err(|_| format!("could not read {path:?}: it is not text"))
+}
+
+fn write(path: &str, how: &mut std::fs::OpenOptions, what: &str) -> Result<()> {
+    how.create(true).open(path).and_then(|mut file| file.write_all(what.as_bytes())).map_err(|e| {
         let folder = std::path::Path::new(path).parent();
         let no_folder = e.kind() == ErrorKind::NotFound && folder.is_some_and(|f| !f.as_os_str().is_empty() && !f.is_dir());
         let why = if no_folder { "its folder is not there; make it with file.make_folder".into() } else { why(&e) };
-        fail(line, &format!("could not write {path:?}: {why}"));
-    }
+        format!("could not write {path:?}: {why}")
+    })
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_write(path: *const Str, what: *const Str, line: i64) {
-    unsafe { write(text(path), std::fs::OpenOptions::new().write(true).truncate(true), text(what), line) }
+    or_fail(unsafe { write(text(path), std::fs::OpenOptions::new().write(true).truncate(true), text(what)) }, line);
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_append(path: *const Str, what: *const Str, line: i64) {
-    unsafe { write(text(path), std::fs::OpenOptions::new().append(true), text(what), line) }
+    or_fail(unsafe { write(text(path), std::fs::OpenOptions::new().append(true), text(what)) }, line);
 }
 
 #[unsafe(no_mangle)]
@@ -63,10 +64,8 @@ pub unsafe extern "C" fn rt_file_exists(path: *const Str) -> u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_list(path: *const Str, line: i64) -> *mut List {
     let path = unsafe { text(path) };
-    let mut names: Vec<String> = match std::fs::read_dir(path) {
-        Ok(found) => found.flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect(),
-        Err(e) => fail(line, &format!("could not list {path:?}: {}", why(&e))),
-    };
+    let found = std::fs::read_dir(path).map_err(|e| format!("could not list {path:?}: {}", why(&e)));
+    let mut names: Vec<String> = or_fail(found, line).flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     names.sort_unstable();
     list_of(names.iter().map(|name| new_text(name) as u64).collect())
 }
@@ -78,20 +77,19 @@ pub unsafe extern "C" fn rt_file_delete(path: *const Str, line: i64) {
     // What a link points to is left alone.
     let is_folder = std::fs::symlink_metadata(path).is_ok_and(|about| about.is_dir());
     let done = if is_folder { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
-    if let Err(e) = done {
+    let done = done.map_err(|e| {
         let full = is_folder && std::fs::read_dir(path).is_ok_and(|mut found| found.next().is_some());
         let why = if full { "this folder is not empty".into() } else { why(&e) };
-        fail(line, &format!("could not delete {path:?}: {why}"));
-    }
+        format!("could not delete {path:?}: {why}")
+    });
+    or_fail(done, line);
 }
 
 /// Make a folder, and those around it. It may be there already.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_make_folder(path: *const Str, line: i64) {
     let path = unsafe { text(path) };
-    if let Err(e) = std::fs::create_dir_all(path) {
-        fail(line, &format!("could not make the folder {path:?}: {}", why(&e)));
-    }
+    or_fail(std::fs::create_dir_all(path).map_err(|e| format!("could not make the folder {path:?}: {}", why(&e))), line);
 }
 
 // ---- the person using the program
@@ -100,15 +98,18 @@ pub unsafe extern "C" fn rt_file_make_folder(path: *const Str, line: i64) {
 pub unsafe extern "C" fn rt_input(prompt: *const Str, line: i64) -> *mut Str {
     say!("{}", unsafe { text(prompt) });
     flush();
+    new_text(&or_fail(read_line(), line))
+}
+
+fn read_line() -> Result<String> {
     let mut found = Vec::new();
-    match std::io::stdin().lock().read_until(b'\n', &mut found) {
-        Ok(0) => fail(line, "there is no more input"),
-        Ok(_) => {}
-        Err(e) => fail(line, &format!("could not read the input: {}", why(&e))),
+    let count = std::io::stdin().lock().read_until(b'\n', &mut found).map_err(|e| format!("could not read the input: {}", why(&e)))?;
+    if count == 0 {
+        return Err("there is no more input".into());
     }
     let found = String::from_utf8_lossy(&found);
     let found = found.strip_suffix('\n').unwrap_or(&found);
-    new_text(found.strip_suffix('\r').unwrap_or(found))
+    Ok(found.strip_suffix('\r').unwrap_or(found).to_string())
 }
 
 #[unsafe(no_mangle)]
@@ -121,16 +122,7 @@ pub extern "C" fn rt_args() -> *mut List {
 /// Run another program and wait for it. Gives back a group: status, out, err.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_run(command: *const List, input: *const Str, line: i64) -> *mut u64 {
-    let words: Vec<&str> = unsafe { items(command).iter().map(|word| text(*word as *const Str)).collect() };
-    let Some((name, args)) = words.split_first() else { fail(line, "this list is empty; its first word is the program to run") };
-    let started = Command::new(name).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
-    let mut child = started.unwrap_or_else(|e| fail(line, &format!("could not run {name:?}: {}", why(&e))));
-    let input = unsafe { text(input) }.to_string();
-    let pipe = child.stdin.take();
-    // On its own thread, because the program may write a lot before it has read everything.
-    let writer = std::thread::spawn(move || pipe.map(|mut pipe| pipe.write_all(input.as_bytes())));
-    let done = child.wait_with_output().unwrap_or_else(|e| fail(line, &format!("could not run {name:?}: {}", why(&e))));
-    let _ = writer.join();
+    let done = or_fail(unsafe { run(command, text(input)) }, line);
     let group = rt_record_new(3);
     let said = |bytes: &[u8]| new_text(&String::from_utf8_lossy(bytes)) as u64;
     unsafe {
@@ -139,6 +131,21 @@ pub unsafe extern "C" fn rt_run(command: *const List, input: *const Str, line: i
         group.add(2).write(said(&done.stderr));
     }
     group
+}
+
+unsafe fn run(command: *const List, input: &str) -> Result<std::process::Output> {
+    let words: Vec<&str> = unsafe { items(command).iter().map(|word| text(*word as *const Str)).collect() };
+    let (name, args) = words.split_first().ok_or("this list is empty; its first word is the program to run")?;
+    let problem = |e| format!("could not run {name:?}: {}", why(&e));
+    let started = Command::new(name).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
+    let mut child = started.map_err(problem)?;
+    let input = input.to_string();
+    let pipe = child.stdin.take();
+    // On its own thread, because the program may write a lot before it has read everything.
+    let writer = std::thread::spawn(move || pipe.map(|mut pipe| pipe.write_all(input.as_bytes())));
+    let done = child.wait_with_output();
+    let _ = writer.join();
+    done.map_err(problem)
 }
 
 #[unsafe(no_mangle)]
@@ -167,7 +174,7 @@ pub extern "C" fn rt_time_sleep(seconds: f64, line: i64) {
     flush();
     match Duration::try_from_secs_f64(seconds) {
         Ok(time) => std::thread::sleep(time),
-        Err(_) => fail(line, &format!("can't wait for {seconds:?} seconds")),
+        Err(_) => fail(line, format!("can't wait for {seconds:?} seconds")),
     }
 }
 
@@ -176,7 +183,7 @@ pub extern "C" fn rt_time_sleep(seconds: f64, line: i64) {
 pub extern "C" fn rt_time_text(moment: f64, line: i64) -> *mut Str {
     // From the year 1 to 9999.
     if !(-62_135_596_800.0..253_402_300_800.0).contains(&moment) {
-        fail(line, &format!("{moment:?} is not a moment that can be shown"));
+        fail(line, format!("{moment:?} is not a moment that can be shown"));
     }
     let seconds = moment.floor() as i64;
     let (day, rest) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));

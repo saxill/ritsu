@@ -258,7 +258,7 @@ pub struct Program {
     pub funcs: Vec<Rc<Func>>,
     pub agents: Vec<Agent>,
     /// test "name": ...
-    pub tests: Vec<Func>,
+    pub tests: Vec<Rc<Func>>,
     /// The other files this one uses.
     pub imports: Vec<Named>,
     pub main: Vec<Stmt>,

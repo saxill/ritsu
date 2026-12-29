@@ -4,8 +4,8 @@
 use std::mem::ManuallyDrop;
 
 use crate::fail;
-use crate::pool::{give, take};
-use crate::values::{FREED, Kind, List, MADE, Str, copy, free, list_of, same, text};
+use crate::pool::{What, give, take};
+use crate::values::{Kind, List, Str, copy, free, list_of, same, text};
 
 /// Must match the offsets in src/codegen.rs.
 #[repr(C)]
@@ -154,6 +154,12 @@ impl Dict {
         }
     }
 
+    /// Free the memory for its entries, but not what they lead to.
+    pub fn drop_entries(&mut self) {
+        self.free_table();
+        drop(unsafe { Vec::from_raw_parts(self.entries, self.used, self.room) });
+    }
+
     /// Put an entry's position in the first empty place for its hash.
     #[inline]
     unsafe fn point_to(&mut self, position: usize, hash: u64) {
@@ -210,8 +216,7 @@ impl Dict {
 /// A dict with no entries yet.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_dict_new(room: i64) -> *mut Dict {
-    unsafe { MADE += 1 };
-    let at = take(size_of::<Dict>()).cast::<Dict>();
+    let at = take(size_of::<Dict>(), What::Dict).cast::<Dict>();
     let none = std::ptr::NonNull::dangling().as_ptr();
     let mut dict = Dict { len: 0, entries: none, used: 0, room: 0, table: std::ptr::null_mut() };
     if room > 0 {
@@ -245,9 +250,10 @@ unsafe fn value(dict: &Dict, key: u64, kind: &Kind) -> Option<*mut u64> {
 }
 
 unsafe fn not_there(key: u64, kind: &Kind, line: i64) -> ! {
-    let mut shown = String::new();
-    unsafe { crate::values::show(key, key_kind(kind), &mut shown) };
-    fail(line, &format!("there is no {shown} in this dict"))
+    let mut msg = String::from("there is no ");
+    unsafe { crate::values::show(key, key_kind(kind), &mut msg) };
+    msg.push_str(" in this dict");
+    fail(line, msg)
 }
 
 #[unsafe(no_mangle)]
@@ -319,9 +325,7 @@ pub unsafe fn free_dict(at: *mut Dict, kind: &Kind) {
                 free(entry.value, kind.item());
             }
         }
-        dict.free_table();
-        drop(Vec::from_raw_parts(dict.entries, dict.used, dict.room));
-        FREED += 1;
+        dict.drop_entries();
         give(at.cast(), size_of::<Dict>());
     }
 }

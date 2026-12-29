@@ -503,6 +503,15 @@ impl Optimizer<'_> {
                 position.map(|slot| top.0.remove(&slot));
                 return Some(top);
             }
+            StmtKind::Try(t) => {
+                // The lines may stop anywhere. What holds however often they
+                // run holds after each one of them.
+                let failed = known.at_top(&t.body, None);
+                return match (self.block(&mut t.body, Some(known)), self.block(&mut t.handler, Some(failed))) {
+                    (Some(a), Some(b)) => Some(a.or(&b)),
+                    (a, b) => a.or(b),
+                };
+            }
             StmtKind::Return(value) => {
                 if let Some(value) = value {
                     self.expr(value, &mut known);
@@ -539,7 +548,7 @@ mod tests {
     /// Which positions and sums in a program still need a check, as (line, "position" or "math").
     fn checked(source: &str) -> Vec<(usize, &'static str)> {
         let parsed = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap();
-        let mut program = crate::check::check(&parsed).unwrap();
+        let mut program = crate::check::check(&parsed, false).unwrap();
         crate::own::analyze(&mut program);
         optimize(&mut program);
         let mut found = Vec::new();
@@ -571,7 +580,7 @@ mod tests {
     /// What is known about each number at the end of a program.
     fn at_the_end(source: &str) -> Vec<Fact> {
         let parsed = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap();
-        let mut program = crate::check::check(&parsed).unwrap();
+        let mut program = crate::check::check(&parsed, false).unwrap();
         crate::own::analyze(&mut program);
         let mut body = std::mem::take(&mut program.main.body);
         let known = Optimizer { func: &program.main }.block(&mut body, Some(Known::default())).unwrap();

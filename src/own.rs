@@ -4,6 +4,10 @@
 //! value. Where a value has to be kept (stored, returned, given a new name), it
 //! is handed over if the variable is not read again, and copied if it is.
 //! Values are freed as soon as nothing can read them any more.
+//!
+//! The lines of a "try" can stop anywhere, and what is around them goes on. So
+//! a variable that is also used outside keeps its value in there: it is never
+//! handed over or freed until the "try" is done.
 
 use std::collections::{HashMap, HashSet};
 
@@ -56,9 +60,68 @@ pub fn analyze(program: &mut Program) {
         }
     }
     for f in program.funcs.iter_mut().chain([&mut program.main]) {
+        find_homes(f);
         let mut body = std::mem::take(&mut f.body);
-        Flow { func: f, views: HashMap::new(), loops: Vec::new() }.block(&mut body, &Slots::new());
+        Flow { func: f, views: HashMap::new(), loops: Vec::new(), inside: 0 }.block(&mut body, &Slots::new());
         f.body = body;
+    }
+}
+
+/// Number every "try", and find out which variables belong to its lines alone.
+fn find_homes(f: &mut Func) {
+    let mut homes = Homes { of: vec![None; f.locals.len()], outside: vec![0] };
+    homes.of[..f.params].fill(Some(0));
+    homes.block(&mut f.body, 0);
+    f.homes = homes.of.iter().map(|home| home.unwrap_or(0)).collect();
+    let (of, outside) = (&f.homes, &homes.outside);
+    each_stmt_mut(&mut f.body, &mut |s| {
+        if let StmtKind::Try(t) = &mut s.kind {
+            let mut used: Vec<usize> = t.body.iter().flat_map(touched).filter(|slot| is_around(outside, of[*slot], t.id)).collect();
+            used.sort_unstable();
+            used.dedup();
+            t.shared = used;
+        }
+    });
+}
+
+/// Whether one "try" is outside another.
+fn is_around(outside: &[usize], outer: usize, mut inner: usize) -> bool {
+    while inner != 0 {
+        inner = outside[inner];
+        if inner == outer {
+            return true;
+        }
+    }
+    false
+}
+
+struct Homes {
+    of: Vec<Option<usize>>,
+    /// For each "try", the one it is in.
+    outside: Vec<usize>,
+}
+
+impl Homes {
+    fn block(&mut self, body: &mut [Stmt], here: usize) {
+        for stmt in body {
+            touches(stmt, &mut |slot| {
+                let mut home = self.of[slot].unwrap_or(here);
+                while home != here && !is_around(&self.outside, home, here) {
+                    home = self.outside[home];
+                }
+                self.of[slot] = Some(home);
+            });
+            if let StmtKind::Try(t) = &mut stmt.kind {
+                t.id = self.outside.len();
+                self.outside.push(here);
+                self.block(&mut t.body, t.id);
+                self.block(&mut t.handler, here);
+                continue;
+            }
+            for body in stmt.bodies_mut() {
+                self.block(body, here);
+            }
+        }
     }
 }
 
@@ -92,7 +155,7 @@ fn kept(f: &Func, modes: &[Vec<bool>]) -> Slots {
             out.insert(*slot);
         }
     };
-    each_stmt(&f.body, &mut |s| {
+    sure_to_run(&f.body, &mut |s| {
         match &s.kind {
             StmtKind::Assign(_, v) | StmtKind::Set(_, v) | StmtKind::Add(_, v) | StmtKind::Insert(_, _, v) | StmtKind::Return(Some(v)) => keep(v),
             StmtKind::For(For { over, own_list: true, .. }) => keep(over),
@@ -115,6 +178,17 @@ fn kept(f: &Func, modes: &[Vec<bool>]) -> Slots {
     out
 }
 
+/// Every statement but those that a "try" may stop. Nothing is handed over there.
+fn sure_to_run(body: &[Stmt], f: &mut impl FnMut(&Stmt)) {
+    for stmt in body {
+        f(stmt);
+        match &stmt.kind {
+            StmtKind::Try(t) => sure_to_run(&t.handler, f),
+            _ => stmt.bodies().into_iter().for_each(|body| sure_to_run(body, f)),
+        }
+    }
+}
+
 /// Walks backwards through a function, knowing at each point which locals can
 /// still be read later.
 struct Flow<'a> {
@@ -123,6 +197,8 @@ struct Flow<'a> {
     views: HashMap<usize, usize>,
     /// What is read after a "break" and after a "continue", for each loop.
     loops: Vec<(Slots, Slots)>,
+    /// The "try" whose lines these are, or 0.
+    inside: usize,
 }
 
 impl Flow<'_> {
@@ -138,7 +214,7 @@ impl Flow<'_> {
     fn expr(&self, expr: &mut Expr, live: &mut Slots) {
         match &mut expr.kind {
             ExprKind::Local { slot, last } => {
-                *last = !live.contains(slot);
+                *last = !live.contains(slot) && self.func.homes[*slot] == self.inside;
                 self.read(*slot, live);
             }
             // The right side may not run at all.
@@ -235,12 +311,26 @@ impl Flow<'_> {
                 self.expr(end, &mut live);
                 self.expr(start, &mut live);
             }
+            StmtKind::Try(t) => {
+                let mut failed = self.block(&mut t.handler, after);
+                if let Some(why) = &t.why {
+                    failed.remove(why);
+                }
+                let outside = std::mem::replace(&mut self.inside, t.id);
+                live = self.block(&mut t.body, after);
+                self.inside = outside;
+                live.extend(failed);
+            }
             StmtKind::Break => return self.loops.last().unwrap().0.clone(),
             StmtKind::Continue => return self.loops.last().unwrap().1.clone(),
             StmtKind::Return(value) => {
                 live.clear();
                 if let Some(value) = value {
                     self.expr(value, &mut live);
+                    // Nothing can fail between this and the end of the function.
+                    if let ExprKind::Local { last, .. } = &mut value.kind {
+                        *last = true;
+                    }
                 }
                 return live;
             }
@@ -254,6 +344,7 @@ impl Flow<'_> {
         }
         let mut touched: Vec<usize> = touched(stmt)
             .into_iter()
+            .filter(|s| self.func.homes[*s] == self.inside)
             .filter(|s| self.func.owned[*s] && self.func.locals[*s].on_heap() && !after.contains(s))
             .collect();
         touched.sort_unstable();
@@ -266,20 +357,26 @@ impl Flow<'_> {
 fn touched(stmt: &Stmt) -> Slots {
     let mut out = Slots::new();
     each_stmt(std::slice::from_ref(stmt), &mut |s| {
-        match &s.kind {
-            StmtKind::Assign(slot, _) => {
-                out.insert(*slot);
-            }
-            StmtKind::For(l) => out.extend(l.slots.iter().map(|(slot, _)| *slot).chain([l.holder])),
-            _ => {}
-        }
-        for e in s.exprs() {
-            e.visit(&mut |e| {
-                if let ExprKind::Local { slot, .. } = &e.kind {
-                    out.insert(*slot);
-                }
-            });
-        }
+        touches(s, &mut |slot| {
+            out.insert(slot);
+        });
     });
     out
+}
+
+/// The same without the statements inside it.
+fn touches(stmt: &Stmt, found: &mut impl FnMut(usize)) {
+    match &stmt.kind {
+        StmtKind::Assign(slot, _) | StmtKind::Range { slot, .. } => found(*slot),
+        StmtKind::For(l) => l.slots.iter().map(|(slot, _)| *slot).chain([l.holder]).for_each(&mut *found),
+        StmtKind::Try(t) => t.why.iter().for_each(|slot| found(*slot)),
+        _ => {}
+    }
+    for e in stmt.exprs() {
+        e.visit(&mut |e| {
+            if let ExprKind::Local { slot, .. } = &e.kind {
+                found(*slot);
+            }
+        });
+    }
 }

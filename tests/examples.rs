@@ -141,11 +141,15 @@ fn snippets_do_what_is_written_below_them() {
     files.retain(|file| cfg!(unix) || !file.ends_with("unix.txt"));
     let mut wrong = Vec::new();
     for file in files {
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        let accept = std::env::var("RITSU_ACCEPT").ok();
+        if accept.as_ref().is_some_and(|only| only != "1" && *only != name) {
+            continue;
+        }
         let text = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
         let snippets: Vec<(&str, &str)> = text.trim_end().split("\n---\n").map(|s| s.split_once("\n=> ").unwrap_or((s, ""))).collect();
         let made: Vec<std::sync::Mutex<String>> = snippets.iter().map(|_| Default::default()).collect();
         let next = std::sync::atomic::AtomicUsize::new(0);
-        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {
@@ -156,7 +160,7 @@ fn snippets_do_what_is_written_below_them() {
             }
         });
         let made: Vec<String> = made.into_iter().map(|m| m.into_inner().unwrap()).collect();
-        if std::env::var_os("RITSU_ACCEPT").is_some() {
+        if accept.is_some() {
             let all: Vec<String> = snippets.iter().zip(&made).map(|((code, _), made)| format!("{code}\n=> {made}")).collect();
             fs::write(&file, all.join("\n---\n") + "\n").unwrap();
             continue;

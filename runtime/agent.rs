@@ -5,9 +5,9 @@ use std::env;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use crate::fail;
 use crate::http::{self, Headers};
 use crate::json::{Json, write_text};
+use crate::or_fail;
 use crate::tools::{Agent, describe, describe_group};
 use crate::values::{Str, new_text, text};
 
@@ -33,10 +33,7 @@ type Result<T> = std::result::Result<T, String>;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_agent_ask(agent: &Agent, question: *const Str, line: i64) -> *mut Str {
-    match ask(agent, unsafe { text(question) }) {
-        Ok(answer) => new_text(&answer),
-        Err(why) => fail(line, &why),
-    }
+    new_text(&or_fail(ask(agent, unsafe { text(question) }), line))
 }
 
 fn senseless(why: impl std::fmt::Display) -> String {

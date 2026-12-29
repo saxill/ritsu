@@ -34,6 +34,8 @@ class Gen:
     def __init__(self, seed):
         self.r = random.Random(seed); self.seed = seed
         self.rit, self.py, self.count, self.funcs = [], [], 0, []
+        # Inside a "try", or a function only used in one: things may go wrong.
+        self.tried = 0
 
     def name(self):
         self.count += 1
@@ -49,7 +51,10 @@ class Gen:
         if r.random() < 0.55:
             v = self.pick(scope, ty)
             if v: return v, v
-        fs = [f for f in self.funcs if f[2] == ty]
+        if self.tried and ty in ('str', 'P', 'list[str]') and r.random() < 0.12:
+            v = self.pick(scope, f'list[{ty}]'); n = r.randrange(-2, 4)
+            if v: return f'{v}[{n}]', f'{v}[{n}]'
+        fs = [f for f in self.funcs if f[2] == ty and (self.tried or not f[3])]
         if fs and d < 3 and r.random() < 0.3:
             f = r.choice(fs)
             args = [self.given(scope, t, d + 1) for t in f[1]]
@@ -122,7 +127,7 @@ class Gen:
             self.stmt(scope, ind, loop, ret, fixed)
 
     def stmt(self, scope, ind, loop, ret, fixed):
-        r, k = self.r, self.r.randrange(17)
+        r, k = self.r, self.r.randrange(21)
         free = {n: t for n, t in scope.items() if n not in fixed}
         if k < 3:
             ty = r.choice(TYPES); a = self.expr(scope, ty); v = self.name()
@@ -182,15 +187,47 @@ class Gen:
         elif k == 16 and ret:
             c = self.cond(scope); a = self.given(scope, ret, 0)
             self.put(ind, f'if {c[0]}:', f'if {c[1]}:'); self.put(ind + 1, f'return {a[0]}', f'return c({a[1]})')
+        elif k in (17, 18) and ind < 4:
+            self.put(ind, 'try:', 'try:')
+            self.tried += 1
+            self.block(dict(scope), ind + 1, r.randrange(1, 6), loop, ret, fixed); self.risk(dict(scope), ind + 1, fixed)
+            self.tried -= 1
+            self.put(ind + 1, 'print("fine")', 'print("fine")')
+            self.put(ind, r.choice(['except:', f'except {self.name()}:']), 'except (ValueError, IndexError):')
+            self.put(ind + 1, 'print("caught")', 'print("caught")')
+            self.block(dict(scope), ind + 1, r.randrange(3), loop, ret, fixed)
+        elif k in (19, 20) and self.tried:
+            self.risk(scope, ind, fixed)
+
+    def risk(self, scope, ind, fixed):
+        """A line that may fail, with something already done by then."""
+        r, k = self.r, self.r.randrange(5)
+        free = {n: t for n, t in scope.items() if n not in fixed}
+        v, n = self.pick(free, r.choice(['list[str]', 'list[P]', 'list[list[str]]'])), r.randrange(-1, 3)
+        if k == 0 or not v:
+            a = self.expr(scope, 'str'); w = self.name(); scope[w] = 'int'
+            self.put(ind, f'{w} = ({a[0]} -> int)', f'{w} = int({a[1]})')
+        elif k == 1:
+            c = self.cond(scope); a = self.expr(scope, 'str')
+            self.put(ind, f'if {c[0]}:', f'if {c[1]}:'); self.put(ind + 1, f'fail({a[0]})', f'raise ValueError({a[1]})')
+        elif k == 2:
+            self.put(ind, f'print({v}.pop(), {v}[{n}])', f'out({v}.pop(), {v}[{n}])')
+        elif k == 3:
+            a = self.expr(scope, scope[v][5:-1]); self.put(ind, f'{v}[{n}] = {a[0]}', f'{v}[{n}] = c({a[1]})')
+        else:
+            a = self.expr(scope, scope[v]); w = self.pick(scope, 'list[str]')
+            self.put(ind, f'{v} += {a[0]}', f'{v} = {v} + c({a[1]})')
+            if w: self.put(ind, f'print({w}[{n}])', f'out({w}[{n}])')
 
     def program(self):
         for i in range(self.r.randrange(1, 4)):
             f = f'f{self.seed}_{i}'
             params = [(self.name(), self.r.choice(TYPES)) for _ in range(self.r.randrange(1, 4))]; ret = self.r.choice(TYPES)
             self.put(0, f'func {f}({", ".join(f"{n} is {t}" for n, t in params)}) -> {ret}:', f'def {f}({", ".join(n for n, _ in params)}):')
+            self.tried = int(self.r.random() < 0.4); risky = self.tried > 0
             scope = dict(params); self.block(scope, 1, self.r.randrange(1, 7), False, ret, set())
             a = self.given(scope, ret, 0); self.put(1, f'return {a[0]}', f'return c({a[1]})')
-            self.funcs.append((f, [t for _, t in params], ret))
+            self.funcs.append((f, [t for _, t in params], ret, risky)); self.tried = 0
         self.put(0, f'func main{self.seed}():', f'def main{self.seed}():')
         self.put(1, f'print("seed", {self.seed})', f'print("seed", {self.seed})')
         scope = {}
@@ -241,12 +278,12 @@ def run(seeds):
             except subprocess.TimeoutExpired: got = None
             m = got.stderr.split() if got else []
             # Once more the way people run it, with memory being used again.
-            plain = subprocess.run([exe], capture_output=True, text=True, timeout=60) if got else None
+            plain = subprocess.run([exe], capture_output=True, text=True, timeout=60, env={**env, 'RITSU_MEMORY': 'pool'}) if got else None
             if got is None: result = 'too slow'
             elif got.returncode: result = f'exit {got.returncode}: {got.stderr[:300]}'
             elif got.stdout != want.stdout: result = 'different output'
             elif plain.returncode or plain.stdout != want.stdout: result = f'different when memory is used again: {plain.returncode} {plain.stderr[:200]}'
-            elif len(m) != 5 or m[1] != m[3]: result = 'leak: ' + got.stderr.strip()
+            elif len(m) != 5 or m[1] != m[3] or plain.stderr != got.stderr: result = 'leak: ' + got.stderr.strip() + plain.stderr
             else: result = 'ok'
     for end in ['', '.exe', '.rit', '.py']:
         if (result in ('ok', 'skipped') or end in ('', '.exe')) and os.path.exists(base + end): os.remove(base + end)

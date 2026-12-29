@@ -26,6 +26,7 @@ mod outside;
 mod pool;
 mod serve;
 mod start;
+mod testing;
 mod tools;
 mod values;
 
@@ -59,22 +60,48 @@ fn flush() {
     let _ = std::io::Write::flush(&mut std::io::stdout());
 }
 
-/// Stop the program, or only the tool that an AI model is using right now.
-/// "ritsu run" says where the source is, so that the line
-/// can be shown too, or that an agent is reading.
-fn fail(line: i64, what: &str) -> ! {
+/// Stop the program, or only the "try" or the tool that is running right now.
+fn fail(line: i64, what: impl Into<String>) -> ! {
+    // Handed over, because nothing in here is freed if a "try" catches this.
+    let what = what.into();
+    if !guard::is_quiet() {
+        explain(line, &what);
+    }
+    guard::failed(line, what);
+    std::process::exit(1);
+}
+
+/// A result, or the end of the program with the reason why there is none.
+/// Whatever was needed for it must be gone by now.
+fn or_fail<T>(result: Result<T, String>, line: i64) -> T {
+    match result {
+        Ok(value) => value,
+        Err(why) => fail(line, why),
+    }
+}
+
+/// "ritsu run" says where the source is, so that the line can be shown too, or
+/// that an agent is reading.
+fn explain(line: i64, what: &str) {
     flush();
-    if std::env::var_os("RITSU_AGENT").is_some() {
+    if for_agent() {
         eprintln!("{line} {what}");
     } else {
         eprintln!("line {line}: {what}");
-        let source = std::env::var_os("RITSU_SOURCE").and_then(|path| std::fs::read_to_string(path).ok());
-        if let Some(text) = source.as_deref().and_then(|s| s.lines().nth(line as usize - 1)) {
+        if let Some(text) = source_line(line) {
             eprintln!("  {text}");
         }
     }
-    guard::tool_failed(what);
-    std::process::exit(1);
+}
+
+/// Whether everything has to be said in as few words as possible.
+fn for_agent() -> bool {
+    std::env::var_os("RITSU_AGENT").is_some()
+}
+
+fn source_line(line: i64) -> Option<String> {
+    let source = std::fs::read_to_string(std::env::var_os("RITSU_SOURCE")?).ok()?;
+    source.lines().nth(line as usize - 1).map(str::to_string)
 }
 
 #[unsafe(no_mangle)]

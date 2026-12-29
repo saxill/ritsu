@@ -1,19 +1,19 @@
 //! Turns the typed program into machine code, using Cranelift.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use cranelift_codegen::inline::{Inline, InlineCommand};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::{
-    AbiParam, AliasRegionData, Block, ExternalName, Function, Inst, MemFlagsData, Opcode, FuncRef, InstBuilder, Signature, TrapCode, Value, types};
+    AbiParam, AliasRegionData, Block, ExternalName, Function, Inst, MemFlagsData, Opcode, FuncRef, InstBuilder, Signature, StackSlotData, StackSlotKind, TrapCode, Value, types};
 use cranelift_codegen::Context;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::typed::{Best, BinOp, Expr, ExprKind, Func, Look, Part, Program, Stmt, StmtKind, Type, each_stmt};
+use crate::typed::{Best, BinOp, Expr, ExprKind, Func, Look, Part, Program, Stmt, StmtKind, Try, Type, each_stmt};
 
 type Failure = String;
 
@@ -150,6 +150,12 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_run", &[I, I, I], Some(I)),
     ("rt_exit", &[I, I], None),
     ("rt_fail_with", &[I, I], None),
+    ("rt_show", &[I, I], Some(I)),
+    ("rt_try", &[I, I, I], Some(I)),
+    ("rt_keep", &[I, I, I], None),
+    ("rt_adopt", &[I, I], Some(I)),
+    ("rt_test", &[I, I], None),
+    ("rt_tests_done", &[], Some(I)),
     ("rt_file_read", &[I, I], Some(I)),
     ("rt_file_write", &[I, I, I], None),
     ("rt_file_append", &[I, I, I], None),
@@ -186,6 +192,8 @@ struct Shared<'a> {
     /// The runtime's description of each type, made when first needed.
     kinds: HashMap<Type, DataId>,
     copies: Vec<Copied>,
+    /// The lines of each "try", which are functions of their own.
+    tries: Vec<(FuncId, Context)>,
 }
 
 /// Produce the bytes of an object file for one kind of computer, and the copies it makes.
@@ -220,16 +228,21 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
     let main_id = module.declare_function("main", Linkage::Export, &main_sig).map_err(|e| e.to_string())?;
 
     let ids = funcs.iter().map(|(id, _)| *id).collect();
-    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new() };
-    let mut made = Vec::new();
+    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new(), tries: Vec::new() };
+    let mut made: Vec<(&Func, FuncId, Context)> = Vec::new();
     for (f, (id, sig)) in program.funcs.iter().zip(funcs) {
-        made.push((f, id, define(&mut shared, f, sig, false)));
+        let context = define(&mut shared, f, sig, false);
+        made.push((f, id, context));
+        made.extend(shared.tries.drain(..).map(|(id, context)| (f, id, context)));
     }
-    made.push((&program.main, main_id, define(&mut shared, &program.main, main_sig, true)));
+    let context = define(&mut shared, &program.main, main_sig, true);
+    made.push((&program.main, main_id, context));
+    made.extend(shared.tries.drain(..).map(|(id, context)| (&program.main, id, context)));
 
     let mut small = Small(HashMap::new());
+    let own: HashSet<FuncId> = made.iter().map(|(_, id, _)| *id).collect();
     for (_, id, context) in &made {
-        if is_worth_pasting(&context.func, &shared.funcs) {
+        if is_worth_pasting(&context.func, &own) {
             small.0.insert(*id, context.func.clone());
         }
     }
@@ -388,7 +401,7 @@ impl Inline for Small {
 }
 
 /// Small, and calling none of the program's own functions, so also not itself.
-fn is_worth_pasting(func: &Function, own: &[FuncId]) -> bool {
+fn is_worth_pasting(func: &Function, own: &HashSet<FuncId>) -> bool {
     let calls_own = func.dfg.ext_funcs.keys().any(|f| called(func, f).is_some_and(|id| own.contains(&id)));
     !calls_own && func.dfg.num_insts() <= 80
 }
@@ -397,34 +410,29 @@ fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Conte
     let mut context = shared.module.make_context();
     context.func.signature = sig;
     let mut reused = FunctionBuilderContext::new();
-    let mut builder = FunctionBuilder::new(&mut context.func, &mut reused);
-    let entry = builder.create_block();
-    builder.append_block_params_for_function_params(entry);
-    builder.switch_to_block(entry);
-
-    let vars: Vec<Variable> = f.locals.iter().map(|t| builder.declare_var(machine_type(t))).collect();
-    let given = builder.block_params(entry).to_vec();
-    let inputs: &[Value] = if is_main { &[] } else { &given };
-    for (slot, var) in vars.iter().enumerate() {
-        let start = match inputs.get(slot) {
-            Some(input) => *input,
-            None => match &f.locals[slot] {
-                Type::Float => builder.ins().f64const(0.0),
-                ty => builder.ins().iconst(machine_type(ty), 0),
-            },
-        };
-        builder.def_var(*var, start);
-    }
-
-    let mut body = Body { shared, builder, f, vars, loops: Vec::new(), looked_at: Vec::new(), is_main, repeated: false };
+    let (mut body, given) = Body::start(shared, &mut context, &mut reused, f, vec![0]);
+    body.is_main = is_main;
     if is_main {
         let count = body.builder.ins().sextend(I, given[0]);
         body.call_runtime("rt_start", &[count, given[1]]);
-        if body.shared.program.serves {
+        if body.shared.program.serves && body.shared.program.tests.is_none() {
             body.call_runtime("rt_serving", &[]);
         }
+    } else {
+        for (slot, input) in given.iter().enumerate() {
+            body.put(slot, *input);
+        }
     }
-    if !body.block(&f.body) {
+    if let (true, Some(tests)) = (is_main, &body.shared.program.tests) {
+        for (name, index) in tests {
+            let (name, func) = (body.shared.text(name), body.reference(body.shared.funcs[*index]));
+            let inputs = [body.data(name), body.builder.ins().func_addr(I, func)];
+            body.call_runtime("rt_test", &inputs);
+        }
+        let status = body.call_runtime("rt_tests_done", &[]).unwrap();
+        let status = body.builder.ins().ireduce(types::I32, status);
+        body.builder.ins().return_(&[status]);
+    } else if !body.block(&f.body) {
         if is_main || f.returns.is_none() {
             body.leave(None);
         } else {
@@ -432,9 +440,7 @@ fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Conte
             body.builder.ins().trap(TrapCode::user(1).unwrap());
         }
     }
-    let mut builder = body.builder;
-    builder.seal_all_blocks();
-    builder.finalize(shared.module.target_config());
+    body.finish();
     context
 }
 
@@ -490,11 +496,37 @@ struct Val {
     owned: bool,
 }
 
+/// Where a local is.
+#[derive(Clone, Copy)]
+enum Place {
+    Here(Variable),
+    /// In the memory that the lines of a "try" share with what is around them.
+    /// `up` says how many "try"s further out it belongs.
+    Shared { offset: i32, up: usize },
+    /// Only used in a "try" further in.
+    Nowhere,
+}
+
+/// How the lines of a "try" can end. The runtime gives -1 if something failed.
+const FELL_THROUGH: usize = 0;
+const RETURNED: usize = 1;
+const BREAK: usize = 2;
+const CONTINUE: usize = 3;
+
 struct Body<'a, 'b, 'p> {
     shared: &'a mut Shared<'p>,
     builder: FunctionBuilder<'b>,
     f: &'a Func,
-    vars: Vec<Variable>,
+    /// For each local.
+    places: Vec<Place>,
+    /// The "try"s these lines are in, from the outside in. It starts with 0,
+    /// for the function itself.
+    path: Vec<usize>,
+    /// The memory shared with what is around this "try", and where the result
+    /// goes in it.
+    frame: Option<(Value, i32)>,
+    /// Which of the ends above these lines have.
+    ends: [bool; 4],
     loops: Vec<Loop>,
     /// Locals that a half-finished expression is still looking into. They
     /// can't be handed over until it is done.
@@ -510,6 +542,53 @@ const TRUSTED: MemFlagsData = MemFlagsData::trusted();
 const LIST_ITSELF: u32 = 1;
 const INSIDE: u32 = 2;
 const TEXT: u32 = 3;
+
+impl<'a, 'b, 'p> Body<'a, 'b, 'p> {
+    /// Begin the code for a function, or for the lines of a "try". Also gives
+    /// what the function was called with.
+    fn start(
+        shared: &'a mut Shared<'p>,
+        context: &'b mut Context,
+        reused: &'b mut FunctionBuilderContext,
+        f: &'a Func,
+        path: Vec<usize>,
+    ) -> (Self, Vec<Value>) {
+        let mut builder = FunctionBuilder::new(&mut context.func, reused);
+        let entry = builder.create_block();
+        builder.append_block_params_for_function_params(entry);
+        builder.switch_to_block(entry);
+        let mut places = vec![Place::Nowhere; f.locals.len()];
+        for (slot, ty) in f.locals.iter().enumerate().filter(|(slot, _)| Some(&f.homes[*slot]) == path.last()) {
+            let var = builder.declare_var(machine_type(ty));
+            let start = match ty {
+                Type::Float => builder.ins().f64const(0.0),
+                ty => builder.ins().iconst(machine_type(ty), 0),
+            };
+            builder.def_var(var, start);
+            places[slot] = Place::Here(var);
+        }
+        let given = builder.block_params(entry).to_vec();
+        let body = Body {
+            shared,
+            builder,
+            f,
+            places,
+            path,
+            frame: None,
+            ends: [false; 4],
+            loops: Vec::new(),
+            looked_at: Vec::new(),
+            is_main: false,
+            repeated: false,
+        };
+        (body, given)
+    }
+
+    fn finish(mut self) {
+        self.builder.seal_all_blocks();
+        self.builder.finalize(self.shared.module.target_config());
+    }
+}
 
 impl Body<'_, '_, '_> {
     fn reference(&mut self, id: FuncId) -> FuncRef {
@@ -575,35 +654,94 @@ impl Body<'_, '_, '_> {
         self.call_runtime("rt_copy", &[word, kind]).unwrap()
     }
 
+    fn get(&mut self, slot: usize) -> Value {
+        match self.places[slot] {
+            Place::Here(var) => self.builder.use_var(var),
+            Place::Shared { offset, .. } => {
+                let (frame, _) = self.frame.expect("only a \"try\" shares its locals");
+                self.builder.ins().load(machine_type(&self.f.locals[slot]), TRUSTED, frame, offset)
+            }
+            Place::Nowhere => unreachable!("a local of another \"try\""),
+        }
+    }
+
+    fn put(&mut self, slot: usize, word: Value) {
+        match self.places[slot] {
+            Place::Here(var) => self.builder.def_var(var, word),
+            Place::Shared { offset, .. } => {
+                let (frame, _) = self.frame.expect("only a \"try\" shares its locals");
+                self.builder.ins().store(TRUSTED, word, frame, offset);
+            }
+            Place::Nowhere => unreachable!("a local of another \"try\""),
+        }
+    }
+
+    /// How many "try"s further out a local belongs that has to keep its value
+    /// if something fails in here.
+    fn further_out(&self, slot: Option<usize>) -> Option<usize> {
+        match self.places[slot?] {
+            Place::Shared { up, .. } => Some(up),
+            _ => None,
+        }
+    }
+
+    /// A value is about to be put in this local, or in a part of it.
+    fn keep(&mut self, slot: Option<usize>, word: Value, ty: &Type) {
+        if let (Some(up), true) = (self.further_out(slot), ty.on_heap()) {
+            let (kind, up) = (self.kind(ty), self.number(up));
+            self.call_runtime("rt_keep", &[word, kind, up]);
+        }
+    }
+
     /// Free what a local holds, and mark it as holding nothing.
     fn free_local(&mut self, slot: usize) {
-        let word = self.builder.use_var(self.vars[slot]);
+        let word = self.get(slot);
         self.free(word, &self.f.locals[slot]);
         self.forget(slot);
     }
 
     fn forget(&mut self, slot: usize) {
         let nothing = self.builder.ins().iconst(types::I64, 0);
-        self.builder.def_var(self.vars[slot], nothing);
+        self.put(slot, nothing);
     }
 
     /// Give a local a new value, freeing the old one.
     fn assign(&mut self, slot: usize, word: Value) {
         if self.f.owned[slot] && self.f.locals[slot].on_heap() {
-            let old = self.builder.use_var(self.vars[slot]);
+            let old = self.get(slot);
             self.free(old, &self.f.locals[slot]);
+            self.keep(Some(slot), word, &self.f.locals[slot]);
         }
-        self.builder.def_var(self.vars[slot], word);
+        self.put(slot, word);
+    }
+
+    /// Free everything that belongs to these lines alone.
+    fn free_all(&mut self) {
+        for slot in 0..self.f.locals.len() {
+            if self.f.owned[slot] && self.f.locals[slot].on_heap() && matches!(self.places[slot], Place::Here(_)) {
+                let word = self.get(slot);
+                self.free(word, &self.f.locals[slot]);
+            }
+        }
+    }
+
+    /// End the lines of a "try".
+    fn end(&mut self, how: usize) {
+        self.ends[how] = true;
+        self.free_all();
+        let how = self.number(how);
+        self.builder.ins().return_(&[how]);
     }
 
     /// Return from the function, freeing everything it still owns.
     fn leave(&mut self, value: Option<Value>) {
-        for slot in 0..self.f.locals.len() {
-            if self.f.owned[slot] && self.f.locals[slot].on_heap() {
-                let word = self.builder.use_var(self.vars[slot]);
-                self.free(word, &self.f.locals[slot]);
+        if let Some((frame, result)) = self.frame {
+            if let Some(value) = value {
+                self.builder.ins().store(TRUSTED, value, frame, result);
             }
+            return self.end(RETURNED);
         }
+        self.free_all();
         if self.is_main {
             self.call_runtime("rt_finish", &[]);
             let zero = self.builder.ins().iconst(types::I32, 0);
@@ -620,7 +758,7 @@ impl Body<'_, '_, '_> {
         if !self.f.owned[slot] || !expr.ty.on_heap() || self.looked_at.contains(&slot) {
             return None;
         }
-        let word = self.builder.use_var(self.vars[slot]);
+        let word = self.get(slot);
         self.forget(slot);
         Some(word)
     }
@@ -785,14 +923,24 @@ impl Body<'_, '_, '_> {
         match &stmt.kind {
             StmtKind::Nothing => {}
             StmtKind::Assign(slot, value) => {
-                let word = self.own(value);
-                self.assign(*slot, word);
+                if !self.join_in_place(*slot, value) {
+                    let word = self.own(value);
+                    self.assign(*slot, word);
+                }
             }
             StmtKind::Set(place, value) => {
                 let word = self.own(value);
-                if let ExprKind::Index(dict, _) = &place.kind {
+                if let ExprKind::Index(dict, dict_key) = &place.kind {
                     if let Type::Dict(..) = dict.ty {
-                        let (whole, key) = self.list_and_position(place);
+                        let (whole, mut key) = self.list_and_position(place);
+                        let root = place.root();
+                        if self.further_out(root).is_some() && dict_key.ty.on_heap() {
+                            if !key.owned {
+                                key = Val { word: self.copy(key.word, &dict_key.ty, place.line), owned: true };
+                            }
+                            self.keep(root, key.word, &dict_key.ty);
+                        }
+                        self.keep(root, word, &place.ty);
                         let address = self.dict_place(whole.word, key, &dict.ty);
                         self.replace(word, &place.ty, address);
                         return false;
@@ -809,20 +957,23 @@ impl Body<'_, '_, '_> {
                     }
                     _ => unreachable!("only a field or an item can be set"),
                 };
+                self.keep(place.root(), word, &place.ty);
                 self.replace(word, &place.ty, address);
             }
             StmtKind::Insert(list, at, value) => {
                 let item = self.own(value);
                 let item = self.to_word(item, &value.ty);
                 let at = self.look(at).word;
-                let list = self.look(list).word;
-                self.call_runtime("rt_list_insert", &[list, at, item]);
+                let whole = self.look(list).word;
+                self.keep(list.root(), item, &value.ty);
+                self.call_runtime("rt_list_insert", &[whole, at, item]);
             }
             StmtKind::Add(list, value) => {
                 let item = self.own(value);
                 let item = self.to_word(item, &value.ty);
-                let list = self.look(list).word;
-                self.add_to_list(list, item);
+                let whole = self.look(list).word;
+                self.keep(list.root(), item, &value.ty);
+                self.add_to_list(whole, item);
             }
             StmtKind::Expr(expr) => {
                 if let Some(val) = self.expr(expr) {
@@ -863,17 +1014,14 @@ impl Body<'_, '_, '_> {
                 return true;
             }
             StmtKind::Break => {
-                let current = self.loops.last_mut().unwrap();
-                current.left_by_break = true;
-                let after = current.after;
-                self.builder.ins().jump(after, &[]);
+                self.leave_loop(BREAK);
                 return true;
             }
             StmtKind::Continue => {
-                let next = self.loops.last().unwrap().next;
-                self.builder.ins().jump(next, &[]);
+                self.leave_loop(CONTINUE);
                 return true;
             }
+            StmtKind::Try(t) => return self.try_lines(t),
             StmtKind::If(cond, then, other) => {
                 let cond = self.test(cond);
                 let yes = self.builder.create_block();
@@ -923,7 +1071,7 @@ impl Body<'_, '_, '_> {
                 let start = self.look(start).word;
                 let end = self.look(end).word;
                 self.count(start, end, is_small(body), |b, at, next, after| {
-                    b.builder.def_var(b.vars[*slot], at);
+                    b.put(*slot, at);
                     b.loop_body(body, next, after);
                 });
             }
@@ -976,6 +1124,151 @@ impl Body<'_, '_, '_> {
             }
         }
         false
+    }
+
+    /// "break" or "continue".
+    fn leave_loop(&mut self, how: usize) {
+        let Some(current) = self.loops.last_mut() else {
+            // The loop is around the "try" these lines are in.
+            return self.end(how);
+        };
+        current.left_by_break |= how == BREAK;
+        let to = if how == BREAK { current.after } else { current.next };
+        self.builder.ins().jump(to, &[]);
+    }
+
+    /// Make a function of the lines of a "try", for the runtime to call. It
+    /// gets the address of the locals it shares with these lines; after those
+    /// come its result and what went wrong. Says how the lines can end.
+    fn try_function(&mut self, t: &Try) -> (FuncId, [bool; 4]) {
+        let sig = signature(&self.shared.module, &[I], Some(I));
+        let id = self.shared.module.declare_anonymous_function(&sig).expect("a new function");
+        let mut context = self.shared.module.make_context();
+        context.func.signature = sig;
+        let mut reused = FunctionBuilderContext::new();
+        let path = self.path.iter().copied().chain([t.id]).collect();
+        let (mut body, given) = Body::start(&mut *self.shared, &mut context, &mut reused, self.f, path);
+        for (i, slot) in t.shared.iter().enumerate() {
+            let home = body.path.iter().position(|id| *id == self.f.homes[*slot]).expect("shared with a \"try\" around it");
+            body.places[*slot] = Place::Shared { offset: 8 * i as i32, up: body.path.len() - 1 - home };
+        }
+        body.frame = Some((given[0], 8 * t.shared.len() as i32));
+        if !body.block(&t.body) {
+            body.end(FELL_THROUGH);
+        }
+        let ends = body.ends;
+        body.finish();
+        self.shared.tries.push((id, context));
+        (id, ends)
+    }
+
+    fn try_lines(&mut self, t: &Try) -> bool {
+        let (id, ends) = self.try_function(t);
+        let result = 8 * t.shared.len() as i32;
+        let room = StackSlotData::new(StackSlotKind::ExplicitSlot, result as u32 + 16, 3);
+        let room = self.builder.create_sized_stack_slot(room);
+        let frame = self.builder.ins().stack_addr(I, room, 0);
+        for (i, slot) in t.shared.iter().enumerate() {
+            let word = self.get(*slot);
+            self.builder.ins().store(TRUSTED, word, frame, 8 * i as i32);
+        }
+        let lines = self.reference(id);
+        let lines = self.builder.ins().func_addr(I, lines);
+        let why = if t.why.is_some() { self.builder.ins().iadd_imm_s(frame, i64::from(result) + 8) } else { self.number(0) };
+        let how = self.call_runtime("rt_try", &[lines, frame, why]).unwrap();
+        for (i, slot) in t.shared.iter().enumerate() {
+            let word = self.builder.ins().load(machine_type(&self.f.locals[*slot]), TRUSTED, frame, 8 * i as i32);
+            self.put(*slot, word);
+        }
+
+        let after = self.builder.create_block();
+        let failed = self.builder.create_block();
+        let worked = self.builder.create_block();
+        let bad = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, how, 0);
+        self.builder.ins().brif(bad, failed, &[], worked, &[]);
+        self.builder.switch_to_block(worked);
+        for end in [RETURNED, BREAK, CONTINUE].into_iter().filter(|end| ends[*end]) {
+            let yes = self.builder.create_block();
+            let no = self.builder.create_block();
+            let this = self.builder.ins().icmp_imm_s(IntCC::Equal, how, end as i64);
+            self.builder.ins().brif(this, yes, &[], no, &[]);
+            self.builder.switch_to_block(yes);
+            if end == RETURNED {
+                let ty = self.f.returns.as_ref().map(machine_type);
+                let value = ty.map(|ty| self.builder.ins().load(ty, TRUSTED, frame, result));
+                self.leave(value);
+            } else {
+                self.leave_loop(end);
+            }
+            self.builder.switch_to_block(no);
+        }
+        if ends[FELL_THROUGH] {
+            self.builder.ins().jump(after, &[]);
+        } else {
+            self.builder.ins().trap(TrapCode::user(1).unwrap());
+        }
+
+        self.builder.switch_to_block(failed);
+        if let Some(slot) = t.why {
+            let word = self.builder.ins().load(I, TRUSTED, frame, result + 8);
+            self.assign(slot, word);
+        }
+        let ended = self.block(&t.handler);
+        if !ended {
+            self.builder.ins().jump(after, &[]);
+        }
+        if ended && !ends[FELL_THROUGH] {
+            return true;
+        }
+        self.builder.switch_to_block(after);
+        false
+    }
+
+    /// name = name + ..., where the name belongs outside the "try" these lines
+    /// are in. It has to keep its value if working out the rest fails, so that
+    /// comes first. After it nothing can fail, so there is no need for a copy.
+    fn join_in_place(&mut self, slot: usize, value: &Expr) -> bool {
+        let ty = &self.f.locals[slot];
+        if !matches!(ty, Type::Str | Type::List(_)) || !self.f.owned[slot] || self.further_out(Some(slot)).is_none() {
+            return false;
+        }
+        let (mut first, mut more) = (value, Vec::new());
+        while let ExprKind::Binary(BinOp::Add, a, b) = &first.kind {
+            more.push(&**b);
+            first = a;
+        }
+        if first.root() != Some(slot) || !matches!(first.kind, ExprKind::Local { .. }) || more.is_empty() || value.pops() {
+            return false;
+        }
+        more.reverse();
+        let holds_heap = matches!(ty, Type::List(of) if of.on_heap());
+        let vals = self.several(&more, |i| holds_heap || more[i].root() == Some(slot));
+        let mut word = self.get(slot);
+        for (expr, val) in more.iter().zip(&vals) {
+            if let Type::List(of) = ty {
+                if holds_heap {
+                    self.keep(Some(slot), val.word, ty);
+                }
+                let kind = self.kind(of);
+                let used_up = self.builder.ins().iconst(B, i64::from(val.owned));
+                self.call_runtime("rt_list_extend", &[word, val.word, kind, used_up]);
+                continue;
+            }
+            word = match &expr.kind {
+                ExprKind::Str(text) if (1..=16).contains(&text.len()) => self.add_short(word, text),
+                _ => {
+                    let used_up = self.builder.ins().iconst(B, 1);
+                    let joined = self.call_runtime("rt_str_join", &[word, val.word, used_up]).unwrap();
+                    self.release(*val, ty);
+                    joined
+                }
+            };
+        }
+        if *ty == Type::Str {
+            self.keep(Some(slot), word, ty);
+            self.put(slot, word);
+        }
+        true
     }
 
     /// Fill in the inside of a loop. Returns true if a "break" leaves it.
@@ -1106,7 +1399,7 @@ impl Body<'_, '_, '_> {
             }
             ExprKind::Local { slot, .. } => {
                 owned = false;
-                self.builder.use_var(self.vars[*slot])
+                self.get(*slot)
             }
             ExprKind::Neg(inner) => {
                 let value = self.look(inner).word;
@@ -1360,6 +1653,10 @@ impl Body<'_, '_, '_> {
                     (Some((at, _)), _) => self.call_runtime("rt_list_take", &[whole, at.word, line]).unwrap(),
                     (None, _) => self.call_runtime("rt_list_pop", &[whole, line]).unwrap(),
                 };
+                if expr.ty.on_heap() && self.further_out(list.root()).is_some() {
+                    let kind = self.kind(&expr.ty);
+                    return Some(Val { word: self.call_runtime("rt_adopt", &[word, kind]).unwrap(), owned });
+                }
                 self.from_word(word, &expr.ty)
             }
             ExprKind::Dict(items) => {

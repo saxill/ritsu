@@ -1,0 +1,77 @@
+group User(name is str, age is int = 18, tags is list[str] = [], extra is dict[str, int] = {})
+print("{\"name\": \"a\"}" -> User)
+print("{\"name\": \"a\", \"age\": null, \"tags\": null, \"extra\": {\"x\": 1, \"x\": 2}}" -> User)
+print("{\"name\": \"a\", \"age\": 5, \"tags\": [\"q\"]}" -> User -> str)
+=> 0
+User(name="a", age=18, tags=[], extra={})
+User(name="a", age=18, tags=[], extra={"x": 2})
+{"name": "a", "age": 5, "tags": ["q"], "extra": {}}
+---
+group User(name is str, age is int = 18)
+print("{\"age\": 5}" -> User)
+=> 1
+!! line 2: the JSON has no "name"
+---
+print("{\"1\": \"a\", \"-7\": \"b\"}" -> dict[int, str])
+=> 0
+{1: "a", -7: "b"}
+---
+print("{\"x\": \"a\"}" -> dict[int, str])
+=> 1
+!! line 1: the JSON has the name "x", which is not an int
+---
+print("{\"x\": 1.5}" -> dict[str, int])
+=> 1
+!! line 1: in the JSON, x is 1.5, not an int
+---
+print("[1]" -> dict[str, int])
+=> 1
+!! line 1: the JSON is a list, not a dict
+---
+print("{\"x\": null}" -> dict[str, int])
+=> 1
+!! line 1: in the JSON, x is null, not an int
+---
+d = {"q\"uote": 1, "new\nline": 2}
+print(d -> str)
+print((d -> str) -> dict[str, int])
+=> 0
+{"q\"uote": 1, "new\nline": 2}
+{"q\"uote": 1, "new\nline": 2}
+---
+d = {1: [1.5], 2: [2.0 * 3]}
+print(d -> str)
+print((d -> str) -> dict[int, list[float]])
+=> 0
+{"1": [1.5], "2": [6.0]}
+{1: [1.5], 2: [6.0]}
+---
+group P(x is int = 1, y is int = 2)
+print(P(), P(5), P(y = 7), "{}" -> P, P() == P(1, 2))
+ps = {"a": P()}
+ps["a"].x = 9
+ps["a"].y += 1
+print(ps, ps["a"].x)
+=> 0
+P(x=1, y=2) P(x=5, y=2) P(x=1, y=7) P(x=1, y=2) True
+{"a": P(x=9, y=3)} 9
+---
+group Tree(name is str, kids is list[Tree] = [])
+t = Tree("a", [Tree("b"), Tree("c", [Tree("d")])])
+print(t, t.kids[1].kids[0].name)
+print("{\"name\": \"x\", \"kids\": [{\"name\": \"y\"}]}" -> Tree)
+=> 0
+Tree(name="a", kids=[Tree(name="b", kids=[]), Tree(name="c", kids=[Tree(name="d", kids=[])])]) d
+Tree(name="x", kids=[Tree(name="y", kids=[])])
+---
+group Tree(name is str, kids is dict[str, Tree] = {})
+t = Tree("a")
+t.kids["b"] = Tree("b")
+t.kids["b"].kids["c"] = Tree("c")
+print(t)
+u = t
+u.kids["b"].name = "changed"
+print(t.kids["b"].name, u.kids["b"].name, t == u)
+=> 0
+Tree(name="a", kids={"b": Tree(name="b", kids={"c": Tree(name="c", kids={})})})
+b changed False

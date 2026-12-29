@@ -4,7 +4,7 @@
 use std::fmt::Write;
 
 use crate::dict::{Dict, key_kind, rt_dict_new, rt_dict_place};
-use crate::fail;
+use crate::or_fail;
 use crate::values::{Kind, Str, free, free_record, items, list_of, new_text, rt_record_new, text};
 
 /// Deeper than any sensible data, and shallow enough to never fill the stack.
@@ -13,11 +13,11 @@ const DEEPEST: usize = 500;
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_json_write(word: u64, kind: &Kind, line: i64) -> *mut Str {
     let mut out = String::new();
-    unsafe { write(word, kind, line, &mut out) };
-    new_text(&out)
+    let done = unsafe { write(word, kind, &mut out) }.map(|()| out);
+    new_text(&or_fail(done, line))
 }
 
-unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
+unsafe fn write(word: u64, kind: &Kind, out: &mut String) -> Result<()> {
     unsafe {
         match kind.tag {
             0 => {
@@ -26,7 +26,7 @@ unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
             1 => {
                 let value = f64::from_bits(word);
                 if !value.is_finite() {
-                    fail(line, &format!("{value:?} can't be written as JSON"));
+                    return Err(format!("{value:?} can't be written as JSON"));
                 }
                 let _ = write!(out, "{value:?}");
             }
@@ -38,7 +38,7 @@ unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
                     if i > 0 {
                         out.push_str(", ");
                     }
-                    write(*item, kind.item(), line, out);
+                    write(*item, kind.item(), out)?;
                 }
                 out.push(']');
             }
@@ -53,7 +53,7 @@ unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
                         _ => write_text(&(entry.key as i64).to_string(), out),
                     }
                     out.push_str(": ");
-                    write(entry.value, kind.item(), line, out);
+                    write(entry.value, kind.item(), out)?;
                 }
                 out.push('}');
             }
@@ -66,12 +66,13 @@ unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
                     }
                     write_text(name, out);
                     out.push_str(": ");
-                    write(*(word as *const u64).add(i), field, line, out);
+                    write(*(word as *const u64).add(i), field, out)?;
                 }
                 out.push('}');
             }
         }
     }
+    Ok(())
 }
 
 pub fn write_text(text: &str, out: &mut String) {
@@ -94,7 +95,7 @@ pub fn write_text(text: &str, out: &mut String) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_json_read(from: *const Str, kind: &Kind, line: i64) -> u64 {
-    unsafe { read(text(from), kind) }.unwrap_or_else(|why| fail(line, &why))
+    or_fail(unsafe { read(text(from), kind) }, line)
 }
 
 /// Make a value of this kind. If it can't be done, says why.

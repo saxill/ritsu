@@ -24,7 +24,7 @@ pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
         } else if p.is_serve() {
             p.serve().map(|s| program.main.push(s))
         } else if p.is_test() {
-            p.test().map(|t| program.tests.push(t))
+            p.test().map(|t| program.tests.push(Rc::new(t)))
         } else if p.peek() == &Tok::Sym("import") {
             p.import().map(|found| program.imports.extend(found))
         } else {
@@ -639,6 +639,12 @@ impl Parser {
             _ => None,
         };
         let other = self.block()?;
+        if matches!(self.peek(), Tok::Name(word) if word == "finally") {
+            return self.fail("there is no \"finally\"; put these lines after the \"try\", where they run either way").short("no finally; put it after");
+        }
+        if self.peek() == &Tok::Sym("else") {
+            return self.fail("a \"try\" has no \"else\"; put these lines at the end of the \"try\"").short("no else after except");
+        }
         Ok(Stmt { kind: StmtKind::Try(body, why, other), line, col })
     }
 

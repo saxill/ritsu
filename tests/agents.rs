@@ -102,7 +102,6 @@ fn a_tool_that_fails_does_not_end_the_program() {
         r#"{"type":"tool_use","id":"d","name":"weather","input":{"city":"Leh"}}]"#
     );
     let model = Model::answers(&[says("tool_use", used), text("ok")]);
-    // The failed tool leaves behind what it was working on, so memory is not compared.
     let ran = common::program(&format!("{HELPER}\nprint(helper.ask(\"x\"))\n"))
         .envs([("ANTHROPIC_BASE_URL", model.site.as_str()), ("ANTHROPIC_API_KEY", "k")])
         .output()
@@ -110,6 +109,7 @@ fn a_tool_that_fails_does_not_end_the_program() {
     assert_eq!(String::from_utf8_lossy(&ran.stdout), "ok\n");
     let said = String::from_utf8_lossy(&ran.stderr).into_owned();
     assert!(said.starts_with("line 6: position 5 is outside a list of 1\n"), "{said}");
+    common::assert_nothing_leaked(&said);
     let results = concat!(
         r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "a", "content": "position 5 is outside a list of 1", "is_error": true}, "#,
         r#"{"type": "tool_result", "tool_use_id": "b", "content": "the inputs are wrong: the JSON has no \"city\"", "is_error": true}, "#,

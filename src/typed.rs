@@ -105,6 +105,7 @@ pub enum StmtKind {
     While(Expr, Vec<Stmt>),
     For(For),
     Range { slot: usize, start: Expr, end: Expr, body: Vec<Stmt> },
+    Try(Try),
     Break,
     Continue,
     Return(Option<Expr>),
@@ -134,6 +135,18 @@ pub struct For {
     pub body: Vec<Stmt>,
 }
 
+#[derive(Debug)]
+pub struct Try {
+    pub body: Vec<Stmt>,
+    /// Where the text goes that says what went wrong.
+    pub why: Option<usize>,
+    pub handler: Vec<Stmt>,
+    /// Filled in by own.rs: a number for each "try" in a function, from 1.
+    pub id: usize,
+    /// Filled in by own.rs: what the body uses that is also used outside it.
+    pub shared: Vec<usize>,
+}
+
 #[derive(Debug, Default)]
 pub struct Func {
     pub name: String,
@@ -144,6 +157,9 @@ pub struct Func {
     pub names: Vec<String>,
     /// Filled in by own.rs: whether each local owns its value or only looks at it.
     pub owned: Vec<bool>,
+    /// Filled in by own.rs: the innermost "try" that all uses of a local are
+    /// inside of, by number, or 0 if there is none.
+    pub homes: Vec<usize>,
     pub returns: Option<Type>,
     pub body: Vec<Stmt>,
 }
@@ -182,6 +198,9 @@ pub struct Program {
     /// Talks to an AI app over its normal output, so nothing else may go there.
     pub serves: bool,
     pub main: Func,
+    /// If the program is only being tested: the name of each test, and its
+    /// function. They run instead of `main`.
+    pub tests: Option<Vec<(String, usize)>>,
 }
 
 impl Expr {
@@ -266,7 +285,7 @@ impl Stmt {
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter().collect(),
             StmtKind::Print(items, end) => items.iter().chain(end).collect(),
-            StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
+            StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }
 
@@ -279,7 +298,7 @@ impl Stmt {
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter_mut().collect(),
             StmtKind::Print(items, end) => items.iter_mut().chain(end).collect(),
-            StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
+            StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }
 
@@ -288,6 +307,7 @@ impl Stmt {
             StmtKind::If(_, a, b) => vec![a, b],
             StmtKind::While(_, a) | StmtKind::Range { body: a, .. } => vec![a],
             StmtKind::For(f) => vec![&f.body],
+            StmtKind::Try(t) => vec![&t.body, &t.handler],
             _ => vec![],
         }
     }
@@ -297,6 +317,7 @@ impl Stmt {
             StmtKind::If(_, a, b) => vec![a, b],
             StmtKind::While(_, a) | StmtKind::Range { body: a, .. } => vec![a],
             StmtKind::For(f) => vec![&mut f.body],
+            StmtKind::Try(t) => vec![&mut t.body, &mut t.handler],
             _ => vec![],
         }
     }

@@ -35,7 +35,8 @@ struct Scope {
     /// The variables that "for" loops give each item to, and how to reach the
     /// item itself.
     loop_slots: HashMap<usize, &'static str>,
-    ended_loops: HashSet<String>,
+    /// Names that existed only for some lines above, and what those were.
+    ended: HashMap<String, &'static str>,
     /// Names that a line with a mistake would have made. Using them is not another mistake.
     broken: HashSet<String>,
     slot_names: Vec<String>,
@@ -61,12 +62,16 @@ struct Checker<'a> {
     serves: bool,
     /// Where "input" is used first.
     asks: Option<(usize, usize)>,
+    /// Lines that have to run right before the one that is being checked.
+    before: Vec<typed::Stmt>,
     /// What each unknown type turned out to be, where it came from, and
     /// whether that was a dict.
     unknowns: Vec<(Option<Type>, usize, usize, bool)>,
 }
 
-pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<Error>> {
+/// The tests in it are always checked, but only made part of the program if
+/// that is only being tested.
+pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed::Program, Vec<Error>> {
     let mut checker = Checker::new(source).map_err(|e| vec![e])?;
     let defaults = checker.record_defaults();
     checker.check_tools();
@@ -83,6 +88,15 @@ pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<E
             checker.errors.push(e);
         }
     }
+    let without_tests = checker.funcs.len();
+    let mut tests = Vec::new();
+    for test in &source.tests {
+        if tests.iter().any(|(name, _)| *name == test.name) {
+            let twice = err::<()>(test.line, test.col, format!("there are two tests called \"{}\"", test.name));
+            checker.errors.extend(twice.err());
+        }
+        tests.push((test.name.clone(), checker.add_func(test.clone())));
+    }
     if let (true, Some((line, col))) = (checker.serves, checker.asks) {
         let msg = "a program that serves an AI app can't use \"input\", because the app is what it listens to";
         checker.errors.extend(err::<()>(line, col, msg).short("no input() with serve").err());
@@ -93,13 +107,17 @@ pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<E
         return Err(checker.errors);
     }
     let main = typed::Func { name: "main".into(), locals: scope.locals, names: scope.slot_names, body, ..Default::default() };
+    let main = if testing { typed::Func { name: "main".into(), ..Default::default() } } else { main };
+    if !testing {
+        checker.done.truncate(without_tests);
+    }
     let mut funcs: Vec<typed::Func> = std::mem::take(&mut checker.done).into_iter().map(Option::unwrap).collect();
     let mut tools: Vec<typed::Tool> = checker.tools.iter().map(|index| tool(source, &mut funcs, *index)).collect();
     for (tool, index) in tools.iter_mut().zip(checker.tools.clone()) {
         let f = &source.funcs[index];
         tool.defaults = checker.default_texts(&f.params, &f.defaults).map_err(|e| vec![e])?;
     }
-    Ok(typed::Program { records: checker.records, defaults, funcs, tools, agents: checker.agents, serves: checker.serves, main })
+    Ok(typed::Program { records: checker.records, defaults, funcs, tools, agents: checker.agents, serves: checker.serves, main, tests: testing.then_some(tests) })
 }
 
 /// Describe a tool, and add the function that an AI model uses it through: it
@@ -170,6 +188,7 @@ impl<'a> Checker<'a> {
             agents: Vec::new(),
             serves: false,
             asks: None,
+            before: Vec::new(),
             unknowns: Vec::new(),
         })
     }
@@ -238,6 +257,17 @@ fn foreign_name(name: &str) -> Option<(String, String)> {
     Some((format!("write \"{new}\" instead of \"{name}\""), format!("{name} -> {new}")))
 }
 
+/// Whether working something out calls anything.
+fn calls(e: &ast::Expr) -> bool {
+    match &e.kind {
+        A::Int(_) | A::Float(_) | A::Bool(_) | A::Str(_) | A::Name(_) => false,
+        A::Neg(a) | A::Not(a) | A::Field(a, _) => calls(a),
+        A::Binary(_, a, b) | A::And(a, b) | A::Or(a, b) | A::Index(a, b) | A::In(a, b) | A::Power(a, b) => calls(a) || calls(b),
+        A::List(items) => items.iter().any(calls),
+        _ => true,
+    }
+}
+
 /// The named groups that every value of this type contains.
 fn always_inside(ty: &Type) -> Vec<&str> {
     match ty {
@@ -295,7 +325,7 @@ fn assigned_names(body: &[ast::Stmt], out: &mut HashSet<String>) {
 
 impl Scope {
     fn new(func: Option<usize>) -> Self {
-        Scope { func, names: HashMap::new(), locals: Vec::new(), known: Some(HashSet::new()), loops: Vec::new(), returned: Vec::new(), bare_return: None, loop_slots: HashMap::new(), ended_loops: HashSet::new(), broken: HashSet::new(), slot_names: Vec::new() }
+        Scope { func, names: HashMap::new(), locals: Vec::new(), known: Some(HashSet::new()), loops: Vec::new(), returned: Vec::new(), bare_return: None, loop_slots: HashMap::new(), ended: HashMap::new(), broken: HashSet::new(), slot_names: Vec::new() }
     }
 
     fn add(&mut self, name: &str, ty: Type) -> usize {
@@ -487,6 +517,18 @@ impl<'a> Checker<'a> {
             // What it gives back was worked out from lines with mistakes.
             self.returns[index] = self.funcs[index].returns.clone();
         }
+    }
+
+    /// Check a function that no line can call by its name. Gives its number.
+    fn add_func(&mut self, func: Rc<ast::Func>) -> usize {
+        let index = self.funcs.len();
+        self.funcs.push(func);
+        self.returns.push(None);
+        self.started.push(true);
+        self.failed.push(false);
+        self.done.push(None);
+        self.func(index);
+        index
     }
 
     fn note<T>(&mut self, result: Result<T>) -> Option<T> {
@@ -713,8 +755,9 @@ impl<'a> Checker<'a> {
                     scope.known = None;
                 }
             }
+            let first = std::mem::take(&mut self.before);
             if let Some(typed) = self.note(checked) {
-                out.push(typed::Stmt { line: stmt.line, col: stmt.col, ..typed });
+                out.extend(first.into_iter().chain([typed]).map(|typed| typed::Stmt { line: stmt.line, col: stmt.col, ..typed }));
             }
         }
         out
@@ -779,7 +822,33 @@ impl<'a> Checker<'a> {
                 }
             }
             S::For(names, over, body) => self.for_loop(scope, names, over, body),
-            S::Try(..) | S::Parallel(_) | S::ParallelFor(..) | S::Assert(_) => err(line, col, "this is not supported yet"),
+            S::Try(body, why, handler) => {
+                let before = scope.known.clone();
+                let body = self.block(scope, body);
+                let after_body = std::mem::replace(&mut scope.known, before);
+                let slot = match why {
+                    Some(ast::Named { name, line, col }) => {
+                        if scope.names.contains_key(name) {
+                            return err(*line, *col, format!("\"{name}\" is already in use; give what went wrong another name"));
+                        }
+                        let slot = scope.add(name, Type::Str);
+                        if let Some(known) = &mut scope.known {
+                            known.insert(slot);
+                        }
+                        Some(slot)
+                    }
+                    None => None,
+                };
+                let handler = self.block(scope, handler);
+                scope.known = merge(after_body, scope.known.take());
+                if let Some(ast::Named { name, .. }) = why {
+                    scope.names.remove(name);
+                    scope.ended.insert(name.clone(), "\"except\"");
+                }
+                Ok(typed::Stmt::new(TS::Try(typed::Try { body, why: slot, handler, id: 0, shared: Vec::new() })))
+            }
+            S::Assert(cond) => self.assert(scope, cond, line),
+            S::Parallel(_) | S::ParallelFor(..) => err(line, col, "this is not supported yet"),
             S::If(cond, then, other) => {
                 let cond = self.condition(scope, "if", cond)?;
                 let before = scope.known.clone();
@@ -899,6 +968,56 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// assert a == b: stops the program, showing both sides, if that is not true.
+    fn assert(&mut self, scope: &mut Scope, cond: &ast::Expr, line: usize) -> Result<typed::Stmt> {
+        let made = |ty, kind| typed::Expr { ty, line, kind, proof: Proof::default() };
+        let (word, sides) = match &cond.kind {
+            A::Binary(op, a, b) => (op.text(), Some((a, b))),
+            A::In(a, b) => ("in", Some((a, b))),
+            _ => ("", None),
+        };
+        let mut message = vec![(made(Type::Str, T::Str("assert failed".into())), typed::Look::default())];
+        let mut cond = cond.clone();
+        if let Some((a, b)) = sides {
+            // Both sides are used twice, so what a call gives back gets a name first.
+            let any_calls = calls(a) || calls(b);
+            let mut sides = [a, b].map(|side| (**side).clone());
+            for side in &mut sides {
+                if !any_calls || matches!(side.kind, A::Int(_) | A::Float(_) | A::Bool(_) | A::Str(_)) {
+                    continue;
+                }
+                let value = self.value(scope, side)?;
+                // No name in the source has a space in it.
+                let name = format!("side {}", scope.locals.len());
+                let slot = scope.add(&name, value.ty.clone());
+                if let Some(known) = &mut scope.known {
+                    known.insert(slot);
+                }
+                self.before.push(typed::Stmt::new(TS::Assign(slot, value)));
+                side.kind = A::Name(name);
+            }
+            // "[]" takes its type from the other side.
+            let first = self.value(scope, &sides[0])?;
+            let second = self.value_for(scope, &sides[1], Some(&first.ty))?;
+            let first = self.value_for(scope, &sides[0], Some(&second.ty))?;
+            for (value, before) in [(first, ": ".to_string()), (second, format!(" {word} "))] {
+                let kind = made(Type::Int, T::Kind(value.ty.clone()));
+                message.push((made(Type::Str, T::Str(before)), typed::Look::default()));
+                message.push((made(Type::Str, T::Runtime("rt_show", vec![value, kind], false)), typed::Look::default()));
+            }
+            let [a, b] = sides.map(Box::new);
+            cond.kind = match cond.kind {
+                A::In(..) => A::In(a, b),
+                A::Binary(op, ..) => A::Binary(op, a, b),
+                other => other,
+            };
+        }
+        let cond = self.condition(scope, "assert", &cond)?;
+        let message = made(Type::Str, T::Mixed(message));
+        let stop = made(Type::Nothing, T::Runtime("rt_fail_with", vec![message], true));
+        Ok(typed::Stmt::new(TS::If(cond, Vec::new(), vec![typed::Stmt { line, ..typed::Stmt::new(TS::Expr(stop)) }])))
+    }
+
     fn for_loop(&mut self, scope: &mut Scope, names: &[ast::Named], over: &ast::Expr, body: &[ast::Stmt]) -> Result<typed::Stmt> {
         for ast::Named { name, line, col } in names {
             if scope.names.contains_key(name) {
@@ -942,7 +1061,7 @@ impl<'a> Checker<'a> {
         scope.known = before;
         for ast::Named { name, .. } in names {
             scope.names.remove(name);
-            scope.ended_loops.insert(name.clone());
+            scope.ended.insert(name.clone(), "loop");
         }
         Ok(typed::Stmt::new(match (range, over, holder) {
             (Some((start, end)), ..) => TS::Range { slot: slots[0].0, start, end, body },
@@ -1200,8 +1319,8 @@ impl<'a> Checker<'a> {
                     let hidden = scope.func.is_some_and(|index| self.funcs[index].name.starts_with('.'));
                     let msg = if scope.func.is_some() && !hidden && self.top_level_names.contains(name) {
                         format!("\"{name}\" is outside this function; pass it in as an input")
-                    } else if scope.ended_loops.contains(name) {
-                        format!("\"{name}\" only exists inside its loop")
+                    } else if let Some(what) = scope.ended.get(name) {
+                        format!("\"{name}\" only exists inside its {what}")
                     } else if self.by_name.contains_key(name.as_str()) || BUILT_IN.contains(&name.as_str()) {
                         format!("\"{name}\" is a function; call it with \"{name}(...)\"")
                     } else {
@@ -2025,14 +2144,8 @@ impl Checker<'_> {
             None => S::Assign(".made".into(), empty),
         };
         let body = vec![stmt(start), stmt(S::For(each.names.clone(), each.over.clone(), vec![put])), stmt(S::Return(Some(made())))];
-        let index = self.funcs.len();
-        let name = format!(".each{index}");
-        self.funcs.push(Rc::new(ast::Func { name, params, body, line, col, ..Default::default() }));
-        self.returns.push(None);
-        self.started.push(true);
-        self.failed.push(false);
-        self.done.push(None);
-        self.func(index);
+        let name = format!(".each{}", self.funcs.len());
+        let index = self.add_func(Rc::new(ast::Func { name, params, body, line, col, ..Default::default() }));
         if self.failed[index] {
             return already_reported();
         }

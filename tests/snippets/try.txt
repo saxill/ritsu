@@ -1,0 +1,399 @@
+try:
+    print(("x" -> int))
+except why:
+    print("bad:", why)
+print("after")
+=> 0
+bad: "x" is not an int
+after
+---
+func safe(s is str) -> int:
+    try:
+        return (s -> int)
+    except:
+        return -1
+
+print(safe("12"), safe("no"), safe("3"))
+=> 0
+12 -1 3
+---
+names = ["a", "b"]
+text = "start"
+count = 0
+try:
+    names.add("c")
+    text += "-more"
+    count += 1
+    names[0] = "z" + text
+    print(names[10])
+except why:
+    print(why)
+print(names, text, count)
+=> 0
+position 10 is outside a list of 3
+["zstart-more", "b", "c"] start-more 1
+---
+total = 0
+for s in ["1", "x", "3", "stop", "5"]:
+    try:
+        if s == "stop":
+            break
+        total += (s -> int)
+    except why:
+        print("skip", s, "because", why)
+        continue
+    print("added", s)
+print(total)
+=> 0
+added 1
+skip x because "x" is not an int
+added 3
+4
+---
+d = {"a": [1]}
+try:
+    d["b"] = [2, 3]
+    d["a"].add(5)
+    x = d.pop("a")
+    print(x)
+    print(d["zz"])
+except why:
+    print(why)
+print(d)
+=> 0
+[1, 5]
+there is no "zz" in this dict
+{"b": [2, 3]}
+---
+func deep(n is int) -> int:
+    if n == 0:
+        fail("bottom")
+    words = ["w" + (n -> str), "v"]
+    return deep(n - 1) + len(words)
+
+try:
+    try:
+        print(deep(5))
+    except why:
+        print("inner", why)
+        print([1][7])
+except why:
+    print("outer", why)
+=> 0
+inner bottom
+outer position 7 is outside a list of 1
+---
+s = ""
+big = ["x"]
+try:
+    for i in range(1000):
+        s += "ab"
+        s = s + "c" + (i -> str)
+        big += ["y" + (i -> str)]
+    big += big
+    s += s
+    print(len(s), len(big))
+    print(1 // 0)
+except why:
+    print(why)
+print(len(s), len(big), big[1999])
+=> 0
+11780 2002
+division by zero
+11780 2002 y997
+---
+xs = [1, 2]
+assert len(xs) == 2
+assert xs == [1, 2]
+assert 3 in xs
+=> 1
+!! line 4: assert failed: 3 in [1, 2]
+---
+assert "a" + "b" == "abc"
+=> 1
+!! line 1: assert failed: "ab" == "abc"
+---
+assert [] == [1]
+=> 1
+!! line 1: assert failed: [] == [1]
+---
+x = 5
+assert x > 9
+=> 1
+!! line 2: assert failed: 5 > 9
+---
+func f() -> list[str]:
+    ys = ["q"]
+    try:
+        ys.add("r")
+        return ys
+    except:
+        return []
+
+print(f())
+=> 0
+["q", "r"]
+---
+group Dog(name is str, ages is list[int] = [])
+dogs = [Dog("rex")]
+try:
+    dogs[0].name = "max" + (1 -> str)
+    dogs[0].ages.add(4)
+    dogs.add(Dog("bo", [1, 2]))
+    dogs[1].ages = [("no" -> int)]
+except why:
+    print(why)
+print(dogs)
+=> 0
+"no" is not an int
+[Dog(name="max1", ages=[4]), Dog(name="bo", ages=[1, 2])]
+---
+try:
+    exit(3)
+except:
+    print("no")
+=> 3
+---
+while True:
+    try:
+        try:
+            break
+        except:
+            print("x")
+    except:
+        print("y")
+print("done")
+=> 0
+done
+---
+try:
+    x = ("5" -> int)
+except:
+    print("no")
+print(x)
+=> 1
+!! line 5: "x" might not have a value here
+---
+try:
+    x = ("5" -> int)
+except:
+    x = 0
+print(x)
+=> 0
+5
+---
+why = 1
+try:
+    print(1)
+except why:
+    print(why)
+=> 1
+!! line 4: "why" is already in use; give what went wrong another name
+---
+try:
+    print(1)
+except why:
+    print(2)
+print(why)
+=> 1
+!! line 5: "why" only exists inside its "except"
+---
+try:
+    print([1][3])
+except why:
+    print(why)
+try:
+    print({1: 2}[3])
+except why:
+    print(why)
+=> 0
+position 3 is outside a list of 1
+there is no 3 in this dict
+---
+while True:
+    try:
+        n = ("7" -> int)
+        break
+    except:
+        print("again")
+print(n)
+=> 0
+7
+---
+func f(xs is list[int]) -> int:
+    for x in xs:
+        try:
+            return 10 // x
+        except:
+            continue
+    return -1
+
+print(f([0, 0, 5]), f([0]), f([]))
+=> 0
+2 -1 -1
+---
+try:
+    print(1)
+print(2)
+=> 1
+!! line 3: a "try" needs an "except why:" below it, saying what to do then
+---
+func f():
+    try:
+        return
+    except:
+        print("x")
+    print("never")
+
+f()
+=> 0
+---
+func f(n is int) -> int:
+    try:
+        if n > 0:
+            return f(n - 1) + 1
+        fail("end at " + (n -> str))
+    except why:
+        return len(why)
+
+print(f(50))
+=> 0
+58
+---
+n = 0
+f = 0.5
+b = False
+s = "x"
+try:
+    for i in range(5):
+        n += i
+        f = f * 2.0
+        b = not b
+        s = s + s
+    n = n // 0
+except:
+    print(n, f, b, s)
+=> 0
+10 16.0 True xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+---
+assert 1 < 2 and 2 < 1
+=> 1
+!! line 1: assert failed
+---
+assert not True
+=> 1
+!! line 1: assert failed
+---
+assert 5
+=> 1
+!! line 1: "assert" needs True or False, not an int
+---
+assert 1 == 1, "same"
+=> 1
+!! line 1: "assert" shows both sides itself, so it takes no message
+---
+xs = [3, 4]
+assert len(xs) == xs.pop()
+=> 1
+!! line 2: assert failed: 2 == 4
+---
+assert 1.0 == 2
+=> 1
+!! line 1: assert failed: 1.0 == 2
+---
+group P(x is int, y is str)
+assert P(1, "a") == P(1, "b")
+=> 1
+!! line 2: assert failed: P(x=1, y="a") == P(x=1, y="b")
+---
+assert {"a": 1} == {}
+=> 1
+!! line 1: assert failed: {"a": 1} == {}
+---
+assert "a" not in ["a"]
+=> 1
+!! line 1: assert failed
+---
+def = 1
+=> 1
+!! line 1: use "func" to start a function, not "def"
+---
+try:
+    raise ValueError("x")
+except ValueError as e:
+    print(e)
+=> 1
+!! line 2: use fail("what went wrong") instead of "raise"
+---
+try:
+    print(1)
+except:
+    print(2)
+finally:
+    print(3)
+=> 1
+!! line 5: there is no "finally"; put these lines after the "try", where they run either way
+---
+try:
+    print(1)
+except:
+    print(2)
+else:
+    print(3)
+=> 1
+!! line 5: a "try" has no "else"; put these lines at the end of the "try"
+---
+fail("why not")
+print(1)
+=> 1
+!! line 1: why not
+---
+try:
+    fail("")
+except why:
+    print("[" + why + "]")
+=> 0
+[]
+---
+lines = []
+for word in ["1", "b", "3"]:
+    try:
+        lines.add((word -> int))
+    except why:
+        lines.add(-1)
+        print(why)
+print(lines)
+=> 0
+"b" is not an int
+[1, -1, 3]
+---
+try:
+    file.read("/nowhere/at/all")
+except why:
+    print(why)
+try:
+    http.get("not an address")
+except why:
+    print(why)
+try:
+    print(math.sqrt(-1.0))
+except why:
+    print(why)
+try:
+    print("{" -> list[int])
+except why:
+    print(why)
+=> 0
+could not read "/nowhere/at/all": it is not there
+"not an address" is not a web address; it has to start with http:// or https://
+-1.0 has no square root, because it is below 0
+the JSON is a group, not a list
+---
+x = 9223372036854775807
+try:
+    x += 1
+    print("no")
+except why:
+    print(why, x)
+=> 0
+the number is too big for an int 9223372036854775807
