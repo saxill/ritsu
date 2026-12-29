@@ -1,0 +1,5 @@
+print("[" + ("" + "") + "]")
+empty = ""
+empty += ""
+empty += "a"
+print(empty, len("" + ""))

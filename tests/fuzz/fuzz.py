@@ -240,9 +240,12 @@ def run(seeds):
             try: got = subprocess.run([exe], capture_output=True, text=True, timeout=60, env=env)
             except subprocess.TimeoutExpired: got = None
             m = got.stderr.split() if got else []
+            # Once more the way people run it, with memory being used again.
+            plain = subprocess.run([exe], capture_output=True, text=True, timeout=60) if got else None
             if got is None: result = 'too slow'
             elif got.returncode: result = f'exit {got.returncode}: {got.stderr[:300]}'
             elif got.stdout != want.stdout: result = 'different output'
+            elif plain.returncode or plain.stdout != want.stdout: result = f'different when memory is used again: {plain.returncode} {plain.stderr[:200]}'
             elif len(m) != 5 or m[1] != m[3]: result = 'leak: ' + got.stderr.strip()
             else: result = 'ok'
     for end in ['', '.exe', '.rit', '.py']:

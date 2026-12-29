@@ -3,11 +3,11 @@
 //! Every value fits in one 64-bit word. Text, lists and records are pointers.
 //! The compiler passes a `Kind`, made at build time, that says what a word is.
 
-use std::alloc::{Layout, alloc, dealloc, realloc};
 use std::cmp::Ordering;
 use std::mem::ManuallyDrop;
 
 use crate::fail;
+use crate::pool::{give, take};
 
 /// Pieces of memory handed out and given back, for finding leaks.
 pub static mut MADE: u64 = 0;
@@ -49,6 +49,11 @@ impl Kind {
         unsafe { &*self.first.cast() }
     }
 
+    #[inline]
+    pub unsafe fn field_kind(&self, index: usize) -> &Kind {
+        unsafe { &*(*(&raw const *self).add(1).cast::<*const u8>().add(index * 2 + 1)).cast() }
+    }
+
     pub unsafe fn field(&self, index: usize) -> (&str, &Kind) {
         unsafe {
             let pairs = (&raw const *self).add(1).cast::<*const u8>();
@@ -58,10 +63,6 @@ impl Kind {
 }
 
 // ---- text
-
-fn layout(room: usize) -> Layout {
-    Layout::from_size_align(HEADER + room, 8).unwrap()
-}
 
 pub unsafe fn text<'a>(at: *const Str) -> &'a str {
     unsafe {
@@ -74,24 +75,40 @@ fn with_room(room: usize) -> *mut Str {
     let room = room.max(16);
     unsafe {
         MADE += 1;
-        let at = alloc(layout(room)).cast::<Str>();
-        if at.is_null() {
-            fail_memory();
-        }
+        let at = take(HEADER + room).cast::<Str>();
         at.write(Str { len: 0, room });
         at
     }
 }
 
-fn fail_memory() -> ! {
-    eprintln!("the program ran out of memory");
-    std::process::exit(1);
+/// Copy text. Most pieces are short, and for those two overlapping steps are
+/// quicker than calling the system's copy.
+#[inline]
+unsafe fn copy_bytes(from: *const u8, to: *mut u8, size: usize) {
+    unsafe fn both_ends<T>(from: *const u8, to: *mut u8, size: usize) {
+        unsafe {
+            let last = size - size_of::<T>();
+            let (a, b) = (from.cast::<T>().read_unaligned(), from.add(last).cast::<T>().read_unaligned());
+            to.cast::<T>().write_unaligned(a);
+            to.add(last).cast::<T>().write_unaligned(b);
+        }
+    }
+    unsafe {
+        match size {
+            0 => {}
+            1 => *to = *from,
+            2..4 => both_ends::<u16>(from, to, size),
+            4..8 => both_ends::<u32>(from, to, size),
+            8..=16 => both_ends::<u64>(from, to, size),
+            _ => std::ptr::copy_nonoverlapping(from, to, size),
+        }
+    }
 }
 
 unsafe fn push(at: *mut Str, more: &str) {
     unsafe {
         let end = at.cast::<u8>().add(HEADER + (*at).len);
-        std::ptr::copy_nonoverlapping(more.as_ptr(), end, more.len());
+        copy_bytes(more.as_ptr(), end, more.len());
         (*at).len += more.len();
     }
 }
@@ -108,23 +125,26 @@ pub unsafe extern "C" fn rt_str_join(a: *mut Str, b: *const Str, owned: u8) -> *
     unsafe {
         let more = text(b);
         let need = (*a).len + more.len();
-        if owned == 0 || (*a).room == 0 {
-            let at = with_room(need);
-            push(at, text(a));
-            push(at, more);
-            return at;
+        // Text that is part of the program has no room, and must not even be touched.
+        if owned != 0 && need <= (*a).room && (*a).room != 0 {
+            push(a, more);
+            return a;
         }
-        let mut at = a;
-        if need > (*a).room {
-            let room = need.max((*a).room * 2);
-            at = realloc(a.cast(), layout((*a).room), HEADER + room).cast();
-            if at.is_null() {
-                fail_memory();
-            }
-            (*at).room = room;
-        }
+        let grows = owned != 0 && (*a).room != 0;
+        let at = with_room(if grows { need.max((*a).room * 2) } else { need });
+        push(at, text(a));
         push(at, more);
+        if grows {
+            free_text(a);
+        }
         at
+    }
+}
+
+unsafe fn free_text(at: *mut Str) {
+    unsafe {
+        FREED += 1;
+        give(at.cast(), HEADER + (*at).room);
     }
 }
 
@@ -209,7 +229,22 @@ pub unsafe extern "C" fn rt_str_contains(part: *const Str, a: *const Str) -> u8 
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_int_to_str(value: i64) -> *mut Str {
-    new_text(&value.to_string())
+    let mut digits = [0u8; 20];
+    let mut at = digits.len();
+    let mut rest = value.unsigned_abs();
+    loop {
+        at -= 1;
+        digits[at] = b'0' + (rest % 10) as u8;
+        rest /= 10;
+        if rest == 0 {
+            break;
+        }
+    }
+    if value < 0 {
+        at -= 1;
+        digits[at] = b'-';
+    }
+    new_text(unsafe { std::str::from_utf8_unchecked(&digits[at..]) })
 }
 
 #[unsafe(no_mangle)]
@@ -239,7 +274,9 @@ pub unsafe extern "C" fn rt_str_to_float(a: *const Str, line: i64) -> f64 {
 pub fn list_of(items: Vec<u64>) -> *mut List {
     let mut items = ManuallyDrop::new(items);
     unsafe { MADE += 1 };
-    Box::into_raw(Box::new(List { len: items.len(), data: items.as_mut_ptr(), room: items.capacity() }))
+    let list = take(size_of::<List>()).cast::<List>();
+    unsafe { list.write(List { len: items.len(), data: items.as_mut_ptr(), room: items.capacity() }) };
+    list
 }
 
 /// Use the list's items as a Vec, then put them back.
@@ -333,7 +370,20 @@ pub unsafe extern "C" fn rt_list_best(list: *const List, item: &Kind, field: i64
 pub unsafe extern "C" fn rt_list_sort(list: *mut List, item: &Kind, field: i64) {
     unsafe {
         let kind = key_kind(item, field);
-        with_items(list, |items| items.sort_by(|a, b| order(key(*a, field), key(*b, field), kind)));
+        with_items(list, |items| {
+            if kind.tag == 3 {
+                items.sort_by(|a, b| order(key(*a, field), key(*b, field), kind));
+                return;
+            }
+            // Fetch each number once, instead of at every comparison. The bits
+            // of floats can be compared as ints once negative ones are turned round.
+            let number = |word: u64| if kind.tag == 1 { (word as i64) ^ (((word as i64) >> 63) as u64 >> 1) as i64 } else { word as i64 };
+            let mut keyed: Vec<(i64, u64)> = items.iter().map(|i| (number(key(*i, field)), *i)).collect();
+            keyed.sort_by_key(|(number, _)| *number);
+            for (item, (_, sorted)) in items.iter_mut().zip(keyed) {
+                *item = sorted;
+            }
+        });
     }
 }
 
@@ -347,21 +397,15 @@ pub unsafe extern "C" fn rt_list_contains(list: *const List, item: u64, kind: &K
     unsafe { u8::from(items(list).iter().any(|i| same(*i, item, kind))) }
 }
 
-fn record_layout(fields: usize) -> Layout {
+fn record_size(fields: usize) -> usize {
     // At least one word, because an empty record still needs an address.
-    Layout::array::<u64>(fields.max(1)).unwrap()
+    fields.max(1) * size_of::<u64>()
 }
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_record_new(fields: i64) -> *mut u64 {
-    unsafe {
-        MADE += 1;
-        let at = alloc(record_layout(fields as usize)).cast::<u64>();
-        if at.is_null() {
-            fail_memory();
-        }
-        at
-    }
+    unsafe { MADE += 1 };
+    take(record_size(fields as usize)).cast()
 }
 
 // ---- any kind of value
@@ -381,7 +425,7 @@ unsafe fn copy(word: u64, kind: &Kind) -> u64 {
             5 => {
                 let (from, to) = (word as *const u64, rt_record_new(kind.fields as i64));
                 for i in 0..kind.fields {
-                    to.add(i).write(copy(*from.add(i), kind.field(i).1));
+                    to.add(i).write(copy(*from.add(i), kind.field_kind(i)));
                 }
                 to as u64
             }
@@ -396,26 +440,26 @@ pub unsafe fn free(word: u64, kind: &Kind) {
             3 => {
                 let at = word as *mut Str;
                 if (*at).room != 0 {
-                    FREED += 1;
-                    dealloc(at.cast(), layout((*at).room));
+                    free_text(at);
                 }
             }
             4 => {
-                let list = Box::from_raw(word as *mut List);
+                let list = (word as *mut List).read();
                 let items = Vec::from_raw_parts(list.data, list.len, list.room);
                 let item = kind.item();
                 if item.on_heap() {
                     items.iter().for_each(|i| free(*i, item));
                 }
                 FREED += 1;
+                give(word as *mut u8, size_of::<List>());
             }
             5 => {
                 let at = word as *mut u64;
                 for i in 0..kind.fields {
-                    free(*at.add(i), kind.field(i).1);
+                    free(*at.add(i), kind.field_kind(i));
                 }
                 FREED += 1;
-                dealloc(at.cast(), record_layout(kind.fields));
+                give(at.cast(), record_size(kind.fields));
             }
             _ => {}
         }
@@ -431,7 +475,7 @@ unsafe fn same(a: u64, b: u64, kind: &Kind) -> bool {
                 let (a, b) = (items(a as *const List), items(b as *const List));
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(*a, *b, kind.item()))
             }
-            5 => (0..kind.fields).all(|i| same(*(a as *const u64).add(i), *(b as *const u64).add(i), kind.field(i).1)),
+            5 => (0..kind.fields).all(|i| same(*(a as *const u64).add(i), *(b as *const u64).add(i), kind.field_kind(i))),
             _ => a == b,
         }
     }

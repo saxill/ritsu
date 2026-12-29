@@ -5,6 +5,7 @@
 
 mod http;
 mod json;
+mod pool;
 mod start;
 mod values;
 

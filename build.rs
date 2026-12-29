@@ -66,7 +66,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
 ];
 
 fn main() {
-    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "http.rs", "json.rs", "start.rs", "values.rs"] {
+    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "http.rs", "json.rs", "pool.rs", "start.rs", "values.rs"] {
         println!("cargo:rerun-if-changed=runtime/{part}");
     }
     println!("cargo:rerun-if-changed=build.rs");

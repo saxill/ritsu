@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{AbiParam, Block, MemFlagsData, FuncRef, InstBuilder, Signature, TrapCode, Value, types};
+use cranelift_codegen::ir::{AbiParam, AliasRegionData, Block, MemFlagsData, FuncRef, InstBuilder, Signature, TrapCode, Value, types};
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
@@ -87,6 +87,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
 /// The offsets of a list's parts. Must match `List` in runtime/values.rs.
 const LIST_LEN: i32 = 0;
 const LIST_DATA: i32 = 8;
+const LIST_ROOM: i32 = 16;
 
 /// A copy the compiler had to make: its line and what is copied.
 pub type Copied = (usize, String);
@@ -289,10 +290,17 @@ struct Body<'a, 'b, 'p> {
 }
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
+/// The two kinds of memory a program changes, which never overlap: a list's
+/// length and such, and what is inside lists and groups.
+const LIST_ITSELF: u32 = 1;
+const INSIDE: u32 = 2;
 
 impl Body<'_, '_, '_> {
     fn reference(&mut self, id: FuncId) -> FuncRef {
-        self.shared.module.declare_func_in_func(id, self.builder.func)
+        let func = self.shared.module.declare_func_in_func(id, self.builder.func);
+        // Everything ends up in one file, so it can be called directly.
+        self.builder.func.dfg.ext_funcs[func].colocated = true;
+        func
     }
 
     fn call_runtime(&mut self, name: &str, args: &[Value]) -> Option<Value> {
@@ -446,25 +454,45 @@ impl Body<'_, '_, '_> {
     }
 
     fn load(&mut self, address: Value, offset: i32, ty: &Type) -> Value {
-        self.builder.ins().load(machine_type(ty), TRUSTED, address, offset)
+        let flags = self.memory(INSIDE);
+        self.builder.ins().load(machine_type(ty), flags, address, offset)
     }
 
     fn store(&mut self, value: Value, ty: &Type, address: Value, offset: i32) {
         let word = self.to_word(value, ty);
-        self.builder.ins().store(TRUSTED, word, address, offset);
+        let flags = self.memory(INSIDE);
+        self.builder.ins().store(flags, word, address, offset);
+    }
+
+    /// Read one of a list's own numbers: its length, room or where its items are.
+    fn list_part(&mut self, list: Value, part: i32) -> Value {
+        let flags = self.memory(LIST_ITSELF);
+        self.builder.ins().load(types::I64, flags, list, part)
+    }
+
+    /// Tell Cranelift which memory this is, so that it knows that changing an
+    /// item can't change the length of a list, and need not read it again.
+    fn memory(&mut self, what: u32) -> MemFlagsData {
+        let region = self.builder.func.dfg.alias_regions.insert(AliasRegionData { user_id: what, description: "".into() });
+        TRUSTED.with_alias_region(Some(region))
     }
 
     /// Where an item of a list is. Stops the program if there is no such item.
     fn item_address(&mut self, list: Value, index: Value, line: usize) -> Value {
-        let len = self.builder.ins().load(types::I64, TRUSTED, list, LIST_LEN);
-        let from_end = self.builder.ins().iadd(index, len);
-        let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
-        let at = self.builder.ins().select(negative, from_end, index);
-        let bad = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
+        let len = self.list_part(list, LIST_LEN);
+        let unusual = self.builder.create_block();
         let stop = self.builder.create_block();
         let fine = self.builder.create_block();
+        let at = self.builder.append_block_param(fine, types::I64);
+        self.builder.set_cold_block(unusual);
         self.builder.set_cold_block(stop);
-        self.builder.ins().brif(bad, stop, &[], fine, &[]);
+        let outside = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, index, len);
+        self.builder.ins().brif(outside, unusual, &[], fine, &[index.into()]);
+        // Negative positions count from the end.
+        self.builder.switch_to_block(unusual);
+        let from_end = self.builder.ins().iadd(index, len);
+        let outside = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, from_end, len);
+        self.builder.ins().brif(outside, stop, &[], fine, &[from_end.into()]);
         self.builder.switch_to_block(stop);
         let line = self.number(line);
         self.call_runtime("rt_fail_position", &[line, index, len]);
@@ -474,9 +502,37 @@ impl Body<'_, '_, '_> {
     }
 
     fn address_at(&mut self, list: Value, at: Value) -> Value {
-        let data = self.builder.ins().load(types::I64, TRUSTED, list, LIST_DATA);
+        let data = self.list_part(list, LIST_DATA);
+        self.address_in(data, at)
+    }
+
+    fn address_in(&mut self, data: Value, at: Value) -> Value {
         let offset = self.builder.ins().ishl_imm_u(at, 3);
         self.builder.ins().iadd(data, offset)
+    }
+
+    /// Put an item at the end of a list. Only asks the runtime when there is no room.
+    fn add_to_list(&mut self, list: Value, item: Value) {
+        let len = self.list_part(list, LIST_LEN);
+        let room = self.list_part(list, LIST_ROOM);
+        let quick = self.builder.create_block();
+        let slow = self.builder.create_block();
+        let after = self.builder.create_block();
+        self.builder.set_cold_block(slow);
+        let fits = self.builder.ins().icmp(IntCC::UnsignedLessThan, len, room);
+        self.builder.ins().brif(fits, quick, &[], slow, &[]);
+        self.builder.switch_to_block(quick);
+        let address = self.address_at(list, len);
+        let flags = self.memory(INSIDE);
+        self.builder.ins().store(flags, item, address, 0);
+        let more = self.builder.ins().iadd_imm_s(len, 1);
+        let flags = self.memory(LIST_ITSELF);
+        self.builder.ins().store(flags, more, list, LIST_LEN);
+        self.builder.ins().jump(after, &[]);
+        self.builder.switch_to_block(slow);
+        self.call_runtime("rt_list_add", &[list, item]);
+        self.builder.ins().jump(after, &[]);
+        self.builder.switch_to_block(after);
     }
 
     // ---- statements
@@ -531,7 +587,7 @@ impl Body<'_, '_, '_> {
                 let item = self.own(value);
                 let item = self.to_word(item, &value.ty);
                 let list = self.look(list).word;
-                self.call_runtime("rt_list_add", &[list, item]);
+                self.add_to_list(list, item);
             }
             StmtKind::Expr(expr) => {
                 if let Some(val) = self.expr(expr) {
@@ -636,14 +692,16 @@ impl Body<'_, '_, '_> {
                 };
                 let item = &self.f.locals[l.slot];
                 let zero = self.number(0);
+                // own.rs made sure that this list does not change inside the loop.
+                let len = self.list_part(list, LIST_LEN);
+                let data = self.list_part(list, LIST_DATA);
                 self.count(
                     zero,
                     |b, at| {
-                        let len = b.builder.ins().load(types::I64, TRUSTED, list, LIST_LEN);
                         b.builder.ins().icmp(IntCC::SignedLessThan, at, len)
                     },
                     |b, at, next, after| {
-                        let address = b.address_at(list, at);
+                        let address = b.address_in(data, at);
                         let mut word = b.load(address, 0, item);
                         if b.f.owned[l.slot] && item.on_heap() {
                             word = b.copy(word, item, l.over.line);
@@ -799,7 +857,10 @@ impl Body<'_, '_, '_> {
                 let (left, right) = (vals[0].word, vals[1].word);
                 match &a.ty {
                     Type::Float => self.float_op(*op, left, right, line),
-                    Type::Int | Type::Bool => self.int_op(*op, left, right, line),
+                    Type::Int | Type::Bool => match (op, &b.kind) {
+                        (BinOp::FloorDiv | BinOp::Mod, ExprKind::Int(by)) if *by > 0 => self.divide_by_known(*op, left, *by),
+                        _ => self.int_op(*op, left, right, line),
+                    },
                     ty => {
                         let result = if matches!(op, BinOp::Eq | BinOp::Ne) {
                             let same = if *ty == Type::Str {
@@ -868,11 +929,12 @@ impl Body<'_, '_, '_> {
                 let room = self.number(items.len());
                 let list = self.call_runtime("rt_list_new", &[room]).unwrap();
                 if !items.is_empty() {
-                    let data = self.builder.ins().load(types::I64, TRUSTED, list, LIST_DATA);
+                    let data = self.list_part(list, LIST_DATA);
                     for (i, (item, val)) in items.iter().zip(vals).enumerate() {
                         self.store(val.word, &item.ty, data, 8 * i as i32);
                     }
-                    self.builder.ins().store(TRUSTED, room, list, LIST_LEN);
+                    let flags = self.memory(LIST_ITSELF);
+                    self.builder.ins().store(flags, room, list, LIST_LEN);
                 }
                 list
             }
@@ -914,7 +976,7 @@ impl Body<'_, '_, '_> {
             }
             ExprKind::Len(list) => {
                 let val = self.look(list);
-                let len = self.builder.ins().load(types::I64, TRUSTED, val.word, LIST_LEN);
+                let len = self.list_part(val.word, LIST_LEN);
                 self.release(val, &list.ty);
                 len
             }
@@ -1004,6 +1066,42 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// The machine rounds toward zero; Python rounds down.
+    fn round_down(&mut self, b: Value, quotient: Option<Value>, rest: Value) -> Value {
+        let has_rest = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rest, 0);
+        let signs = self.builder.ins().bxor(rest, b);
+        let differ = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
+        let adjust = self.builder.ins().band(has_rest, differ);
+        match quotient {
+            Some(quotient) => {
+                let lower = self.builder.ins().iadd_imm_s(quotient, -1);
+                self.builder.ins().select(adjust, lower, quotient)
+            }
+            None => {
+                let shifted = self.builder.ins().iadd(rest, b);
+                self.builder.ins().select(adjust, shifted, rest)
+            }
+        }
+    }
+
+    /// "//" and "%" by a number above 0 that is written in the program. Nothing
+    /// can go wrong, and Cranelift knows quicker ways than dividing.
+    fn divide_by_known(&mut self, op: BinOp, a: Value, by: i64) -> Value {
+        let b = self.builder.ins().iconst(types::I64, by);
+        if op == BinOp::Mod {
+            let rest = self.builder.ins().srem(a, b);
+            let shifted = self.builder.ins().iadd(rest, b);
+            let below = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, rest, 0);
+            return self.builder.ins().select(below, shifted, rest);
+        }
+        let quotient = self.builder.ins().sdiv(a, b);
+        let back = self.builder.ins().imul(quotient, b);
+        let rest = self.builder.ins().isub(a, back);
+        let below = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, rest, 0);
+        let lower = self.builder.ins().iadd_imm_s(quotient, -1);
+        self.builder.ins().select(below, lower, quotient)
+    }
+
     /// Works on ints and on bools (for "==" and "!=").
     fn int_op(&mut self, op: BinOp, a: Value, b: Value, line: usize) -> Value {
         let compare = |cc| Some(cc);
@@ -1032,26 +1130,20 @@ impl Body<'_, '_, '_> {
             BinOp::FloorDiv | BinOp::Mod => {
                 let by_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, b, 0);
                 self.check(by_zero, "rt_fail_divide", line);
+                if op == BinOp::Mod {
+                    let rest = self.builder.ins().srem(a, b);
+                    return self.round_down(b, None, rest);
+                }
                 // The one division whose answer does not fit: MIN // -1.
                 let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
                 let by_minus_one = self.builder.ins().icmp_imm_s(IntCC::Equal, b, -1);
                 let too_big = self.builder.ins().band(is_min, by_minus_one);
                 self.check(too_big, "rt_fail_overflow", line);
-
-                // The machine rounds toward zero; Python rounds down.
                 let quotient = self.builder.ins().sdiv(a, b);
-                let rest = self.builder.ins().srem(a, b);
-                let has_rest = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rest, 0);
-                let signs = self.builder.ins().bxor(rest, b);
-                let differ = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
-                let adjust = self.builder.ins().band(has_rest, differ);
-                if op == BinOp::FloorDiv {
-                    let lower = self.builder.ins().iadd_imm_s(quotient, -1);
-                    self.builder.ins().select(adjust, lower, quotient)
-                } else {
-                    let shifted = self.builder.ins().iadd(rest, b);
-                    self.builder.ins().select(adjust, shifted, rest)
-                }
+                // Dividing is slow, so work out the rest without doing it again.
+                let back = self.builder.ins().imul(quotient, b);
+                let rest = self.builder.ins().isub(a, back);
+                self.round_down(b, Some(quotient), rest)
             }
             _ => unreachable!("\"/\" always works on floats"),
         }

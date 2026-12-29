@@ -2,6 +2,38 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Faster programs
+
+Measured on this Mac against Rust (`-O`, overflow checks on). Below 1.0 means Ritsu is faster.
+
+| | Before | Now |
+|---|---|---|
+| A million records, sorting, text (`bench/records`) | 1.55x | **0.69x** |
+| Primes and Fibonacci (`bench/primes`) | 1.95x | **1.03x** |
+
+By kind of work (`bench/parts.py`):
+
+| | Before | Now |
+|---|---|---|
+| Remainder `%` | 2.11x | 1.04x |
+| Function calls | 0.97x | 0.96x |
+| Floats | 1.08x | 0.99x |
+| Making records | 1.57x | 0.36x |
+| Reading records | 1.22x | 1.04x |
+| Sorting | 2.19x | 0.76x |
+| Adding to a list | 1.32x | 0.99x |
+| Reading a list | 1.57x | 1.51x |
+| Positions, `xs[i]` | 5.11x | 4.32x |
+| Growing a text | 1.91x | 1.42x |
+
+- `%` and `//` divided twice; now once.
+- Small pieces of memory are kept and used again, as Blood does. This is why records and sorting beat Rust, which asks the system each time unless told otherwise.
+- `xs[i]` and `xs.add` do less work each time.
+- JSON: 1.74s, was 2.49s (Python 5.89s).
+- What is left needs a stronger machine code generator, such as LLVM.
+- Fixed: the smallest int `% -1` stopped the program; it is 0.
+- Found by the random programs while doing this, and fixed: joining two empty texts crashed.
+
 ## 2026-12-29: Milestone 4, web requests and JSON
 
 **Web requests**
@@ -21,6 +53,7 @@ Newest first. Every change to the language gets a line here.
 
 **Checked**
 
+- Passes on Linux (Intel and ARM), Windows and an Apple Silicon Mac, and programs built on a Mac run on Linux and Windows.
 - 10 web tests against small servers inside the test, and live weather from two real websites (`examples/weather.rit`).
 - 8,000 damaged JSON texts: Ritsu and Python agree on every one. The test is `tests/fuzz/json_fuzz.py`.
 

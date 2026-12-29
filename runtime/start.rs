@@ -78,6 +78,7 @@ mod system {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn rt_start() {
+        crate::pool::prepare();
         let spare = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
         let stack = SignalStack { base: spare.as_mut_ptr(), size: spare.len(), flags: 0 };
         let action = action(out_of_stack);
@@ -134,6 +135,7 @@ mod system {
 
     #[unsafe(no_mangle)]
     pub extern "C" fn rt_start() {
+        crate::pool::prepare();
         unsafe {
             // Keep some stack back so that the message can still be printed.
             let mut size = 64 * 1024;

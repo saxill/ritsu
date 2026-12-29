@@ -41,6 +41,15 @@ def fits(v):
 def refuse(_): raise ValueError
 
 
+class Twice(Exception): pass
+
+
+def once(pairs):
+    """The same name twice: JSON does not say what that means, so there is no right answer."""
+    if len({name for name, _ in pairs}) < len(pairs): raise Twice
+    return dict(pairs)
+
+
 def one(seed):
     r = random.Random(seed)
     text = json.dumps([value(r) for _ in range(r.randrange(3))], ensure_ascii=r.random() < 0.5, indent=r.choice([None, 1]))
@@ -51,7 +60,8 @@ def one(seed):
         elif k == 1: text = text[:i] + text[j] + text[i:]
         elif k == 2: text = text[:i] + r.choice('{}[]",:\\u0e-.tn ') + text[i + 1:]
         else: text = text[:i]
-    try: want = fits(json.loads(text, parse_constant=refuse, strict=False))
+    try: want = fits(json.loads(text, parse_constant=refuse, strict=False, object_pairs_hook=once))
+    except Twice: return seed, None, text
     except (ValueError, RecursionError): want = None
     got = subprocess.run([exe], capture_output=True, timeout=20, env={**os.environ, 'DATA': text})
     out, err = got.stdout.decode('utf-8'), got.stderr.decode('utf-8', 'replace')
