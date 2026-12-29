@@ -13,6 +13,8 @@ PARTS = {
         'fn prime(n: i64) -> bool { let mut d = 2; while d * d <= n { if n % d == 0 { return false; } d += 1; } true }', 'let mut c = 0; for n in 2..bb(2000000i64) { if prime(n) { c += 1; } } println!("{c}");'),
     'calls': ('', 'func fib(n is int) -> int:\n    if n < 2:\n        return n\n    return fib(n - 1) + fib(n - 2)\nprint(fib(39))\n',
         'fn fib(n: i64) -> i64 { if n < 2 { n } else { fib(n - 1) + fib(n - 2) } }', 'println!("{}", fib(bb(39)));'),
+    'small functions': ('', 'func bump(x is int, y is int):\n    if x > y:\n        return x - y\n    return x + 3\nt = 1\nfor i in range(500000000):\n    t = bump(t, i % 7)\nprint(t)\n',
+        '#[inline(never)] fn no() {} fn bump(x: i64, y: i64) -> i64 { if x > y { x - y } else { x + 3 } }', 'let mut t = 1; for i in 0..bb(500000000i64) { t = bump(t, i % 7); } println!("{t}");'),
     'floats': ('', 'x = 0.0\ny = 1.0\nfor i in range(300000000):\n    x = x * 0.5 + y\n    y = y * 0.999 + 0.001\nprint(x)\n',
         '', 'let (mut x, mut y) = (0.0f64, 1.0f64); for _ in 0..bb(300000000i64) { x = x * 0.5 + y; y = y * 0.999 + 0.001; } println!("{x:?}");'),
     'make records': (CITY, MAKE.replace('N', '2000000') + 'print(len(cities))\n', CITY_RS, MAKE_RS.replace('N', '2000000i64') + 'println!("{}", cities.len());'),
@@ -38,7 +40,7 @@ def best(cmd):
         s = time.perf_counter(); p = subprocess.run(cmd, capture_output=True, text=True); times.append(time.perf_counter() - s)
         assert p.returncode == 0, p.stderr
     return min(times), p.stdout
-print(f'{"":14}{"ritsu":>7}{"rust":>7}   ritsu / rust')
+print(f'{"":16}{"ritsu":>7}{"rust":>7}   ritsu / rust')
 for name, (top, body, top_rs, body_rs) in PARTS.items():
     base = os.path.join(folder, re.sub(' ', '_', name)); rust = base + '_rust'
     open(base + '.rit', 'w').write(top + body)
@@ -48,4 +50,4 @@ for name, (top, body, top_rs, body_rs) in PARTS.items():
         subprocess.run(['rustc', '-C', 'opt-level=3', '-C', 'overflow-checks=on', '-A', 'warnings', base + '.rs', '-o', rust], check=True, stderr=subprocess.DEVNULL)
     (a, out), (b, out_rs) = best([base]), best([rust])
     assert out == out_rs, (name, out, out_rs)
-    print(f'{name:14}{a:7.2f}{b:7.2f}   {a / b:.2f}')
+    print(f'{name:16}{a:7.2f}{b:7.2f}   {a / b:.2f}')

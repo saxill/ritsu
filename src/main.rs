@@ -3,6 +3,7 @@ mod check;
 mod codegen;
 mod error;
 mod lexer;
+mod opt;
 mod own;
 mod parser;
 mod target;
@@ -107,6 +108,7 @@ fn build(source: &Path, out: &Path, target: &Target, reader: Reader) -> Result<V
         eprintln!("{}", error::show(&warnings, "warning", &text, reader));
     }
     own::analyze(&mut program);
+    opt::optimize(&mut program);
     let (object, copies) = codegen::object_file(&program, target.triple).map_err(|e| format!("ritsu could not make machine code: {e}"))?;
 
     let scratch = Scratch::new()?;

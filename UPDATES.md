@@ -2,6 +2,29 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Ritsu's own optimizer
+
+Part of the compiler (`src/opt.rs`). Nothing to install or switch on, and building still takes 0.11s.
+
+- **Leaves out checks that can't fail.** It works out the smallest and largest value of each number, and which lists it is below the length of. In `for i in range(len(xs))`, `xs[i]` needs no check unless something in the loop makes `xs` shorter. A check that might fail always stays.
+- **Tighter loops.** Loops test once each time round, and very small ones do four steps at a time.
+- **Small functions are put where they are called.** Cranelift does the pasting; Ritsu decides which.
+- **Adding a short text** that is written in the program no longer calls the runtime.
+
+Time against Rust (`-O`, overflow checks on). Below 1.0 means Ritsu is faster.
+
+| | Yesterday | After the first round | Now |
+|---|---|---|---|
+| A million records, sorting, text | 1.55x | 0.69x | **0.60x** |
+| Primes and Fibonacci | 1.95x | 1.03x | **1.00x** |
+| Positions, `xs[i]` | 5.11x | 4.32x | **1.14x** |
+| Reading a list | 1.57x | 1.51x | **0.90x** |
+| Growing a text | 1.91x | 1.42x | **0.54x** |
+| Small functions | not measured | not measured | **0.97x** |
+
+- These are small programs, on one Mac. Much of the lead over Rust comes from reusing memory, which Rust can also do with an add-on.
+- **Checked:** a new stress test, `tests/fuzz/numbers.py`, makes programs full of positions, loops and big numbers that often go wrong on purpose. 4,860 of them did exactly what Python does, stopping at the same line. Breaking the optimizer on purpose in three ways was caught each time.
+
 ## 2026-12-30: Faster programs
 
 Measured on this Mac against Rust (`-O`, overflow checks on). Below 1.0 means Ritsu is faster.

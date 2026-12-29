@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 
 use crate::ast::{self, BinOp, ExprKind as A, StmtKind as S, Type};
 use crate::error::{Error, Result, Short, already_reported, closest, err};
-use crate::typed::{self, ExprKind as T, StmtKind as TS};
+use crate::typed::{self, ExprKind as T, Proof, StmtKind as TS};
 
 const BUILT_IN: &[&str] = &["print", "len", "max", "min", "sort", "reverse", "range", "env"];
 
@@ -228,14 +228,14 @@ impl Scope {
 /// Turn a whole number into a float where a float is wanted.
 fn widen(value: typed::Expr, want: &Type) -> typed::Expr {
     if *want == Type::Float && value.ty == Type::Int {
-        typed::Expr { ty: Type::Float, line: value.line, kind: T::Convert(Box::new(value)) }
+        typed::Expr { ty: Type::Float, line: value.line, kind: T::Convert(Box::new(value)), proof: Proof::default() }
     } else {
         value
     }
 }
 
 fn local(ty: Type, line: usize, slot: usize) -> typed::Expr {
-    typed::Expr { ty, line, kind: T::Local { slot, last: false } }
+    typed::Expr { ty, line, kind: T::Local { slot, last: false }, proof: Proof::default() }
 }
 
 impl<'a> Checker<'a> {
@@ -659,7 +659,7 @@ impl<'a> Checker<'a> {
                     Type::List(of) => (*of, Some(list)),
                     Type::Str => {
                         let letters = T::Runtime("rt_str_chars", vec![list], false);
-                        (Type::Str, Some(typed::Expr { ty: Type::list(Type::Str), line, kind: letters }))
+                        (Type::Str, Some(typed::Expr { ty: Type::list(Type::Str), line, kind: letters, proof: Proof::default() }))
                     }
                     other => {
                         let msg = format!("\"for\" goes through a list, text or range(...), not {}", other.a());
@@ -734,7 +734,7 @@ impl<'a> Checker<'a> {
                         err(item.line, item.col, format!("this list holds {}, so it can't take {}", of.name(), got.a()))
                     })?);
                 }
-                return Ok(typed::Expr { ty: Type::List(of.clone()), line: expr.line, kind: T::List(values) });
+                return Ok(typed::Expr { ty: Type::List(of.clone()), line: expr.line, kind: T::List(values), proof: Proof::default() });
             }
         }
         if let (A::Group(given), Some(want @ (Type::Record(_) | Type::Group(_)))) = (&expr.kind, &want) {
@@ -757,7 +757,7 @@ impl<'a> Checker<'a> {
                     let typed = self.value_for(scope, value, Some(ty))?;
                     values.push(self.given(field, typed, ty, value.line, value.col)?);
                 }
-                return Ok(typed::Expr { ty: want.clone(), line: expr.line, kind: T::Record(values) });
+                return Ok(typed::Expr { ty: want.clone(), line: expr.line, kind: T::Record(values), proof: Proof::default() });
             }
         }
         self.value(scope, expr)
@@ -779,7 +779,7 @@ impl<'a> Checker<'a> {
 
     fn expr(&mut self, scope: &mut Scope, expr: &ast::Expr) -> Result<typed::Expr> {
         let (line, col) = (expr.line, expr.col);
-        let made = |ty, kind| Ok(typed::Expr { ty, line, kind });
+        let made = |ty, kind| Ok(typed::Expr { ty, line, kind, proof: Proof::default() });
         match &expr.kind {
             A::Int(n) => made(Type::Int, T::Int(*n)),
             A::Float(n) => made(Type::Float, T::Float(*n)),
@@ -1074,7 +1074,7 @@ impl<'a> Checker<'a> {
         line: usize,
         col: usize,
     ) -> Result<typed::Expr> {
-        let made = |ty, kind| Ok(typed::Expr { ty, line, kind });
+        let made = |ty, kind| Ok(typed::Expr { ty, line, kind, proof: Proof::default() });
         match name {
             "print" => return err(line, col, "\"print\" doesn't give back a value"),
             "range" => return err(line, col, "\"range\" only works in a loop: for i in range(10):"),
@@ -1175,11 +1175,11 @@ impl<'a> Checker<'a> {
             if !json && value.ty != Type::Str {
                 return err(body.line, body.col, format!("a body is text, a group or a list, not {}", value.ty.a()));
             }
-            let value = if json { typed::Expr { ty: Type::Str, line, kind: T::Convert(Box::new(value)) } } else { value };
+            let value = if json { typed::Expr { ty: Type::Str, line, kind: T::Convert(Box::new(value)), proof: Proof::default() } } else { value };
             values.insert(if name == "post" { 1 } else { 3 }, value);
-            values.push(typed::Expr { ty: Type::Bool, line, kind: T::Bool(json) });
+            values.push(typed::Expr { ty: Type::Bool, line, kind: T::Bool(json), proof: Proof::default() });
         }
-        Ok(typed::Expr { ty: returns, line, kind: T::Runtime(function, values, true) })
+        Ok(typed::Expr { ty: returns, line, kind: T::Runtime(function, values, true), proof: Proof::default() })
     }
 
     fn method(
@@ -1191,7 +1191,7 @@ impl<'a> Checker<'a> {
         line: usize,
         col: usize,
     ) -> Result<typed::Expr> {
-        let made = |ty, kind| Ok(typed::Expr { ty, line, kind });
+        let made = |ty, kind| Ok(typed::Expr { ty, line, kind, proof: Proof::default() });
         let better = match name {
             "append" | "push" => Some("add"),
             "strip" => Some("trim"),

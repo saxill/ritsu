@@ -30,7 +30,9 @@ Classes and inheritance, generics of your own, a package manager, an editor plug
 
 ## How it works
 
-`ritsu build app.rit` runs: read text → parse → check types → our intermediate form → Cranelift → object file → link with our runtime → executable. `ritsu run app.rit` builds and runs.
+`ritsu build app.rit` runs: read text → parse → check types → our intermediate form → our optimizer → Cranelift → object file → link with our runtime → executable. `ritsu run app.rit` builds and runs.
+
+Our optimizer leaves out checks that it has proved can not fail, and tightens loops. If it is not certain, the check stays.
 
 The compiler and runtime are written in Rust. Your Mac already has Rust and Apple's linker.
 

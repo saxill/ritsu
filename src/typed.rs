@@ -9,6 +9,18 @@ pub struct Expr {
     pub ty: Type,
     pub line: usize,
     pub kind: ExprKind,
+    pub proof: Proof,
+}
+
+/// Filled in by opt.rs: what is certain about an expression, so that no code
+/// has to check it.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Proof {
+    /// A position is inside its list and not negative, the result of adding
+    /// and such fits in an int, or a divisor is above 0.
+    pub fits: bool,
+    /// For "//" and "%": neither side is negative.
+    pub not_negative: bool,
 }
 
 #[derive(Debug)]

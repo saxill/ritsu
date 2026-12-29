@@ -1,15 +1,19 @@
 //! Turns the typed program into machine code, using Cranelift.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
+use cranelift_codegen::inline::{Inline, InlineCommand};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
-use cranelift_codegen::ir::{AbiParam, AliasRegionData, Block, MemFlagsData, FuncRef, InstBuilder, Signature, TrapCode, Value, types};
+use cranelift_codegen::ir::{
+    AbiParam, AliasRegionData, Block, ExternalName, Function, Inst, MemFlagsData, Opcode, FuncRef, InstBuilder, Signature, TrapCode, Value, types};
+use cranelift_codegen::Context;
 use cranelift_codegen::settings::{self, Configurable};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::typed::{BinOp, Expr, ExprKind, Func, Program, Records, Stmt, StmtKind, Type};
+use crate::typed::{BinOp, Expr, ExprKind, Func, Program, Records, Stmt, StmtKind, Type, each_stmt};
 
 type Failure = String;
 
@@ -136,10 +140,23 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
 
     let ids = funcs.iter().map(|(id, _)| *id).collect();
     let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new() };
+    let mut made = Vec::new();
     for (f, (id, sig)) in program.funcs.iter().zip(funcs) {
-        define(&mut shared, f, id, sig, false)?;
+        made.push((f, id, define(&mut shared, f, sig, false)));
     }
-    define(&mut shared, &program.main, main_id, main_sig, true)?;
+    made.push((&program.main, main_id, define(&mut shared, &program.main, main_sig, true)));
+
+    let mut small = Small(HashMap::new());
+    for (_, id, context) in &made {
+        if is_worth_pasting(&context.func, &shared.funcs) {
+            small.0.insert(*id, context.func.clone());
+        }
+    }
+    for (f, id, mut context) in made {
+        let failed = |e: String| format!("{}: {e}", f.name);
+        context.inline(&mut small).map_err(|e| failed(e.to_string()))?;
+        shared.module.define_function(id, &mut context).map_err(|e| failed(format!("{e:?}")))?;
+    }
 
     let mut copies = shared.copies;
     copies.sort();
@@ -221,7 +238,35 @@ fn signature(module: &ObjectModule, inputs: &[types::Type], output: Option<types
     sig
 }
 
-fn define(shared: &mut Shared, f: &Func, id: FuncId, sig: Signature, is_main: bool) -> Result<(), Failure> {
+/// Functions small enough to be put where they are called, instead of being called.
+struct Small(HashMap<FuncId, Function>);
+
+/// Which of the program's functions a call goes to.
+fn called(caller: &Function, func: FuncRef) -> Option<FuncId> {
+    let ExternalName::User(name) = caller.dfg.ext_funcs[func].name else { return None };
+    let name = &caller.params.user_named_funcs()[name];
+    // 0 is where cranelift-module keeps functions; 1 is data.
+    (name.namespace == 0).then(|| FuncId::from_u32(name.index))
+}
+
+impl Inline for Small {
+    fn inline(&mut self, caller: &Function, _: Inst, _: Opcode, callee: FuncRef, _: &[Value]) -> InlineCommand<'_> {
+        // A function that has become very big gains nothing from growing more.
+        let found = called(caller, callee).filter(|_| caller.dfg.num_insts() < 20_000).and_then(|id| self.0.get(&id));
+        match found {
+            Some(func) => InlineCommand::Inline { callee: Cow::Borrowed(func), visit_callee: false },
+            None => InlineCommand::KeepCall,
+        }
+    }
+}
+
+/// Small, and calling none of the program's own functions, so also not itself.
+fn is_worth_pasting(func: &Function, own: &[FuncId]) -> bool {
+    let calls_own = func.dfg.ext_funcs.keys().any(|f| called(func, f).is_some_and(|id| own.contains(&id)));
+    !calls_own && func.dfg.num_insts() <= 80
+}
+
+fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Context {
     let mut context = shared.module.make_context();
     context.func.signature = sig;
     let mut reused = FunctionBuilderContext::new();
@@ -243,7 +288,7 @@ fn define(shared: &mut Shared, f: &Func, id: FuncId, sig: Signature, is_main: bo
         builder.def_var(*var, start);
     }
 
-    let mut body = Body { shared, builder, f, vars, loops: Vec::new(), looked_at: Vec::new(), is_main };
+    let mut body = Body { shared, builder, f, vars, loops: Vec::new(), looked_at: Vec::new(), is_main, repeated: false };
     if is_main {
         body.call_runtime("rt_start", &[]);
     }
@@ -258,8 +303,43 @@ fn define(shared: &mut Shared, f: &Func, id: FuncId, sig: Signature, is_main: bo
     let mut builder = body.builder;
     builder.seal_all_blocks();
     builder.finalize(shared.module.target_config());
+    context
+}
 
-    shared.module.define_function(id, &mut context).map_err(|e| format!("{}: {e:?}", f.name))
+/// Whether a condition is small and only looks at numbers, so that it is worth
+/// making its code twice.
+fn is_simple(cond: &Expr) -> bool {
+    let (mut parts, mut simple) = (0, true);
+    cond.visit(&mut |e| {
+        parts += 1;
+        simple &= match &e.kind {
+            ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Local { .. } => true,
+            ExprKind::Neg(_) | ExprKind::Not(_) | ExprKind::Pick { .. } | ExprKind::Len(_) => true,
+            ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Field(..) => true,
+            ExprKind::Binary(_, a, _) => !a.ty.on_heap(),
+            ExprKind::Index(list, _) => list.ty != Type::Str,
+            _ => false,
+        };
+    });
+    simple && parts <= 24
+}
+
+/// Whether a loop's body is so small that going round is a large part of the
+/// work. Such a body is put in the program several times.
+fn is_small(body: &[Stmt]) -> bool {
+    let (mut parts, mut simple) = (0, true);
+    each_stmt(body, &mut |s| {
+        parts += 2;
+        // Not lines that add to a list: measured to be slower several at a time.
+        simple &= matches!(s.kind, StmtKind::Assign(..) | StmtKind::Set(..) | StmtKind::If(..) | StmtKind::Nothing);
+        for e in s.exprs() {
+            e.visit(&mut |e| {
+                parts += 1;
+                simple &= !matches!(e.kind, ExprKind::Call(..) | ExprKind::Sort(..) | ExprKind::Best { .. } | ExprKind::Convert(_));
+            });
+        }
+    });
+    simple && parts <= 16
 }
 
 struct Loop {
@@ -287,13 +367,16 @@ struct Body<'a, 'b, 'p> {
     /// can't be handed over until it is done.
     looked_at: Vec<usize>,
     is_main: bool,
+    /// Making code for lines that already have some, as part of a loop.
+    repeated: bool,
 }
 
 const TRUSTED: MemFlagsData = MemFlagsData::trusted();
-/// The two kinds of memory a program changes, which never overlap: a list's
-/// length and such, and what is inside lists and groups.
+/// The kinds of memory a program changes, which never overlap: a list's length
+/// and such, what is inside lists and groups, and text.
 const LIST_ITSELF: u32 = 1;
 const INSIDE: u32 = 2;
+const TEXT: u32 = 3;
 
 impl Body<'_, '_, '_> {
     fn reference(&mut self, id: FuncId) -> FuncRef {
@@ -352,7 +435,9 @@ impl Body<'_, '_, '_> {
     }
 
     fn copy(&mut self, word: Value, ty: &Type, line: usize) -> Value {
-        self.shared.copies.push((line, ty.a()));
+        if !self.repeated {
+            self.shared.copies.push((line, ty.a()));
+        }
         let kind = self.kind(ty);
         self.call_runtime("rt_copy", &[word, kind]).unwrap()
     }
@@ -571,7 +656,7 @@ impl Body<'_, '_, '_> {
                     }
                     ExprKind::Index(..) => {
                         let (list, at) = self.list_and_position(place);
-                        self.item_address(list.word, at, place.line)
+                        if place.proof.fits { self.address_at(list.word, at) } else { self.item_address(list.word, at, place.line) }
                     }
                     _ => unreachable!("only a field or an item can be set"),
                 };
@@ -669,7 +754,14 @@ impl Body<'_, '_, '_> {
                     self.builder.ins().brif(cond, inside, &[], after, &[]);
                 }
                 self.builder.switch_to_block(inside);
-                if !self.loop_body(body, top, after) && forever {
+                if !forever && is_simple(cond) {
+                    // Testing again at the bottom takes one jump each time round instead of two.
+                    let bottom = self.builder.create_block();
+                    self.loop_body(body, bottom, after);
+                    self.builder.switch_to_block(bottom);
+                    let again = self.test(cond);
+                    self.builder.ins().brif(again, inside, &[], after, &[]);
+                } else if !self.loop_body(body, top, after) && forever {
                     return true;
                 }
                 self.builder.switch_to_block(after);
@@ -677,7 +769,7 @@ impl Body<'_, '_, '_> {
             StmtKind::Range { slot, start, end, body } => {
                 let start = self.look(start).word;
                 let end = self.look(end).word;
-                self.count(start, |b, at| b.builder.ins().icmp(IntCC::SignedLessThan, at, end), |b, at, next, after| {
+                self.count(start, end, is_small(body), |b, at, next, after| {
                     b.builder.def_var(b.vars[*slot], at);
                     b.loop_body(body, next, after);
                 });
@@ -695,21 +787,15 @@ impl Body<'_, '_, '_> {
                 // own.rs made sure that this list does not change inside the loop.
                 let len = self.list_part(list, LIST_LEN);
                 let data = self.list_part(list, LIST_DATA);
-                self.count(
-                    zero,
-                    |b, at| {
-                        b.builder.ins().icmp(IntCC::SignedLessThan, at, len)
-                    },
-                    |b, at, next, after| {
-                        let address = b.address_in(data, at);
-                        let mut word = b.load(address, 0, item);
-                        if b.f.owned[l.slot] && item.on_heap() {
-                            word = b.copy(word, item, l.over.line);
-                        }
-                        b.assign(l.slot, word);
-                        b.loop_body(&l.body, next, after);
-                    },
-                );
+                self.count(zero, len, is_small(&l.body), |b, at, next, after| {
+                    let address = b.address_in(data, at);
+                    let mut word = b.load(address, 0, item);
+                    if b.f.owned[l.slot] && item.on_heap() {
+                        word = b.copy(word, item, l.over.line);
+                    }
+                    b.assign(l.slot, word);
+                    b.loop_body(&l.body, next, after);
+                });
             }
         }
         false
@@ -724,28 +810,57 @@ impl Body<'_, '_, '_> {
         self.loops.pop().unwrap().left_by_break
     }
 
-    /// A loop that counts up from `start` while `more` says so.
-    fn count(
-        &mut self,
-        start: Value,
-        more: impl FnOnce(&mut Self, Value) -> Value,
-        inside: impl FnOnce(&mut Self, Value, Block, Block),
-    ) {
-        let top = self.builder.create_block();
-        let at = self.builder.append_block_param(top, types::I64);
-        let body = self.builder.create_block();
-        let next = self.builder.create_block();
+    /// A loop that counts from `start` up to, but not including, `end`. For a
+    /// small body it takes four steps at a time while there are that many left.
+    fn count(&mut self, start: Value, end: Value, small: bool, inside: impl Fn(&mut Self, Value, Block, Block)) {
+        const STEPS: i64 = 4;
+        let enter = self.builder.create_block();
+        let one = self.builder.create_block();
+        let at_one = self.builder.append_block_param(one, types::I64);
         let after = self.builder.create_block();
-        self.builder.ins().jump(top, &[start.into()]);
-        self.builder.switch_to_block(top);
-        let more = more(self, at);
-        self.builder.ins().brif(more, body, &[], after, &[]);
-        self.builder.switch_to_block(body);
-        inside(self, at, next, after);
+        let any = self.builder.ins().icmp(IntCC::SignedLessThan, start, end);
+        self.builder.ins().brif(any, enter, &[], after, &[]);
+        self.builder.switch_to_block(enter);
+        if small {
+            let four = self.builder.create_block();
+            let at_four = self.builder.append_block_param(four, types::I64);
+            let rest = self.builder.create_block();
+            let at_rest = self.builder.append_block_param(rest, types::I64);
+            // `start` is below `end`, so this can't be negative, and as an
+            // unsigned number it always fits.
+            let enough = |b: &mut Self, at: Value| {
+                let left = b.builder.ins().isub(end, at);
+                b.builder.ins().icmp_imm_u(IntCC::UnsignedGreaterThanOrEqual, left, STEPS)
+            };
+            let first = enough(self, start);
+            self.builder.ins().brif(first, four, &[start.into()], one, &[start.into()]);
+            self.builder.switch_to_block(four);
+            for step in 0..STEPS {
+                let at = if step == 0 { at_four } else { self.builder.ins().iadd_imm_s(at_four, step) };
+                let next = self.builder.create_block();
+                inside(self, at, next, after);
+                self.builder.switch_to_block(next);
+                self.repeated = true;
+            }
+            let up = self.builder.ins().iadd_imm_s(at_four, STEPS);
+            let again = enough(self, up);
+            self.builder.ins().brif(again, four, &[up.into()], rest, &[up.into()]);
+            self.builder.switch_to_block(rest);
+            let more = self.builder.ins().icmp(IntCC::SignedLessThan, at_rest, end);
+            self.builder.ins().brif(more, one, &[at_rest.into()], after, &[]);
+        } else {
+            self.builder.ins().jump(one, &[start.into()]);
+        }
+        self.builder.switch_to_block(one);
+        let next = self.builder.create_block();
+        inside(self, at_one, next, after);
+        self.repeated = false;
         self.builder.switch_to_block(next);
-        // Cannot overflow: there was still something above `at`.
-        let up = self.builder.ins().iadd_imm_s(at, 1);
-        self.builder.ins().jump(top, &[up.into()]);
+        // Cannot overflow: there was still something above it. Testing at the
+        // bottom takes one jump each time round instead of two.
+        let up = self.builder.ins().iadd_imm_s(at_one, 1);
+        let again = self.builder.ins().icmp(IntCC::SignedLessThan, up, end);
+        self.builder.ins().brif(again, one, &[up.into()], after, &[]);
         self.builder.switch_to_block(after);
     }
 
@@ -804,6 +919,9 @@ impl Body<'_, '_, '_> {
                 if expr.ty == Type::Float {
                     self.builder.ins().fneg(value)
                 } else {
+                    if expr.proof.fits {
+                        return Some(Val { word: self.builder.ins().ineg(value), owned });
+                    }
                     let zero = self.builder.ins().iconst(types::I64, 0);
                     let (result, over) = self.builder.ins().ssub_overflow(zero, value);
                     self.check(over, "rt_fail_overflow", line);
@@ -840,6 +958,11 @@ impl Body<'_, '_, '_> {
                     None if b.pops() => Val { word: self.own(a), owned: true },
                     None => self.look(a),
                 };
+                if let (true, ExprKind::Str(more)) = (left.owned, &b.kind) {
+                    if (1..=16).contains(&more.len()) {
+                        return Some(Val { word: self.add_short(left.word, more), owned });
+                    }
+                }
                 let before = self.looked_at.len();
                 if !left.owned {
                     self.looked_at.extend(a.root());
@@ -857,10 +980,8 @@ impl Body<'_, '_, '_> {
                 let (left, right) = (vals[0].word, vals[1].word);
                 match &a.ty {
                     Type::Float => self.float_op(*op, left, right, line),
-                    Type::Int | Type::Bool => match (op, &b.kind) {
-                        (BinOp::FloorDiv | BinOp::Mod, ExprKind::Int(by)) if *by > 0 => self.divide_by_known(*op, left, *by),
-                        _ => self.int_op(*op, left, right, line),
-                    },
+                    Type::Int if expr.proof.fits => self.sure_op(*op, left, right, expr.proof.not_negative),
+                    Type::Int | Type::Bool => self.int_op(*op, left, right, line),
                     ty => {
                         let result = if matches!(op, BinOp::Eq | BinOp::Ne) {
                             let same = if *ty == Type::Str {
@@ -960,7 +1081,8 @@ impl Body<'_, '_, '_> {
                     self.release(whole, &base.ty);
                     letter
                 } else {
-                    let address = self.item_address(whole.word, at, line);
+                    let sure = expr.proof.fits;
+                    let address = if sure { self.address_at(whole.word, at) } else { self.item_address(whole.word, at, line) };
                     return Some(self.part(whole, &base.ty, address, 0, &expr.ty, line));
                 }
             }
@@ -1039,6 +1161,57 @@ impl Body<'_, '_, '_> {
         Some(Val { word, owned })
     }
 
+    /// Put a short text that is written in the program at the end of another
+    /// one, here if there is room, or else with the runtime's help.
+    fn add_short(&mut self, to: Value, more: &str) -> Value {
+        // Must match `Str` in runtime/values.rs.
+        const LEN: i32 = 0;
+        const ROOM: i32 = 8;
+        const BYTES: i32 = 16;
+        let quick = self.builder.create_block();
+        let slow = self.builder.create_block();
+        let after = self.builder.create_block();
+        let result = self.builder.append_block_param(after, types::I64);
+        self.builder.set_cold_block(slow);
+        let flags = self.memory(TEXT);
+        let len = self.builder.ins().load(types::I64, flags, to, LEN);
+        let room = self.builder.ins().load(types::I64, flags, to, ROOM);
+        let need = self.builder.ins().iadd_imm_s(len, more.len() as i64);
+        // Text that is part of the program has no room at all, so it never fits.
+        let fits = self.builder.ins().icmp(IntCC::UnsignedLessThanOrEqual, need, room);
+        self.builder.ins().brif(fits, quick, &[], slow, &[]);
+        self.builder.switch_to_block(quick);
+        let end = self.builder.ins().iadd(to, len);
+        // Not lined up on a multiple of its size, unlike everything else.
+        let anywhere = flags.with_aligned(false);
+        let mut rest = more.as_bytes();
+        let mut offset = BYTES;
+        while !rest.is_empty() {
+            let (size, ty) = match rest.len() {
+                8.. => (8, types::I64),
+                4.. => (4, types::I32),
+                2.. => (2, types::I16),
+                _ => (1, types::I8),
+            };
+            let mut number = [0; 8];
+            number[..size].copy_from_slice(&rest[..size]);
+            let piece = self.builder.ins().iconst(ty, i64::from_le_bytes(number));
+            self.builder.ins().store(anywhere, piece, end, offset);
+            rest = &rest[size..];
+            offset += size as i32;
+        }
+        self.builder.ins().store(flags, need, to, LEN);
+        self.builder.ins().jump(after, &[to.into()]);
+        self.builder.switch_to_block(slow);
+        let id = self.shared.text(more);
+        let more = self.data(id);
+        let used_up = self.builder.ins().iconst(types::I8, 1);
+        let joined = self.call_runtime("rt_str_join", &[to, more, used_up]).unwrap();
+        self.builder.ins().jump(after, &[joined.into()]);
+        self.builder.switch_to_block(after);
+        result
+    }
+
     /// The field to compare by, or -1 for the whole item.
     fn field_number(&mut self, field: Option<usize>) -> Value {
         self.builder.ins().iconst(types::I64, field.map_or(-1, |f| f as i64))
@@ -1084,22 +1257,30 @@ impl Body<'_, '_, '_> {
         }
     }
 
-    /// "//" and "%" by a number above 0 that is written in the program. Nothing
-    /// can go wrong, and Cranelift knows quicker ways than dividing.
-    fn divide_by_known(&mut self, op: BinOp, a: Value, by: i64) -> Value {
-        let b = self.builder.ins().iconst(types::I64, by);
-        if op == BinOp::Mod {
-            let rest = self.builder.ins().srem(a, b);
-            let shifted = self.builder.ins().iadd(rest, b);
-            let below = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, rest, 0);
-            return self.builder.ins().select(below, shifted, rest);
+    /// Whole-number work that opt.rs proved can't go wrong: the result fits, or
+    /// the divisor is above 0. `not_negative` says that both sides are 0 or more.
+    fn sure_op(&mut self, op: BinOp, a: Value, b: Value, not_negative: bool) -> Value {
+        match (op, not_negative) {
+            (BinOp::Add, _) => self.builder.ins().iadd(a, b),
+            (BinOp::Sub, _) => self.builder.ins().isub(a, b),
+            (BinOp::Mul, _) => self.builder.ins().imul(a, b),
+            (BinOp::Mod, true) => self.builder.ins().urem(a, b),
+            (BinOp::FloorDiv, true) => self.builder.ins().udiv(a, b),
+            (BinOp::Mod, false) => {
+                let rest = self.builder.ins().srem(a, b);
+                let shifted = self.builder.ins().iadd(rest, b);
+                let below = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, rest, 0);
+                self.builder.ins().select(below, shifted, rest)
+            }
+            _ => {
+                let quotient = self.builder.ins().sdiv(a, b);
+                let back = self.builder.ins().imul(quotient, b);
+                let rest = self.builder.ins().isub(a, back);
+                let below = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, rest, 0);
+                let lower = self.builder.ins().iadd_imm_s(quotient, -1);
+                self.builder.ins().select(below, lower, quotient)
+            }
         }
-        let quotient = self.builder.ins().sdiv(a, b);
-        let back = self.builder.ins().imul(quotient, b);
-        let rest = self.builder.ins().isub(a, back);
-        let below = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, rest, 0);
-        let lower = self.builder.ins().iadd_imm_s(quotient, -1);
-        self.builder.ins().select(below, lower, quotient)
     }
 
     /// Works on ints and on bools (for "==" and "!=").
