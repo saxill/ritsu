@@ -42,7 +42,7 @@ pub fn warnings(program: &Program) -> Vec<Error> {
     found
 }
 
-/// Which functions print something, themselves or through others.
+/// Which functions print something or use the web, themselves or through others.
 fn effects(program: &Program) -> Vec<bool> {
     let mut out = vec![false; program.funcs.len()];
     loop {
@@ -52,8 +52,10 @@ fn effects(program: &Program) -> Vec<bool> {
                 out[index] |= matches!(stmt.kind, StmtKind::Print(_));
                 for e in stmt.exprs() {
                     e.visit(&mut |e| {
-                        if let ExprKind::Call(other, _) = &e.kind {
-                            out[index] |= before[*other];
+                        match &e.kind {
+                            ExprKind::Call(other, _) => out[index] |= before[*other],
+                            ExprKind::Runtime(name, ..) => out[index] |= name.starts_with("rt_http"),
+                            _ => {}
                         }
                     });
                 }
@@ -219,7 +221,13 @@ fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Erro
         }
         _ => {
             let mut acts = false;
-            value.visit(&mut |e| acts |= matches!(e.kind, ExprKind::Call(..) | ExprKind::Pop(_)));
+            value.visit(&mut |e| {
+                acts |= match &e.kind {
+                    ExprKind::Call(..) | ExprKind::Pop(_) => true,
+                    ExprKind::Runtime(name, ..) => name.starts_with("rt_http"),
+                    _ => false,
+                }
+            });
             if acts {
                 return None;
             }

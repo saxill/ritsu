@@ -71,6 +71,16 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_copy", &[types::I64, types::I64], Some(types::I64)),
     ("rt_free", &[types::I64, types::I64], None),
     ("rt_same", &[types::I64, types::I64, types::I64], Some(types::I8)),
+    ("rt_json_write", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_json_read", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_env", &[types::I64], Some(types::I64)),
+    ("rt_http_get", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_http_post", &[types::I64, types::I64, types::I64, types::I8, types::I64], Some(types::I64)),
+    (
+        "rt_http_request",
+        &[types::I64, types::I64, types::I64, types::I64, types::I8, types::I64],
+        Some(types::I64),
+    ),
     ("rt_print_value", &[types::I64, types::I64], None),
 ];
 
@@ -821,6 +831,14 @@ impl Body<'_, '_, '_> {
                     (Type::Bool, Type::Str) => self.call_runtime("rt_bool_to_str", &[value]).unwrap(),
                     (Type::Str, Type::Int) => self.call_runtime("rt_str_to_int", &[value, line]).unwrap(),
                     (Type::Str, Type::Float) => self.call_runtime("rt_str_to_float", &[value, line]).unwrap(),
+                    (from, Type::Str) => {
+                        let kind = self.kind(from);
+                        self.call_runtime("rt_json_write", &[value, kind, line]).unwrap()
+                    }
+                    (Type::Str, to) => {
+                        let kind = self.kind(to);
+                        self.call_runtime("rt_json_read", &[value, kind, line]).unwrap()
+                    }
                     (from, to) => unreachable!("{} to {}", from.name(), to.name()),
                 };
                 self.release(val, &inner.ty);

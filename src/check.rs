@@ -4,7 +4,7 @@ use crate::ast::{self, BinOp, ExprKind as A, StmtKind as S, Type};
 use crate::error::{Error, Result, Short, already_reported, closest, err};
 use crate::typed::{self, ExprKind as T, StmtKind as TS};
 
-const BUILT_IN: &[&str] = &["print", "len", "max", "min", "sort", "reverse", "range"];
+const BUILT_IN: &[&str] = &["print", "len", "max", "min", "sort", "reverse", "range", "env"];
 
 /// Slots that certainly hold a value here. `None` means this point is never reached.
 type Known = Option<HashSet<usize>>;
@@ -870,8 +870,9 @@ impl<'a> Checker<'a> {
             }
             A::Convert(inner, to) => {
                 let inner = self.value(scope, inner)?;
-                let to_text = *to == Type::Str && matches!(inner.ty, Type::Int | Type::Float | Type::Bool);
-                let from_text = inner.ty == Type::Str && to.is_number();
+                // Lists and groups become JSON.
+                let to_text = *to == Type::Str && inner.ty != Type::Str;
+                let from_text = inner.ty == Type::Str && *to != Type::Bool;
                 if !(inner.ty.is_number() && to.is_number()) && !to_text && !from_text && inner.ty != *to {
                     return err(line, col, format!("{} can't be turned into {}", inner.ty.a(), to.a()));
                 }
@@ -1000,7 +1001,12 @@ impl<'a> Checker<'a> {
                     other => err(line, col, format!("\"in\" looks inside a list or text, not {}", other.a())),
                 }
             }
-            A::Method(base, name, args) => self.method(scope, base, name, args, line, col),
+            A::Method(base, name, args) => {
+                if matches!(&base.kind, A::Name(n) if n == "http" && !scope.names.contains_key("http")) {
+                    return self.web(scope, name, args, line, col);
+                }
+                self.method(scope, base, name, args, line, col)
+            }
         }
     }
 
@@ -1089,6 +1095,12 @@ impl<'a> Checker<'a> {
             let (a, b) = (Box::new(widen(a, &ty)), Box::new(widen(b, &ty)));
             return made(ty, T::Pick { max, a, b });
         }
+        if let ("env", [value]) = (name, values.as_slice()) {
+            if value.ty != Type::Str {
+                return err(line, col, format!("\"env\" needs the name of a setting, not {}", value.ty.a()));
+            }
+            return made(Type::Str, T::Runtime("rt_env", values, false));
+        }
         let [_] = values.as_slice() else {
             return err(line, col, format!("\"{name}\" takes 1 input, not {}", args.len()));
         };
@@ -1125,6 +1137,49 @@ impl<'a> Checker<'a> {
             return made(list.ty.clone(), T::Sort(list, field));
         }
         made(*of, T::Best { list, field, max })
+    }
+
+    /// http.get, http.post and http.request
+    fn web(&mut self, scope: &mut Scope, name: &str, args: &[ast::Expr], line: usize, col: usize) -> Result<typed::Expr> {
+        let param = |name: &str, ty: Type| (name.to_string(), ty);
+        let (url, headers) = (param("url", Type::Str), param("headers", Type::list(Type::Str)));
+        // The body can be anything, so it is looked at separately. Its place is noted here.
+        let (function, params, body_at, returns) = match name {
+            "get" => ("rt_http_get", vec![url, headers], None, Type::Str),
+            "post" => ("rt_http_post", vec![url, headers], Some(1), Type::Str),
+            "request" => {
+                let answer = Type::Group(vec![param("status", Type::Int), param("body", Type::Str)]);
+                ("rt_http_request", vec![param("method", Type::Str), url, headers], Some(3), answer)
+            }
+            _ => {
+                let meant = closest(name, ["get", "post", "request"]);
+                let rest = meant.map_or("; it has get, post and request".into(), |_| did_you_mean(meant));
+                return err(line, col, format!("http has no \"{name}\"{rest}"))
+                    .short(unknown("http.", name, meant));
+            }
+        };
+        let mut rest = args.to_vec();
+        let body = body_at.filter(|at| *at < rest.len()).map(|at| rest.remove(at));
+        if body_at.is_some() && body.is_none() {
+            let inputs = if name == "post" { "a url and a body" } else { "a method, a url, headers and a body" };
+            return err(line, col, format!("\"http.{name}\" takes {inputs}"));
+        }
+        // Headers can be left out.
+        if name != "request" && rest.len() + 1 == params.len() {
+            rest.push(ast::Expr { kind: A::List(Vec::new()), line, col });
+        }
+        let mut values = self.inputs(scope, &format!("http.{name}"), &params, &rest, line, col)?;
+        if let Some(body) = body {
+            let value = self.value(scope, &body)?;
+            let json = matches!(value.ty, Type::List(_) | Type::Record(_) | Type::Group(_));
+            if !json && value.ty != Type::Str {
+                return err(body.line, body.col, format!("a body is text, a group or a list, not {}", value.ty.a()));
+            }
+            let value = if json { typed::Expr { ty: Type::Str, line, kind: T::Convert(Box::new(value)) } } else { value };
+            values.insert(if name == "post" { 1 } else { 3 }, value);
+            values.push(typed::Expr { ty: Type::Bool, line, kind: T::Bool(json) });
+        }
+        Ok(typed::Expr { ty: returns, line, kind: T::Runtime(function, values, true) })
     }
 
     fn method(

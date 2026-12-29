@@ -54,6 +54,9 @@ class Gen:
             f = r.choice(fs)
             args = [self.given(scope, t, d + 1) for t in f[1]]
             return (f'{f[0]}({", ".join(a for a, _ in args)})', f'{f[0]}({", ".join(f"c({b})" for _, b in args)})')
+        if ty not in ('int', 'str') and d < 3 and r.random() < 0.08:
+            # To JSON and back.
+            a = self.expr(scope, ty, d + 1); return f'(({a[0]} -> str) -> {ty})', f'c({a[1]})'
         if ty == 'int':
             k = r.randrange(4) if d < 3 else 0
             if k == 1:

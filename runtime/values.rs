@@ -33,11 +33,11 @@ pub struct List {
 #[repr(C)]
 pub struct Kind {
     /// 0 int, 1 float, 2 bool, 3 str, 4 list, 5 record
-    tag: u64,
+    pub tag: u64,
     /// A list's item kind, or a record's name.
     first: *const u8,
     /// How many fields a record has. (name, kind) pairs follow.
-    fields: usize,
+    pub fields: usize,
 }
 
 impl Kind {
@@ -45,11 +45,11 @@ impl Kind {
         self.tag >= 3
     }
 
-    unsafe fn item(&self) -> &Kind {
+    pub unsafe fn item(&self) -> &Kind {
         unsafe { &*self.first.cast() }
     }
 
-    unsafe fn field(&self, index: usize) -> (&str, &Kind) {
+    pub unsafe fn field(&self, index: usize) -> (&str, &Kind) {
         unsafe {
             let pairs = (&raw const *self).add(1).cast::<*const u8>();
             (text((*pairs.add(index * 2)).cast()), &*(*pairs.add(index * 2 + 1)).cast())
@@ -96,7 +96,7 @@ unsafe fn push(at: *mut Str, more: &str) {
     }
 }
 
-fn new_text(from: &str) -> *mut Str {
+pub fn new_text(from: &str) -> *mut Str {
     let at = with_room(from.len());
     unsafe { push(at, from) };
     at
@@ -236,7 +236,7 @@ pub unsafe extern "C" fn rt_str_to_float(a: *const Str, line: i64) -> f64 {
 
 // ---- lists and records
 
-fn list_of(items: Vec<u64>) -> *mut List {
+pub fn list_of(items: Vec<u64>) -> *mut List {
     let mut items = ManuallyDrop::new(items);
     unsafe { MADE += 1 };
     Box::into_raw(Box::new(List { len: items.len(), data: items.as_mut_ptr(), room: items.capacity() }))
@@ -252,7 +252,7 @@ unsafe fn with_items<R>(list: *mut List, work: impl FnOnce(&mut Vec<u64>) -> R) 
     }
 }
 
-unsafe fn items<'a>(list: *const List) -> &'a [u64] {
+pub unsafe fn items<'a>(list: *const List) -> &'a [u64] {
     unsafe { std::slice::from_raw_parts((*list).data, (*list).len) }
 }
 
@@ -390,7 +390,7 @@ unsafe fn copy(word: u64, kind: &Kind) -> u64 {
     }
 }
 
-unsafe fn free(word: u64, kind: &Kind) {
+pub unsafe fn free(word: u64, kind: &Kind) {
     unsafe {
         match kind.tag {
             3 => {

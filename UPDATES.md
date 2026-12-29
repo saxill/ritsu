@@ -2,6 +2,38 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-29: Milestone 4, web requests and JSON
+
+**Web requests**
+
+- `http.get(url)` gives the page as text. `http.post(url, body)` sends text, or a group or list as JSON.
+- Both take headers as a last input: `http.get(url, ["X-Key: " + env("MY_KEY")])`.
+- `http.request("DELETE", url, headers, body)` gives back `(status, body)` and does not stop on a refusal. Status 0 means the site could not be reached, and `body` says why.
+- `http.get` and `http.post` stop the program with the reason if the site can't be reached or refuses.
+- `env("NAME")` reads a setting of the computer, such as an API key, or gives `""`.
+- https is checked against Mozilla's list of trusted certificates. A site that can't be trusted is refused. Keys in headers are never passed on when a site sends the request to another site.
+- Proxy settings of the computer are used.
+
+**JSON, with the same `->`**
+
+- `city -> str` turns a group or list into JSON.
+- `page -> City` or `page -> (name is str, temp is int)` turns JSON into a group. Anything you did not ask for is ignored. Anything missing or of the wrong kind stops the program and says where, such as `[0].temp is text, not an int`.
+
+**Checked**
+
+- 10 web tests against small servers inside the test, and live weather from two real websites (`examples/weather.rit`).
+- 8,000 damaged JSON texts: Ritsu and Python agree on every one. The test is `tests/fuzz/json_fuzz.py`.
+
+**Good to know**
+
+- Building still takes about 0.1s. A program that uses the web is about 1.8 MB, others are about 0.5 MB.
+- The encryption is not ours: it is `rustls` and `ring`, which many projects use. Their licences have to be included when Ritsu is published.
+
+**Not there yet**
+
+- JSON names that can't be Ritsu names, such as `"feels-like"`, and values that are sometimes `null`.
+- Catching an error and carrying on, other than with `http.request`.
+
 ## 2026-12-29: Milestone 3, clear error messages
 
 - **Suggestions:** a misspelled name, function, field, type or method gets "Did you mean ...?".

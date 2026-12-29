@@ -1,0 +1,4 @@
+deep = ""
+for i in range(200000):
+    deep += "["
+c = "{\"x\": " + deep -> (y is int)

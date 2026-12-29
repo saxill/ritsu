@@ -1,0 +1,1 @@
+line 2: in the JSON, [0].temp is text, not an int

@@ -1,0 +1,13 @@
+# get live data from the internet and pick out the parts we want
+group City(name is str, lat is float, lon is float)
+
+func temperature(city is City):
+    place = "latitude=" + (city.lat -> str) + "&longitude=" + (city.lon -> str)
+    page = http.get("https://api.open-meteo.com/v1/forecast?current=temperature_2m&" + place)
+    data = page -> (current is (temperature_2m is float))
+    return data.current.temperature_2m
+
+cities = [City("Delhi", 28.6, 77.2), City("Leh", 34.2, 77.6), City("Pune", 18.5, 73.9)]
+
+for city in cities:
+    print(city.name, temperature(city), "°C")

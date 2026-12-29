@@ -3,6 +3,8 @@
 //! Functions taking pointers are only ever called by code the compiler made.
 #![allow(clippy::missing_safety_doc)]
 
+mod http;
+mod json;
 mod start;
 mod values;
 
@@ -83,4 +85,14 @@ pub extern "C" fn rt_float_mod(a: f64, b: f64) -> f64 {
 pub extern "C" fn rt_float_floor_div(a: f64, b: f64) -> f64 {
     // Already a whole number, give or take rounding.
     ((a - rt_float_mod(a, b)) / b + 0.5).floor()
+}
+
+/// A setting of the computer, or empty text if there is none with that name.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_env(name: *const values::Str) -> *mut values::Str {
+    let name = unsafe { values::text(name) };
+    // Asking for a name like "" or "a=b" is not allowed on every system.
+    let known = !name.is_empty() && !name.contains(['=', '\0']);
+    let value = known.then(|| std::env::var_os(name)).flatten().unwrap_or_default();
+    values::new_text(&value.to_string_lossy())
 }

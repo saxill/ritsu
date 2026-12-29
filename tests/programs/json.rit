@@ -1,0 +1,25 @@
+group City(name is str, temp is int)
+
+delhi = City("Delhi", 31)
+print(delhi -> str)
+print([delhi, City("a \"b\"\n\t\\ é 🙂", -1)] -> str)
+print((ok = True, sizes = [1, 2.5], none = ["x"]) -> str)
+
+back = (delhi -> str) -> City
+print(back, back == delhi)
+
+text = "{ \"temp\" : 4, \"extra\": {\"a\": [1, null, true, {}]}, \"name\": \"L\\u00e9h \\ud83d\\ude42 \\n\" }"
+leh = text -> City
+print(leh.name, leh.temp)
+
+cities = "[{\"name\": \"A\", \"temp\": 1}, {\"name\": \"B\", \"temp\": 2.0}]" -> list[City]
+print(len(cities), max(cities, by=.temp).name)
+
+data = "{\"main\": {\"temp\": 30, \"tags\": [\"hot\", \"dry\"]}, \"ok\": false}" -> (main is (temp is float, tags is list[str]), ok is bool)
+print(data.main.temp, data.main.tags, data.ok)
+print("[]" -> list[int], " [ 1 , 2 ] " -> list[int], "[1e2, -0.5]" -> list[float])
+
+group Node(value is int, children is list[Node])
+tree = "{\"value\": 1, \"children\": [{\"value\": 2, \"children\": []}]}" -> Node
+print(tree.children[0].value, tree -> str)
+print(env("RITSU_NOT_SET") == "")

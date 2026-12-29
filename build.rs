@@ -2,7 +2,7 @@
 //! are installed, so the compiler can carry them inside itself.
 use std::fmt::Write;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, Stdio};
 use std::{env, fs};
 
 const TRIPLES: &[&str] = &[
@@ -51,11 +51,24 @@ const WINDOWS: &[(&str, &[&str])] = &[
         ],
     ),
     ("api-ms-win-core-synch-l1-2-0", &["WaitOnAddress", "WakeByAddressAll", "WakeByAddressSingle"]),
+    (
+        "ws2_32",
+        &[
+            "FreeAddrInfoW", "GetAddrInfoW", "GetHostNameW", "WSACleanup", "WSADuplicateSocketW", "WSAGetLastError", "WSAIoctl",
+            "WSAPoll", "WSARecv", "WSASend", "WSASocketW", "WSAStartup", "accept", "bind", "closesocket", "connect",
+            "freeaddrinfo", "getaddrinfo", "getpeername", "getsockname", "getsockopt", "ioctlsocket", "listen", "recv",
+            "recvfrom", "select", "send", "sendto", "setsockopt", "shutdown",
+        ],
+    ),
+    ("bcrypt", &["BCryptGenRandom"]),
+    ("advapi32", &["SystemFunction036"]),
     ("msvcrt", &["floor", "fmod", "memcmp", "memcpy", "memmove", "memset", "strlen"]),
 ];
 
 fn main() {
-    println!("cargo:rerun-if-changed=runtime");
+    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "http.rs", "json.rs", "start.rs", "values.rs"] {
+        println!("cargo:rerun-if-changed=runtime/{part}");
+    }
     println!("cargo:rerun-if-changed=build.rs");
     let rustc = env::var("RUSTC").unwrap();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
@@ -66,15 +79,26 @@ fn main() {
     println!("cargo:rustc-env=RITSU_HOST={host}");
     let rustlib = sysroot.join("lib/rustlib");
 
-    let mut parts = String::from("pub const PARTS: &[(&str, &[(&str, &[u8])])] = &[\n");
+    let installed: Vec<&str> = TRIPLES.iter().copied().filter(|t| rustlib.join(t).join("lib").is_dir()).collect();
+    let builds: Vec<(PathBuf, Child)> = installed
+        .iter()
+        .map(|triple| {
+            let folder = out.join("runtime").join(triple);
+            (folder.join(triple).join("release/libritsu_rt.a"), runtime(&host, triple, &folder))
+        })
+        .collect();
     for triple in TRIPLES {
         println!("cargo:rerun-if-changed={}", rustlib.join(triple).display());
-        if !rustlib.join(triple).join("lib").is_dir() {
-            continue;
-        }
+    }
+
+    let mut parts = String::from("pub const PARTS: &[(&str, &[(&str, &[u8])])] = &[\n");
+    for (triple, (library, mut build)) in installed.iter().zip(builds) {
+        assert!(build.wait().unwrap().success(), "the runtime library did not compile for {triple}");
         let folder = out.join(triple);
         fs::create_dir_all(&folder).unwrap();
-        runtime(&rustc, triple, &folder.join("libritsu_rt.a"));
+        // Some systems name it differently.
+        let library = if library.is_file() { library } else { library.with_file_name("ritsu_rt.lib") };
+        fs::copy(&library, folder.join("libritsu_rt.a")).unwrap();
         let mut files = vec!["libritsu_rt.a".to_string()];
         if triple.contains("linux") {
             for name in ["crt1.o", "crti.o", "crtn.o", "libc.a", "libunwind.a"] {
@@ -97,16 +121,28 @@ fn main() {
     fs::write(out.join("parts.rs"), parts).unwrap();
 }
 
-fn runtime(rustc: &str, triple: &str, out: &Path) {
-    let status = Command::new(rustc)
-        .args(["--edition", "2024", "--crate-type", "staticlib", "--crate-name", "ritsu_rt"])
-        .args(["-C", "opt-level=3", "-C", "panic=abort", "-C", "strip=debuginfo", "-C", "lto=fat", "-C", "codegen-units=1"])
-        .args(["--target", triple, "-o"])
-        .arg(out)
-        .arg("runtime/lib.rs")
-        .status()
-        .expect("could not run rustc");
-    assert!(status.success(), "the runtime library did not compile for {triple}");
+/// Start building the runtime for one kind of computer.
+fn runtime(host: &str, triple: &str, target_folder: &Path) -> Child {
+    let mut cargo = Command::new(env::var("CARGO").unwrap());
+    cargo.args(["build", "--release", "--locked", "--manifest-path", "runtime/Cargo.toml", "--target", triple, "--target-dir"]);
+    cargo.arg(target_folder);
+    // These were meant for the compiler, not for the runtime.
+    for variable in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_BUILD_TARGET"] {
+        cargo.env_remove(variable);
+    }
+    // The encryption code is partly C. Clang can build that for any system,
+    // given the few headers it asks for.
+    let name = triple.replace('-', "_");
+    if !triple.contains("apple") && env::var_os(format!("CC_{name}")).is_none() {
+        let include = env::current_dir().unwrap().join("runtime/include");
+        cargo.env(format!("CC_{name}"), "clang");
+        cargo.env("CC_SHELL_ESCAPED_FLAGS", "1");
+        cargo.env(format!("CFLAGS_{name}"), format!("-ffreestanding -DNDEBUG -isystem '{}'", include.display().to_string().replace('\\', "/")));
+        if host.contains("apple") {
+            cargo.env(format!("AR_{name}"), "ar");
+        }
+    }
+    cargo.stdout(Stdio::null()).spawn().expect("could not run cargo")
 }
 
 fn import_library(sysroot: &Path, host: &str, folder: &Path, library: &str, names: &[&str]) -> String {

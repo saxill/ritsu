@@ -8,3 +8,7 @@ cranelift-codegen = { version = "0.139.1", features = ["x86", "arm64"] }
 cranelift-frontend = "0.139.1"
 cranelift-module = "0.139.1"
 cranelift-object = "0.139.1"
+
+# Only for the tests, which run a small https server.
+[dev-dependencies]
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }

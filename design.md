@@ -61,7 +61,7 @@ Decisions I made (change any of them):
 
 - **Types:** written on function inputs; the return type and everything inside are worked out automatically. A function that calls itself must state its return type. Knowing types before running is what makes it fast.
 - **Short forms:** `group` makes your own bundle of named values on one line. A quick one needs no setup: `(name = "Delhi", temp = 31)`. It can be used where a named group with the same values is wanted. A name and its type are joined with `is`, so `is` is not used to compare two values; that is `==`. Functions start with `func`; writing `def` or `name: str` gets an error that shows the right form. `max`, `min` and `sort` take a field, written `by=.temp`, so no loop or lambda is needed.
-- **Changing type:** `->` means "turns into". In a signature it is what the function gives back; inside a function it converts a value, as in `amount = price -> int`. A value that can't be converted stops the program with the line number.
+- **Changing type:** `->` means "turns into". In a signature it is what the function gives back; inside a function it converts a value, as in `amount = price -> int`. With groups and lists it means JSON: `city -> str` writes it and `page -> City` reads it. A value that can't be converted stops the program with the line number.
 - **Numbers:** `int` is 64-bit and `float` is a decimal number. An int that grows too big stops the program instead of wrapping round. `/` gives a float; `//` and `%` round down, as in Python. `->` applies to everything on its left, so use brackets to convert only part.
 - **Memory:** every value has one owner and is freed right after its last use, as in Blood. There is no garbage collector and no counting. Unlike Blood, you never write `mut`, `move` or `.clone()`; the compiler decides:
   - Passing a value to a function lends it, without copying.
@@ -93,7 +93,7 @@ Each step ends with something you can run.
 1. Numbers, functions, `if`, `while`, `print`, compiled to a native program. **Done.**
 2. Text, lists, your own types, `for`, and memory freeing. **Done.**
 3. Clear error messages, including a warning when a function changes its input but never returns it. **Done.**
-4. HTTP and JSON.
+4. HTTP and JSON. **Done.**
 5. `tool`, `serve` and `agent`, with `ritsu guide`.
 6. `parallel`, then speed measurements against Rust and Python.
 

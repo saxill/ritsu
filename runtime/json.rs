@@ -1,0 +1,402 @@
+//! JSON: straight from a value to text, and straight from text to a value of a
+//! known type.
+
+use std::fmt::Write;
+
+use crate::fail;
+use crate::values::{Kind, Str, free, items, list_of, new_text, rt_record_new, text};
+
+/// Deeper than any sensible data, and shallow enough to never fill the stack.
+const DEEPEST: usize = 500;
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_json_write(word: u64, kind: &Kind, line: i64) -> *mut Str {
+    let mut out = String::new();
+    unsafe { write(word, kind, line, &mut out) };
+    new_text(&out)
+}
+
+unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
+    unsafe {
+        match kind.tag {
+            0 => {
+                let _ = write!(out, "{}", word as i64);
+            }
+            1 => {
+                let value = f64::from_bits(word);
+                if !value.is_finite() {
+                    fail(line, &format!("{value:?} can't be written as JSON"));
+                }
+                let _ = write!(out, "{value:?}");
+            }
+            2 => out.push_str(if word != 0 { "true" } else { "false" }),
+            3 => write_text(text(word as *const Str), out),
+            4 => {
+                out.push('[');
+                for (i, item) in items(word as *const _).iter().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write(*item, kind.item(), line, out);
+                }
+                out.push(']');
+            }
+            _ => {
+                out.push('{');
+                for i in 0..kind.fields {
+                    let (name, field) = kind.field(i);
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    write_text(name, out);
+                    out.push_str(": ");
+                    write(*(word as *const u64).add(i), field, line, out);
+                }
+                out.push('}');
+            }
+        }
+    }
+}
+
+fn write_text(text: &str, out: &mut String) {
+    out.push('"');
+    for c in text.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if c < ' ' => {
+                let _ = write!(out, "\\u{:04x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_json_read(from: *const Str, kind: &Kind, line: i64) -> u64 {
+    let mut reader = Reader { text: unsafe { text(from) }, at: 0, line, path: Vec::new() };
+    reader.space();
+    if !matches!(reader.peek(), Some(b'{' | b'[' | b'"' | b'-' | b'0'..=b'9' | b't' | b'f' | b'n')) {
+        let start: String = reader.text.trim().chars().take(60).collect();
+        if start.is_empty() {
+            fail(line, "this is not JSON; it is empty");
+        }
+        fail(line, &format!("this is not JSON; it starts with {start:?}"));
+    }
+    let word = unsafe { reader.value(kind) };
+    reader.space();
+    if reader.at < reader.text.len() {
+        reader.broken("nothing more");
+    }
+    word
+}
+
+enum Step {
+    Field(String),
+    Item(usize),
+}
+
+struct Reader<'a> {
+    text: &'a str,
+    at: usize,
+    line: i64,
+    /// Where in the data we are, for messages.
+    path: Vec<Step>,
+}
+
+impl Reader<'_> {
+    fn peek(&self) -> Option<u8> {
+        self.text.as_bytes().get(self.at).copied()
+    }
+
+    fn space(&mut self) {
+        while matches!(self.peek(), Some(b' ' | b'\n' | b'\r' | b'\t')) {
+            self.at += 1;
+        }
+    }
+
+    fn eat(&mut self, byte: u8) -> bool {
+        self.space();
+        let found = self.peek() == Some(byte);
+        self.at += usize::from(found);
+        found
+    }
+
+    fn broken(&self, expected: &str) -> ! {
+        let letter = String::from_utf8_lossy(&self.text.as_bytes()[..self.at]).chars().count() + 1;
+        fail(self.line, &format!("this JSON is broken at letter {letter}: expected {expected}"))
+    }
+
+    fn place(&self) -> String {
+        let mut out = String::new();
+        for step in &self.path {
+            let _ = match step {
+                Step::Field(name) if out.is_empty() => write!(out, "{name}"),
+                Step::Field(name) => write!(out, ".{name}"),
+                Step::Item(index) => write!(out, "[{index}]"),
+            };
+        }
+        out
+    }
+
+    /// The value here is not of the wanted kind.
+    fn wrong(&self, kind: &Kind) -> ! {
+        let want = ["an int", "a float", "a bool", "a str", "a list", "a group"][kind.tag as usize];
+        let rest = &self.text[self.at..];
+        let got = match self.peek() {
+            Some(b'"') => "text",
+            Some(b'{') => "a group",
+            Some(b'[') => "a list",
+            _ => rest.split([',', ']', '}', ' ', '\n', '\r', '\t']).next().unwrap_or(""),
+        };
+        let known = matches!(self.peek(), Some(b'"' | b'{' | b'[' | b'-' | b'0'..=b'9')) || matches!(got, "true" | "false" | "null");
+        if !known {
+            self.broken("a value");
+        }
+        let place = self.place();
+        let start = if place.is_empty() { "the JSON".to_string() } else { format!("in the JSON, {place}") };
+        fail(self.line, &format!("{start} is {got}, not {want}"))
+    }
+
+    fn go_deeper(&self) {
+        if self.path.len() > DEEPEST {
+            fail(self.line, "this JSON has too many things inside each other");
+        }
+    }
+
+    unsafe fn value(&mut self, kind: &Kind) -> u64 {
+        self.space();
+        self.go_deeper();
+        match (kind.tag, self.peek()) {
+            (0, Some(b'-' | b'0'..=b'9')) => {
+                let start = self.at;
+                let number = self.number();
+                if let Ok(whole) = number.parse::<i64>() {
+                    return whole as u64;
+                }
+                // 2.0 and 1e3 are whole numbers too.
+                match number.parse::<f64>() {
+                    Ok(value) if value == value.floor() && value.abs() < 9e15 => value as i64 as u64,
+                    _ => {
+                        self.at = start;
+                        self.wrong(kind)
+                    }
+                }
+            }
+            (1, Some(b'-' | b'0'..=b'9')) => {
+                let start = self.at;
+                match self.number().parse::<f64>() {
+                    Ok(value) if value.is_finite() => value.to_bits(),
+                    _ => {
+                        self.at = start;
+                        self.wrong(kind)
+                    }
+                }
+            }
+            (2, Some(b't')) if self.word("true") => 1,
+            (2, Some(b'f')) if self.word("false") => 0,
+            (3, Some(b'"')) => new_text(&self.string()) as u64,
+            (4, Some(b'[')) => {
+                let mut found = Vec::new();
+                self.list(|reader| {
+                    reader.path.push(Step::Item(found.len()));
+                    found.push(unsafe { reader.value(kind.item()) });
+                    reader.path.pop();
+                });
+                list_of(found) as u64
+            }
+            (5, Some(b'{')) => unsafe { self.group(kind) },
+            _ => self.wrong(kind),
+        }
+    }
+
+    unsafe fn group(&mut self, kind: &Kind) -> u64 {
+        let record = rt_record_new(kind.fields as i64);
+        let mut seen = vec![false; kind.fields];
+        self.fields(|reader, name| unsafe {
+            match (0..kind.fields).find(|i| kind.field(*i).0 == name) {
+                Some(i) => {
+                    let field = kind.field(i).1;
+                    reader.path.push(Step::Field(name));
+                    let value = reader.value(field);
+                    reader.path.pop();
+                    if seen[i] {
+                        free(*record.add(i), field);
+                    }
+                    record.add(i).write(value);
+                    seen[i] = true;
+                }
+                None => reader.skip(0),
+            }
+        });
+        if let Some(missing) = seen.iter().position(|s| !s) {
+            let place = self.place();
+            let inside = if place.is_empty() { place } else { format!(" in {place}") };
+            fail(self.line, &format!("the JSON has no {:?}{inside}", unsafe { kind.field(missing) }.0));
+        }
+        record as u64
+    }
+
+    fn list(&mut self, mut each: impl FnMut(&mut Self)) {
+        self.at += 1;
+        if self.eat(b']') {
+            return;
+        }
+        loop {
+            each(self);
+            if self.eat(b']') {
+                return;
+            }
+            if !self.eat(b',') {
+                self.broken("\",\" or \"]\"");
+            }
+        }
+    }
+
+    fn fields(&mut self, mut each: impl FnMut(&mut Self, String)) {
+        self.at += 1;
+        if self.eat(b'}') {
+            return;
+        }
+        loop {
+            self.space();
+            if self.peek() != Some(b'"') {
+                self.broken("a name in quotes");
+            }
+            let name = self.string();
+            if !self.eat(b':') {
+                self.broken("\":\"");
+            }
+            each(self, name);
+            if self.eat(b'}') {
+                return;
+            }
+            if !self.eat(b',') {
+                self.broken("\",\" or \"}\"");
+            }
+        }
+    }
+
+    /// Read past a value that nobody asked for.
+    fn skip(&mut self, depth: usize) {
+        self.space();
+        if depth > DEEPEST {
+            fail(self.line, "this JSON has too many things inside each other");
+        }
+        match self.peek() {
+            Some(b'{') => self.fields(|reader, _| reader.skip(depth + 1)),
+            Some(b'[') => self.list(|reader| reader.skip(depth + 1)),
+            Some(b'"') => {
+                self.string();
+            }
+            Some(b'-' | b'0'..=b'9') => {
+                self.number();
+            }
+            _ if self.word("true") || self.word("false") || self.word("null") => {}
+            _ => self.broken("a value"),
+        }
+    }
+
+    fn word(&mut self, word: &str) -> bool {
+        let found = self.text.as_bytes()[self.at..].starts_with(word.as_bytes());
+        self.at += if found { word.len() } else { 0 };
+        found
+    }
+
+    fn digits(&mut self) -> bool {
+        let start = self.at;
+        while matches!(self.peek(), Some(b'0'..=b'9')) {
+            self.at += 1;
+        }
+        self.at > start
+    }
+
+    /// The text of a number, which JSON is strict about: no 05, .5 or 5.
+    fn number(&mut self) -> &str {
+        let start = self.at;
+        self.at += usize::from(self.peek() == Some(b'-'));
+        let mut fine = if self.peek() == Some(b'0') {
+            self.at += 1;
+            true
+        } else {
+            self.digits()
+        };
+        if self.peek() == Some(b'.') {
+            self.at += 1;
+            fine &= self.digits();
+        }
+        if matches!(self.peek(), Some(b'e' | b'E')) {
+            self.at += 1;
+            self.at += usize::from(matches!(self.peek(), Some(b'+' | b'-')));
+            fine &= self.digits();
+        }
+        if !fine {
+            self.at = start;
+            self.broken("a number");
+        }
+        &self.text[start..self.at]
+    }
+
+    fn string(&mut self) -> String {
+        self.at += 1;
+        let mut out = String::new();
+        loop {
+            // Quotes and backslashes are never part of a longer letter.
+            let rest = &self.text[self.at..];
+            let Some(plain) = rest.find(['"', '\\']) else {
+                self.at = self.text.len();
+                self.broken("a closing quote")
+            };
+            out.push_str(&rest[..plain]);
+            self.at += plain + 1;
+            if rest.as_bytes()[plain] == b'"' {
+                return out;
+            }
+            let escape = self.peek();
+            self.at += 1;
+            out.push(match escape {
+                Some(b'n') => '\n',
+                Some(b't') => '\t',
+                Some(b'r') => '\r',
+                Some(b'b') => '\u{8}',
+                Some(b'f') => '\u{c}',
+                Some(c @ (b'"' | b'\\' | b'/')) => c as char,
+                Some(b'u') => self.unicode(),
+                _ => {
+                    self.at -= 1;
+                    self.broken("a letter that can follow \"\\\"")
+                }
+            });
+        }
+    }
+
+    /// The four digits after \u. Two such pairs can make one letter.
+    fn unicode(&mut self) -> char {
+        let first = self.hex();
+        if (0xD800..0xDC00).contains(&first) && self.text.as_bytes()[self.at..].starts_with(b"\\u") {
+            let back = self.at;
+            self.at += 2;
+            let second = self.hex();
+            if (0xDC00..0xE000).contains(&second) {
+                let both = 0x10000 + ((first - 0xD800) << 10) + (second - 0xDC00);
+                return char::from_u32(both).unwrap_or(char::REPLACEMENT_CHARACTER);
+            }
+            self.at = back;
+        }
+        char::from_u32(first).unwrap_or(char::REPLACEMENT_CHARACTER)
+    }
+
+    fn hex(&mut self) -> u32 {
+        let digits = self.text.as_bytes().get(self.at..self.at + 4);
+        let digits = digits.filter(|d| d.iter().all(u8::is_ascii_hexdigit)).and_then(|d| std::str::from_utf8(d).ok());
+        let Some(value) = digits.and_then(|d| u32::from_str_radix(d, 16).ok()) else {
+            self.broken("four digits after \"\\u\"")
+        };
+        self.at += 4;
+        value
+    }
+}

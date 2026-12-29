@@ -1,0 +1,2 @@
+group City(name is str, temp is int)
+c = "{\"name\": null, \"temp\": 1}" -> City

@@ -72,7 +72,7 @@ fn windows_programs_use_only_what_windows_has() {
     let mut needs: Vec<&str> = text.split('\0').filter(|t| t.ends_with(".dll") && t.len() < 40).collect();
     needs.sort_unstable();
     needs.dedup();
-    let known = ["kernel32.dll", "msvcrt.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll", "ws2_32.dll", "userenv.dll", "bcryptprimitives.dll"];
+    let known = ["kernel32.dll", "msvcrt.dll", "ntdll.dll", "api-ms-win-core-synch-l1-2-0.dll", "ws2_32.dll", "userenv.dll", "bcrypt.dll", "bcryptprimitives.dll", "advapi32.dll"];
     assert!(needs.contains(&"kernel32.dll") && needs.iter().all(|n| known.contains(n)), "{needs:?}");
 }
 

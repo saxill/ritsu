@@ -1,0 +1,11 @@
+{"name": "Delhi", "temp": 31}
+[{"name": "Delhi", "temp": 31}, {"name": "a \"b\"\n\t\\ é 🙂", "temp": -1}]
+{"ok": true, "sizes": [1.0, 2.5], "none": ["x"]}
+City(name="Delhi", temp=31) True
+Léh 🙂 
+ 4
+2 B
+30.0 ["hot", "dry"] False
+[] [1, 2] [100.0, -0.5]
+2 {"value": 1, "children": [{"value": 2, "children": []}]}
+True
