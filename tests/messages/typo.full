@@ -1,0 +1,3 @@
+line 2: "totl" doesn't exist. Did you mean "total"?
+  total = totl + 1
+          ^^^^

@@ -1,0 +1,15 @@
+line 1: use "func" to start a function, not "def"
+  def f(a is int):
+  ^^^
+
+line 4: write "a is int", not "a: int"
+  func g(a: int):
+          ^
+
+line 6: expected a value here
+  x = 1 +
+         ^
+
+line 7: this line needs ":" at the end
+  if x == 1
+           ^

@@ -1,0 +1,8 @@
+func add_one(xs is list[int]):
+    xs.add(1)
+    return xs
+nums = [3, 1]
+sort(nums)
+add_one(nums)
+nums == [1]
+print(nums)

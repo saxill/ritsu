@@ -1,0 +1,3 @@
+warning, line 4: "heat" changes only its own copy of "city", and the change is lost. End it with "return city", and call it like x = heat(x, ...)
+          city.temp += by
+          ^^^^

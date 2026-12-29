@@ -1,0 +1,7 @@
+func grow(xs is list[int]):
+    for i in range(3):
+        xs.add(i)
+
+nums = [1]
+grow(nums)
+print(nums)

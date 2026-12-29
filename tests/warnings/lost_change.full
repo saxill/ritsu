@@ -1,0 +1,3 @@
+warning, line 3: "grow" changes only its own copy of "xs", and the change is lost. End it with "return xs", and call it like nums = grow(nums)
+          xs.add(i)
+          ^^

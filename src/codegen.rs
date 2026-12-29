@@ -491,6 +491,7 @@ impl Body<'_, '_, '_> {
 
     fn stmt(&mut self, stmt: &Stmt) -> bool {
         match &stmt.kind {
+            StmtKind::Nothing => {}
             StmtKind::Assign(slot, value) => {
                 let word = self.own(value);
                 self.assign(*slot, word);

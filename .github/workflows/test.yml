@@ -30,7 +30,8 @@ jobs:
         run: |
           exe=target/release/ritsu
           if [ "$RUNNER_OS" = Windows ]; then exe=$exe.exe; fi
-          python3 tests/fuzz/fuzz.py "$exe" fuzz-out 60 1
+          python3 tests/fuzz/fuzz.py "$exe" fuzz-out 45 1
+          python3 tests/fuzz/typos.py "$exe" fuzz-out 30 1
 
   # Programs built on a Mac with "--for" have to run on the other systems.
   build-on-mac:

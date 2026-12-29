@@ -83,3 +83,67 @@ fn an_unknown_computer_is_refused() {
     let message = String::from_utf8_lossy(&done.stderr).into_owned();
     assert!(message.starts_with("ritsu can't build for \"toaster\"; choose mac, mac-arm, linux, linux-arm or windows"), "{message}");
 }
+
+/// Things people and AI models write out of habit from other languages, and
+/// what the first line of the answer has to say.
+const HABITS: &[(&str, &str)] = &[
+    ("if True && False:\n    print(1)\n", "write \"and\" instead of \"&&\""),
+    ("if True || False:\n    print(1)\n", "write \"or\" instead of \"||\""),
+    ("print(!True)\n", "write \"not\" instead of \"!\""),
+    ("x = true\n", "write \"True\" instead of \"true\""),
+    ("x = None\n", "there is no \"None\" in Ritsu"),
+    ("x = 1;\n", "start a new line instead of using \";\""),
+    ("x = f\"a{1}\"\n", "values can't be put inside text yet; join them, like \"n is \" + (n -> str)"),
+    ("x = {\"a\": 1}\n", "dictionaries are not supported yet; use a group, like (name = \"a\", size = 1)"),
+    ("import os\n", "there are no imports in Ritsu"),
+    ("let x = 1\n", "leave out \"let\"; write x = ..."),
+    ("x = 1\nx++\n", "write \"x += 1\" instead of \"x++\""),
+    ("x = 1\nif x = 1:\n    print(x)\n", "use \"==\" to compare"),
+    ("x = 1\nif x == 1:\n    print(1)\nelse if x == 2:\n    print(2)\n", "write \"elif\" instead of \"else if\""),
+    ("x = 1\nif x == 1:\n    print(1)\nelseif x == 2:\n    print(2)\n", "write \"elif\" instead of \"elseif\""),
+    ("print \"a\"\n", "put brackets around it, like print(\"a\")"),
+    ("xs = [1]\nprint(xs.length)\n", "use len(...) to count"),
+    ("xs = [1]\nprint(xs.len())\n", "use len(...) to count"),
+    ("xs = [2, 1]\nxs.sort()\n", "write \"xs = sort(xs)\""),
+    ("xs = [1]\nprint(xs.contains(1))\n", "write \"x in items\""),
+    ("func f():\n    pass\n", "there is no \"pass\"; a block needs a line that does something"),
+    ("try:\n    x = 1\n", "errors can't be caught yet"),
+    ("x = lambda y: y\n", "there is no \"lambda\"; write a func"),
+    ("print(5.upper())\n", "an int has no \"upper\""),
+    ("name = \"a\"\nprint(name.uper())\n", "a str has no \"uper\". Did you mean \"upper\"?"),
+    ("func area(w is int):\n    return w\nprint(aera(1))\n", "there is no function called \"aera\". Did you mean \"area\"?"),
+    ("func f(c is strr):\n    return c\n", "there is no type called \"strr\". Did you mean \"str\"?"),
+    ("x = \"a\nprint(x)\n", "this text is missing its closing quote"),
+    ("func f(x is int) -> int\n    return x\n", "this line needs \":\" at the end"),
+];
+
+#[test]
+fn habits_from_other_languages_get_a_useful_answer() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("habits");
+    fs::create_dir_all(&dir).unwrap();
+    let mut wrong = String::new();
+    for (i, (code, want)) in HABITS.iter().enumerate() {
+        let source = dir.join(format!("h{i}.rit"));
+        fs::write(&source, code).unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("build").arg(&source).current_dir(&dir).output().unwrap();
+        let said = String::from_utf8_lossy(&done.stderr).into_owned();
+        let first = said.lines().next().unwrap_or("");
+        if done.status.success() || !first.ends_with(want) {
+            wrong += &format!("{code}  got:  {first}\n  want: {want}\n");
+        }
+    }
+    assert!(wrong.is_empty(), "\n{wrong}");
+}
+
+/// "ritsu run" has the source at hand, so it shows the line that failed.
+#[test]
+fn run_shows_the_line_that_failed() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-line");
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join("z.rit"), "x = 0\nif x == 0:\n    print(5 // x)\n").unwrap();
+    for (flags, want) in [(&[][..], "line 3: division by zero\n      print(5 // x)\n"), (&["--agent"][..], "3 division by zero\n")] {
+        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").args(flags).arg("z.rit").current_dir(&dir).output().unwrap();
+        assert_eq!(done.status.code(), Some(1));
+        assert_eq!(String::from_utf8_lossy(&done.stderr), want);
+    }
+}

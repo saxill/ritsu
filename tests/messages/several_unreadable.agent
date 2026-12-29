@@ -1,0 +1,4 @@
+1:1 def -> func
+4:9 a: int -> a is int
+6:8 expected a value
+7:10 missing :

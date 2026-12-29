@@ -2,6 +2,20 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-29: Milestone 3, clear error messages
+
+- **Suggestions:** a misspelled name, function, field, type or method gets "Did you mean ...?".
+- **All mistakes at once:** up to 10, in order. A mistake that only follows from an earlier one is not reported.
+- **The exact word is marked** with `^^^^`, not just its first letter.
+- **Habits from other languages** get the Ritsu way: `class`, `import`, `let`, `&&`, `!`, `x++`, `else if`, `true`, `None`, `.length`, `.sort()`, `f"..."`, `{...}`, `pass`, `try`, `lambda` and more.
+- **`--agent`** on `build` and `run` prints a short form for AI agents, such as `2:9 unknown totl -> total`. In two examples it was 65% and 71% shorter.
+- **`ritsu run` shows the line** where a program stopped.
+- **Warnings for lost work.** The program still builds.
+  - A function changes its input but never gives it back.
+  - `sort(xs)` or `add_one(xs)` on its own line, with the result thrown away.
+  - A line that does nothing, such as `x == 5`.
+- **Checked:** 5,000 working programs damaged at random. The compiler explained or built every one, without crashing. The test is `tests/fuzz/typos.py`.
+
 ## 2026-12-29: Programs for other computers
 
 - `ritsu build app.rit --for linux` and `--for windows` make programs for those systems from this Mac, in about 0.1s. Each is one file that needs nothing else installed.
@@ -55,7 +69,6 @@ Building the first one takes 0.12s.
 **Not there yet**
 
 - Taking part of a list (`xs[1:3]`), dictionaries, joining lists with `+`, removing an item from the middle.
-- A function that changes its input without returning it changes only its own copy, and nothing warns about that yet. Planned for milestone 3.
 - Short text is not yet stored without allocating, as Blood does.
 
 ## 2026-12-29: Studied Blood, changed the memory design

@@ -31,8 +31,18 @@ pub extern "C" fn rt_print_line() {
     println!();
 }
 
+/// Stop the program. "ritsu run" says where the source is, so that the line
+/// can be shown too, or that an agent is reading.
 fn fail(line: i64, what: &str) -> ! {
-    eprintln!("line {line}: {what}");
+    if std::env::var_os("RITSU_AGENT").is_some() {
+        eprintln!("{line} {what}");
+    } else {
+        eprintln!("line {line}: {what}");
+        let source = std::env::var_os("RITSU_SOURCE").and_then(|path| std::fs::read_to_string(path).ok());
+        if let Some(text) = source.as_deref().and_then(|s| s.lines().nth(line as usize - 1)) {
+            eprintln!("  {text}");
+        }
+    }
     std::process::exit(1);
 }
 

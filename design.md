@@ -83,7 +83,7 @@ line 4: "totl" doesn't exist. Did you mean "total"?
   total = totl + 1
           ^^^^
 
-4:11 unknown totl -> total        (--agent)
+4:11 unknown totl -> total        (ritsu build --agent)
 ```
 
 ## Build order
@@ -92,7 +92,7 @@ Each step ends with something you can run.
 
 1. Numbers, functions, `if`, `while`, `print`, compiled to a native program. **Done.**
 2. Text, lists, your own types, `for`, and memory freeing. **Done.**
-3. Clear error messages, including a warning when a function changes its input but never returns it.
+3. Clear error messages, including a warning when a function changes its input but never returns it. **Done.**
 4. HTTP and JSON.
 5. `tool`, `serve` and `agent`, with `ritsu guide`.
 6. `parallel`, then speed measurements against Rust and Python.

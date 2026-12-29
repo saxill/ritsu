@@ -229,6 +229,7 @@ impl Flow<'_> {
                 }
                 return live;
             }
+            StmtKind::Nothing => {}
             StmtKind::Expr(value) => self.expr(value, &mut live),
             StmtKind::Print(items) => {
                 for item in items.iter_mut().rev() {

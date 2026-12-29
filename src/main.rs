@@ -7,23 +7,29 @@ mod own;
 mod parser;
 mod target;
 mod typed;
+mod warn;
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use error::Reader;
 use target::Target;
 
-const USAGE: &str = "usage: ritsu run <file.rit>
-       ritsu build <file.rit> [-o name] [--for computer] [--copies]
+const USAGE: &str = "usage: ritsu run <file.rit> [--agent]
+       ritsu build <file.rit> [-o name] [--for computer] [--copies] [--agent]
 
   --for      mac, mac-arm, linux, linux-arm or windows (default: this computer)
+  --agent    say what is wrong in as few words as possible, for AI agents
   --copies   also list the lines that copy a value";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
-        Some((command, [source])) if command == "run" => run(Path::new(source)),
+        Some((command, [source])) if command == "run" && source != "--agent" => run(Path::new(source), Reader::Person),
+        Some((command, [a, b])) if command == "run" && (a == "--agent") != (b == "--agent") => {
+            run(Path::new(if a == "--agent" { b } else { a }), Reader::Agent)
+        }
         Some((command, rest)) if command == "build" => build_command(rest),
         _ => Err(USAGE.to_string()),
     };
@@ -34,13 +40,14 @@ fn main() -> ExitCode {
 }
 
 fn build_command(args: &[String]) -> Result<ExitCode, String> {
-    let (mut source, mut out, mut target, mut list_copies) = (None, None, None, false);
+    let (mut source, mut out, mut target, mut list_copies, mut reader) = (None, None, None, false, Reader::Person);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "-o" => out = Some(PathBuf::from(args.next().ok_or(USAGE)?)),
             "--for" => target = Some(Target::named(args.next().ok_or(USAGE)?)?),
             "--copies" => list_copies = true,
+            "--agent" => reader = Reader::Agent,
             _ if arg.starts_with('-') || source.is_some() => return Err(USAGE.into()),
             _ => source = Some(Path::new(arg)),
         }
@@ -54,7 +61,7 @@ fn build_command(args: &[String]) -> Result<ExitCode, String> {
         }
         name
     });
-    let copies = build(source, &out, &target)?;
+    let copies = build(source, &out, &target, reader)?;
     if list_copies {
         for (line, what) in copies {
             println!("line {line}: copies {what}");
@@ -81,7 +88,7 @@ impl Drop for Scratch {
     }
 }
 
-fn build(source: &Path, out: &Path, target: &Target) -> Result<Vec<codegen::Copied>, String> {
+fn build(source: &Path, out: &Path, target: &Target, reader: Reader) -> Result<Vec<codegen::Copied>, String> {
     if source.extension().is_none_or(|e| e != "rit") {
         return Err(format!("{} is not a .rit file", source.display()));
     }
@@ -91,9 +98,14 @@ fn build(source: &Path, out: &Path, target: &Target) -> Result<Vec<codegen::Copi
     }
     let text = std::fs::read_to_string(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let mut program = lexer::lex(&text)
+        .map_err(|e| vec![e])
         .and_then(parser::parse)
         .and_then(|parsed| check::check(&parsed))
-        .map_err(|e| e.render(&text))?;
+        .map_err(|found| error::show(&found, "", &text, reader))?;
+    let warnings = warn::warnings(&program);
+    if !warnings.is_empty() {
+        eprintln!("{}", error::show(&warnings, "warning", &text, reader));
+    }
     own::analyze(&mut program);
     let (object, copies) = codegen::object_file(&program, target.triple).map_err(|e| format!("ritsu could not make machine code: {e}"))?;
 
@@ -102,11 +114,18 @@ fn build(source: &Path, out: &Path, target: &Target) -> Result<Vec<codegen::Copi
     Ok(copies)
 }
 
-fn run(source: &Path) -> Result<ExitCode, String> {
+fn run(source: &Path, reader: Reader) -> Result<ExitCode, String> {
     let scratch = Scratch::new()?;
     let exe = scratch.0.join(format!("program{}", std::env::consts::EXE_SUFFIX));
-    build(source, &exe, &Target::here()?)?;
-    let status = Command::new(&exe).status().map_err(|e| format!("could not run the program: {e}"))?;
+    build(source, &exe, &Target::here()?, reader)?;
+    let mut command = Command::new(&exe);
+    // Lets the program show the line it stopped at.
+    if reader == Reader::Agent {
+        command.env("RITSU_AGENT", "1");
+    } else {
+        command.env("RITSU_SOURCE", source);
+    }
+    let status = command.status().map_err(|e| format!("could not run the program: {e}"))?;
     Ok(match status.code() {
         Some(code) => ExitCode::from(code as u8),
         None => {

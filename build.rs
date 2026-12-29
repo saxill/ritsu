@@ -30,6 +30,17 @@ const WINDOWS: &[(&str, &[&str])] = &[
             "SetThreadStackGuarantee", "Sleep", "TlsAlloc", "TlsFree", "TlsGetValue", "TlsSetValue", "UnmapViewOfFile",
             "WaitForSingleObject", "WaitForSingleObjectEx", "WideCharToMultiByte", "WriteConsoleW", "WriteFile",
             "WriteFileEx", "SleepEx", "CreateMutexA", "ReleaseMutex", "lstrlenW",
+            // Files, folders, time and threads.
+            "AcquireSRWLockExclusive", "AcquireSRWLockShared", "CancelIo", "CopyFileExW", "CreateDirectoryW",
+            "CreateEventW", "CreateHardLinkW", "CreateSymbolicLinkW", "CreateThread", "DeleteFileW", "DeviceIoControl",
+            "FindClose", "FindFirstFileExW", "FindNextFileW", "FlushFileBuffers", "FreeEnvironmentStringsW",
+            "GetCommandLineW", "GetEnvironmentStringsW", "GetFileAttributesW", "GetFileSizeEx", "GetFileType",
+            "GetFinalPathNameByHandleW", "GetOverlappedResult", "GetSystemInfo", "GetSystemTimeAsFileTime",
+            "GetSystemTimePreciseAsFileTime", "GetTempPathW", "LockFileEx", "MoveFileExW", "QueryPerformanceFrequency",
+            "ReadConsoleW", "ReadFile", "ReadFileEx", "ReleaseSRWLockExclusive", "ReleaseSRWLockShared", "RemoveDirectoryW",
+            "SetCurrentDirectoryW", "SetEnvironmentVariableW", "SetFileAttributesW", "SetFileInformationByHandle",
+            "SetFilePointerEx", "SetFileTime", "SetHandleInformation", "SwitchToThread", "TryAcquireSRWLockExclusive",
+            "TryAcquireSRWLockShared", "UnlockFile",
         ],
     ),
     (

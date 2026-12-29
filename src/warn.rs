@@ -1,0 +1,229 @@
+//! Finds lines whose work is lost. A value belongs to one variable, so changing
+//! an input changes only the function's own copy; someone used to Python would
+//! expect otherwise.
+
+use crate::error::Error;
+use crate::typed::{Expr, ExprKind, Func, Program, Stmt, StmtKind, each_stmt};
+
+pub fn warnings(program: &Program) -> Vec<Error> {
+    let effects = effects(program);
+    let mut found = Vec::new();
+    for (index, f) in program.funcs.iter().enumerate() {
+        for slot in 0..f.params {
+            let mut lost = Lost { slot, loops: Vec::new(), sites: Vec::new() };
+            lost.block(&f.body, false, true);
+            // A function that gives nothing back and shows nothing can only
+            // have been written for its change to be seen.
+            if f.returns.is_none() && !effects[index] {
+                lost.sites.extend(changes(f, slot));
+            }
+            if let Some((line, col)) = lost.sites.into_iter().min() {
+                let (func, input) = (&f.name, &f.names[slot]);
+                let call = call_example(program, index, slot);
+                found.push(Error {
+                    line,
+                    col,
+                    msg: format!(
+                        "\"{func}\" changes only its own copy of \"{input}\", and the change is lost. End it with \"return {input}\", and call it like {call}"
+                    ),
+                    short: Some(format!("{func} loses change to {input}; return {input}")),
+                });
+            }
+        }
+    }
+    for f in program.funcs.iter().chain([&program.main]) {
+        each_stmt(&f.body, &mut |stmt| {
+            if let StmtKind::Expr(value) = &stmt.kind {
+                found.extend(unused(program, f, stmt, value));
+            }
+        });
+    }
+    found.sort_by_key(|e| (e.line, e.col));
+    found
+}
+
+/// Which functions print something, themselves or through others.
+fn effects(program: &Program) -> Vec<bool> {
+    let mut out = vec![false; program.funcs.len()];
+    loop {
+        let before = out.clone();
+        for (index, f) in program.funcs.iter().enumerate() {
+            each_stmt(&f.body, &mut |stmt| {
+                out[index] |= matches!(stmt.kind, StmtKind::Print(_));
+                for e in stmt.exprs() {
+                    e.visit(&mut |e| {
+                        if let ExprKind::Call(other, _) = &e.kind {
+                            out[index] |= before[*other];
+                        }
+                    });
+                }
+            });
+        }
+        if out == before {
+            return out;
+        }
+    }
+}
+
+/// Where a local is changed in place.
+fn changes(f: &Func, slot: usize) -> Vec<(usize, usize)> {
+    let mut out = Vec::new();
+    each_stmt(&f.body, &mut |stmt| {
+        if changed_by(stmt) == Some(slot) {
+            out.push((stmt.line, stmt.col));
+        }
+    });
+    out
+}
+
+/// The local that a statement does nothing but change.
+fn changed_by(stmt: &Stmt) -> Option<usize> {
+    match &stmt.kind {
+        StmtKind::Set(place, _) | StmtKind::Add(place, _) => place.root(),
+        StmtKind::Expr(Expr { kind: ExprKind::Pop(list), .. }) => list.root(),
+        _ => None,
+    }
+}
+
+/// Follows one local backwards to find changes that nothing reads afterwards.
+struct Lost {
+    slot: usize,
+    /// Whether it is read after a "break" and after a "continue", for each loop.
+    loops: Vec<(bool, bool)>,
+    sites: Vec<(usize, usize)>,
+}
+
+impl Lost {
+    fn block(&mut self, body: &[Stmt], after: bool, note: bool) -> bool {
+        body.iter().rev().fold(after, |after, stmt| self.stmt(stmt, after, note))
+    }
+
+    /// Whether the local is read from here on, given whether it is read after.
+    fn stmt(&mut self, stmt: &Stmt, after: bool, note: bool) -> bool {
+        let slot = self.slot;
+        let reads = |e: &Expr| {
+            let mut found = false;
+            e.visit(&mut |e| found |= matches!(e.kind, ExprKind::Local { slot: s, .. } if s == slot));
+            found
+        };
+        if changed_by(stmt) == Some(slot) {
+            if !after && note {
+                self.sites.push((stmt.line, stmt.col));
+            }
+            // Finding the place does not count as reading it, but working out
+            // the new value or a position does.
+            return match &stmt.kind {
+                StmtKind::Set(place, value) | StmtKind::Add(place, value) => after || reads(value) || positions(place, &reads),
+                _ => after,
+            };
+        }
+        match &stmt.kind {
+            StmtKind::Assign(to, value) => (after && *to != slot) || reads(value),
+            StmtKind::If(cond, then, other) => {
+                let then = self.block(then, after, note);
+                let other = self.block(other, after, note);
+                then || other || reads(cond)
+            }
+            StmtKind::While(..) | StmtKind::For(_) | StmtKind::Range { .. } => {
+                let head = stmt.exprs().into_iter().any(reads);
+                let again = head && matches!(stmt.kind, StmtKind::While(..));
+                let body = stmt.bodies()[0];
+                let mut top = after || again;
+                loop {
+                    self.loops.push((after, top));
+                    let read = self.block(body, top, false) || top;
+                    self.loops.pop();
+                    if read == top {
+                        break;
+                    }
+                    top = read;
+                }
+                self.loops.push((after, top));
+                self.block(body, top, note);
+                self.loops.pop();
+                top || head
+            }
+            StmtKind::Break => self.loops.last().unwrap().0,
+            StmtKind::Continue => self.loops.last().unwrap().1,
+            StmtKind::Return(value) => value.as_ref().is_some_and(reads),
+            _ => after || stmt.exprs().into_iter().any(reads),
+        }
+    }
+}
+
+/// Whether working out a position inside a place reads the local.
+fn positions(place: &Expr, reads: &impl Fn(&Expr) -> bool) -> bool {
+    match &place.kind {
+        ExprKind::Index(base, at) => reads(at) || positions(base, reads),
+        ExprKind::Field(base, _) => positions(base, reads),
+        _ => false,
+    }
+}
+
+fn local_name<'a>(f: &'a Func, e: &Expr) -> Option<&'a str> {
+    match &e.kind {
+        ExprKind::Local { slot, .. } => Some(&f.names[*slot]),
+        _ => None,
+    }
+}
+
+/// name = func(name), with "..." for any other inputs.
+fn assignment(func: &str, name: &str, at: usize, count: usize) -> String {
+    let before = if at > 0 { "..., " } else { "" };
+    let after = if at + 1 < count { ", ..." } else { "" };
+    format!("{name} = {func}({before}{name}{after})")
+}
+
+/// How to call a function so that its change is kept, in the words of the
+/// first call to it.
+fn call_example(program: &Program, index: usize, input: usize) -> String {
+    let mut name = None;
+    for f in program.funcs.iter().chain([&program.main]) {
+        each_stmt(&f.body, &mut |stmt| {
+            for e in stmt.exprs() {
+                e.visit(&mut |e| {
+                    if let ExprKind::Call(called, args) = &e.kind {
+                        if *called == index && name.is_none() {
+                            name = local_name(f, &args[input]).map(str::to_string);
+                        }
+                    }
+                });
+            }
+        });
+    }
+    let f = &program.funcs[index];
+    assignment(&f.name, name.as_deref().unwrap_or("x"), input, f.params)
+}
+
+/// A line that works something out and then does nothing with it.
+fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Error> {
+    let warning = |msg: String, short: String| Some(Error { line: stmt.line, col: stmt.col, msg, short: Some(short) });
+    let thrown_away = |func: &str, what: &str, fix: String| {
+        warning(
+            format!("\"{func}\" gives back {what}, and this line throws it away. Write {fix}"),
+            format!("{func} result unused -> {fix}"),
+        )
+    };
+    match &value.kind {
+        ExprKind::Sort(list, _) | ExprKind::Reverse(list) => {
+            let func = if matches!(value.kind, ExprKind::Sort(..)) { "sort" } else { "reverse" };
+            let fix = assignment(func, local_name(f, list).unwrap_or("xs"), 0, 1);
+            thrown_away(func, "a new list", fix)
+        }
+        ExprKind::Call(index, args) => {
+            let called = &program.funcs[*index];
+            let input = (0..called.params)
+                .find(|i| called.returns.as_ref() == Some(&called.locals[*i]) && !changes(called, *i).is_empty())?;
+            let fix = assignment(&called.name, local_name(f, &args[input])?, input, called.params);
+            thrown_away(&called.name, "the changed value", fix)
+        }
+        _ => {
+            let mut acts = false;
+            value.visit(&mut |e| acts |= matches!(e.kind, ExprKind::Call(..) | ExprKind::Pop(_)));
+            if acts {
+                return None;
+            }
+            warning("this line does nothing, because its result is not used".into(), "result unused".into())
+        }
+    }
+}

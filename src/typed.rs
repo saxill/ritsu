@@ -50,12 +50,16 @@ pub enum ExprKind {
 #[derive(Debug)]
 pub struct Stmt {
     pub kind: StmtKind,
+    pub line: usize,
+    pub col: usize,
     /// Filled in by own.rs: slots to free once this statement is done.
     pub drops: Vec<usize>,
 }
 
 #[derive(Debug)]
 pub enum StmtKind {
+    /// Only told the checker something.
+    Nothing,
     Assign(usize, Expr),
     /// Change a field or an item: place, value.
     Set(Expr, Expr),
@@ -90,6 +94,8 @@ pub struct Func {
     /// The first `params` locals are the inputs.
     pub params: usize,
     pub locals: Vec<Type>,
+    /// What each local is called in the source; empty for the compiler's own.
+    pub names: Vec<String>,
     /// Filled in by own.rs: whether each local owns its value or only looks at it.
     pub owned: Vec<bool>,
     pub returns: Option<Type>,
@@ -166,7 +172,7 @@ impl Expr {
 
 impl Stmt {
     pub fn new(kind: StmtKind) -> Stmt {
-        Stmt { kind, drops: Vec::new() }
+        Stmt { kind, line: 0, col: 0, drops: Vec::new() }
     }
 
     pub fn exprs(&self) -> Vec<&Expr> {
@@ -177,7 +183,7 @@ impl Stmt {
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter().collect(),
             StmtKind::Print(items) => items.iter().collect(),
-            StmtKind::Break | StmtKind::Continue => vec![],
+            StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }
 
@@ -189,7 +195,7 @@ impl Stmt {
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter_mut().collect(),
             StmtKind::Print(items) => items.iter_mut().collect(),
-            StmtKind::Break | StmtKind::Continue => vec![],
+            StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }
 

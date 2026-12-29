@@ -1,0 +1,19 @@
+line 4: City has no "tmp". Did you mean "temp"?
+      return city.tmp > 20
+                  ^^^
+
+line 6: "City" takes 2 inputs, not 1
+  c = City("Delhi")
+      ^^^^
+
+line 7: there is no function called "lenn". Did you mean "len"?
+  n = lenn("abc")
+      ^^^^
+
+line 10: "x" is an int, so it can't be given a str
+  x = "five"
+  ^
+
+line 11: "if" needs True or False, not an int
+  if x:
+     ^

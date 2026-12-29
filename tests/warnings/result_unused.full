@@ -1,0 +1,11 @@
+warning, line 5: "sort" gives back a new list, and this line throws it away. Write nums = sort(nums)
+  sort(nums)
+  ^^^^
+
+warning, line 6: "add_one" gives back the changed value, and this line throws it away. Write nums = add_one(nums)
+  add_one(nums)
+  ^^^^^^^
+
+warning, line 7: this line does nothing, because its result is not used
+  nums == [1]
+  ^^^^

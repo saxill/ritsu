@@ -1,4 +1,4 @@
-use crate::error::{Result, err};
+use crate::error::{Result, Short, err};
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Tok {
@@ -30,6 +30,38 @@ const KEYWORDS: &[&str] = &[
 const PUNCT: &[&str] = &[
     "->", "//", "==", "!=", "<=", ">=", "+=", "-=", "*=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", ",", ":", ".",
 ];
+
+pub fn is_sign(text: &str) -> bool {
+    PUNCT.contains(&text)
+}
+
+/// Signs from other languages, and what to write instead.
+fn foreign_sign(rest: &str, before: Option<&Token>) -> Option<(String, String)> {
+    let instead = |new: &str, old: &str| Some((format!("write \"{new}\" instead of \"{old}\""), format!("{old} -> {new}")));
+    let ends = |rest: &str| rest.trim_start().is_empty() || rest.trim_start().starts_with('#');
+    for (sign, new) in [("++", "+="), ("--", "-=")] {
+        if let (Some(after), Some(Token { tok: Tok::Name(name), .. })) = (rest.strip_prefix(sign), before) {
+            if ends(after) {
+                return instead(&format!("{name} {new} 1"), &format!("{name}{sign}"));
+            }
+        }
+    }
+    match rest {
+        _ if rest.starts_with("&&") => instead("and", "&&"),
+        _ if rest.starts_with("||") => instead("or", "||"),
+        _ if rest.starts_with('!') && !rest.starts_with("!=") => instead("not", "!"),
+        _ if rest.starts_with(';') => Some(("start a new line instead of using \";\"".into(), "; -> new line".into())),
+        _ if rest.starts_with('{') => {
+            let msg = "dictionaries are not supported yet; use a group, like (name = \"a\", size = 1)";
+            Some((msg.into(), "no dictionaries; use (name = \"a\", size = 1)".into()))
+        }
+        _ if rest.starts_with("f\"") || rest.starts_with("f'") => {
+            let msg = "values can't be put inside text yet; join them, like \"n is \" + (n -> str)";
+            Some((msg.into(), "no f-text; join: \"n is \" + (n -> str)".into()))
+        }
+        _ => None,
+    }
+}
 
 pub fn lex(source: &str) -> Result<Vec<Token>> {
     let mut out: Vec<Token> = Vec::new();
@@ -73,6 +105,9 @@ pub fn lex(source: &str) -> Result<Vec<Token>> {
             }
             if c == '#' {
                 break;
+            }
+            if let Some((msg, short)) = foreign_sign(rest, out.last()) {
+                return err(line, col, msg).short(short);
             }
             let used;
             let tok;
@@ -137,7 +172,7 @@ fn text_token(rest: &str, line: usize, col: usize) -> Result<(Tok, usize)> {
             None => break,
         }
     }
-    err(line, col, "this text is missing its closing quote")
+    err(line, col, "this text is missing its closing quote").short("missing closing quote")
 }
 
 fn number_token(rest: &str, line: usize, col: usize) -> Result<(Tok, usize)> {

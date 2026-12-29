@@ -1,36 +1,36 @@
 use crate::ast::*;
-use crate::error::{Result, err};
+use crate::error::{Error, Result, Short, err};
 use crate::lexer::{Tok, Token};
 
-pub fn parse(tokens: Vec<Token>) -> Result<Program> {
-    let mut p = Parser { tokens, at: 0, named_types: Vec::new() };
+/// Read the whole program. A line that can't be read is noted and skipped, so
+/// that all such lines are reported at once.
+pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
+    let mut p = Parser { tokens, at: 0, named_types: Vec::new(), errors: Vec::new() };
     let mut program = Program { records: Vec::new(), named_types: Vec::new(), funcs: Vec::new(), main: Vec::new() };
     while p.peek() != &Tok::End {
-        if p.peek() == &Tok::Sym("def") {
-            return p.fail("use \"func\" to start a function, not \"def\"");
+        if p.peek() == &Tok::Dedent {
+            // Left over from a block that was skipped.
+            p.next();
+            continue;
         }
-        if p.starts("define") {
-            return p.fail("use \"group\" instead of \"define\"");
-        }
-        if p.starts("class") {
-            return p.fail("use \"group\" instead of \"class\", like: group City(name is str)");
-        }
-        if p.peek() == &Tok::Sym("func") {
-            program.funcs.push(p.func()?);
+        let read = if p.peek() == &Tok::Sym("func") {
+            p.func().map(|f| program.funcs.push(f))
         } else if p.starts("group") {
-            program.records.push(p.record()?);
+            p.record().map(|r| program.records.push(r))
         } else {
-            program.main.push(p.stmt()?);
-        }
+            p.stmt().map(|s| program.main.push(s))
+        };
+        p.note(read);
     }
     program.named_types = p.named_types;
-    Ok(program)
+    if p.errors.is_empty() { Ok(program) } else { Err(p.errors) }
 }
 
 struct Parser {
     tokens: Vec<Token>,
     at: usize,
     named_types: Vec<(String, usize, usize)>,
+    errors: Vec<Error>,
 }
 
 impl Parser {
@@ -45,6 +45,39 @@ impl Parser {
     fn fail<T>(&self, msg: impl Into<String>) -> Result<T> {
         let (line, col) = self.here();
         err(line, col, msg)
+    }
+
+    /// Keep a mistake and move on to the next line that can be read.
+    fn note(&mut self, read: Result<()>) {
+        let Err(error) = read else { return };
+        self.errors.push(error);
+        self.skip_line();
+        // The rest of an "if" that could not be read goes with it.
+        while matches!(self.peek(), Tok::Sym("else" | "elif")) {
+            self.skip_line();
+        }
+    }
+
+    /// Skip the rest of this line and the indented lines that belong to it.
+    fn skip_line(&mut self) {
+        while !matches!(self.peek(), Tok::Newline | Tok::End | Tok::Dedent | Tok::Indent) {
+            self.next();
+        }
+        if self.peek() == &Tok::Newline {
+            self.next();
+        }
+        self.skip_block();
+    }
+
+    fn skip_block(&mut self) {
+        let mut depth = 0;
+        while self.peek() == &Tok::Indent || depth > 0 && self.peek() != &Tok::End {
+            match self.next() {
+                Tok::Indent => depth += 1,
+                Tok::Dedent => depth -= 1,
+                _ => {}
+            }
+        }
     }
 
     fn next(&mut self) -> Tok {
@@ -123,6 +156,41 @@ impl Parser {
         matches!(self.peek(), Tok::Name(n) if n == word) && matches!(next, Some(Tok::Name(_)))
     }
 
+    /// The start of a statement that people write in other languages.
+    fn foreign_word(&self) -> Result<()> {
+        if self.peek() == &Tok::Sym("def") {
+            return self.fail("use \"func\" to start a function, not \"def\"").short("def -> func");
+        }
+        let Tok::Name(word) = self.peek() else { return Ok(()) };
+        let next = self.tokens.get(self.at + 1).map(|t| &t.tok);
+        let word = word.as_str();
+        match (word, next) {
+            ("define" | "struct", Some(Tok::Name(_))) => {
+                self.fail(format!("use \"group\" instead of \"{word}\"")).short(format!("{word} -> group"))
+            }
+            ("class", Some(Tok::Name(_))) => self
+                .fail("use \"group\" instead of \"class\", like: group City(name is str)")
+                .short("class -> group City(name is str)"),
+            ("function" | "fn" | "fun", Some(Tok::Name(_))) => {
+                self.fail(format!("use \"func\" to start a function, not \"{word}\"")).short(format!("{word} -> func"))
+            }
+            ("import" | "from", Some(Tok::Name(_))) => self.fail("there are no imports in Ritsu").short("no imports"),
+            ("let" | "var" | "const", Some(Tok::Name(name))) => {
+                self.fail(format!("leave out \"{word}\"; write {name} = ...")).short(format!("drop {word}"))
+            }
+            ("print", Some(Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::Name(_))) => {
+                self.fail("put brackets around it, like print(\"a\")").short("print needs brackets")
+            }
+            ("pass", Some(Tok::Newline)) => {
+                self.fail("there is no \"pass\"; a block needs a line that does something").short("no pass")
+            }
+            ("try", Some(Tok::Sym(":"))) | ("raise" | "throw", Some(_)) if next != Some(&Tok::Sym("=")) => {
+                self.fail("errors can't be caught yet").short("no try/raise")
+            }
+            _ => Ok(()),
+        }
+    }
+
     /// group City(name is str, temp is int)
     fn record(&mut self) -> Result<Record> {
         let (line, col) = self.here();
@@ -144,7 +212,9 @@ impl Parser {
                     Some(Tok::Name(n)) => n.clone(),
                     _ => "int".to_string(),
                 };
-                return self.fail(format!("write \"{param} is {kind}\", not \"{param}: {kind}\""));
+                return self
+                    .fail(format!("write \"{param} is {kind}\", not \"{param}: {kind}\""))
+                    .short(format!("{param}: {kind} -> {param} is {kind}"));
             }
             if !self.eat("is") {
                 return self.fail(format!("say what \"{param}\" is, like \"{param} is int\""));
@@ -160,7 +230,11 @@ impl Parser {
 
     /// A ":" followed by indented lines.
     fn block(&mut self) -> Result<Vec<Stmt>> {
-        self.expect(":")?;
+        match self.peek() {
+            Tok::Newline => return self.fail("this line needs \":\" at the end").short("missing :"),
+            Tok::Sym("=") => return self.fail("use \"==\" to compare").short("= -> =="),
+            _ => self.expect(":")?,
+        }
         if self.peek() != &Tok::Newline {
             return self.fail("start a new line after \":\"");
         }
@@ -171,7 +245,8 @@ impl Parser {
         self.next();
         let mut body = Vec::new();
         while !matches!(self.peek(), Tok::Dedent | Tok::End) {
-            body.push(self.stmt()?);
+            let read = self.stmt().map(|s| body.push(s));
+            self.note(read);
         }
         if self.peek() == &Tok::Dedent {
             self.next();
@@ -193,6 +268,7 @@ impl Parser {
     fn stmt(&mut self) -> Result<Stmt> {
         let (line, col) = self.here();
         let made = |kind| Stmt { kind, line, col };
+        self.foreign_word()?;
         match self.peek().clone() {
             Tok::Sym("if") => {
                 self.next();
@@ -213,7 +289,9 @@ impl Parser {
                 return Ok(made(StmtKind::For(name, over, body)));
             }
             Tok::Name(_) if self.starts("group") => return self.fail("a group with a name can't be inside another block"),
-            Tok::Sym("def") => return self.fail("use \"func\" to start a function, not \"def\""),
+            Tok::Sym(word @ ("else" | "elif")) => {
+                return self.fail(format!("this \"{word}\" has no \"if\" right above it"));
+            }
             Tok::Sym("func") => return self.fail("a func cannot be inside another block"),
             Tok::Indent => return self.fail("this line is indented more than it should be"),
             _ => {}
@@ -271,6 +349,16 @@ impl Parser {
         let cond = self.expr()?;
         let then = self.block()?;
         let (next_line, next_col) = self.here();
+        let foreign = if self.starts("elseif") || self.starts("elsif") {
+            Some(if self.starts("elseif") { "elseif" } else { "elsif" })
+        } else if self.peek() == &Tok::Sym("else") && self.tokens[self.at + 1].tok == Tok::Sym("if") {
+            Some("else if")
+        } else {
+            None
+        };
+        if let Some(word) = foreign {
+            return self.fail(format!("write \"elif\" instead of \"{word}\"")).short(format!("{word} -> elif"));
+        }
         let other = if self.eat("elif") {
             vec![self.if_rest(next_line, next_col)?]
         } else if self.eat("else") {
@@ -349,7 +437,7 @@ impl Parser {
     fn comparison(&mut self) -> Result<Expr> {
         let left = self.sum()?;
         if self.peek() == &Tok::Sym("is") {
-            return self.fail("to compare two values, use \"==\"");
+            return self.fail("to compare two values, use \"==\"").short("is -> ==");
         }
         let (line, col) = self.here();
         let negated = self.peek() == &Tok::Sym("not") && self.tokens[self.at + 1].tok == Tok::Sym("in");
@@ -549,6 +637,9 @@ impl Parser {
                 }
                 made(ExprKind::List(items))
             }
+            Tok::Name(name) if name == "lambda" && !matches!(self.tokens[self.at + 1].tok, Tok::Sym("=" | ")" | ",") | Tok::Newline) => {
+                self.fail("there is no \"lambda\"; write a func").short("no lambda; use func")
+            }
             Tok::Name(name) => {
                 self.next();
                 if !self.eat("(") {
@@ -557,7 +648,7 @@ impl Parser {
                 let (args, by) = self.args()?;
                 made(ExprKind::Call(name, args, by))
             }
-            _ => self.fail("expected a value here"),
+            _ => self.fail("expected a value here").short("expected a value"),
         }
     }
 }

@@ -1,0 +1,7 @@
+group City(name is str, temp is int)
+func heat(city is City, by is int):
+    if by > 0:
+        city.temp += by
+    else:
+        print("no change")
+heat(City("a", 1), 2)

@@ -1,0 +1,13 @@
+group City(name is str, temp is int)
+
+func warm(city is City) -> bool:
+    return city.tmp > 20
+
+c = City("Delhi")
+n = lenn("abc")
+print(n + 1, c.name)
+x = 5
+x = "five"
+if x:
+    y = x + "a"
+print(warm(City("Leh", 4)))

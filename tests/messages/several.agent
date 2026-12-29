@@ -1,0 +1,5 @@
+4:17 City has no tmp -> temp
+6:5 City takes 2 inputs, got 1
+7:5 unknown lenn -> len
+10:1 x is int, got str
+11:4 if needs bool, got int
