@@ -3,6 +3,7 @@ mod check;
 mod codegen;
 mod error;
 mod lexer;
+mod library;
 mod opt;
 mod own;
 mod parser;
@@ -18,7 +19,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use error::Reader;
 use target::Target;
 
-const USAGE: &str = "usage: ritsu run <file.rit> [--agent]
+const USAGE: &str = "usage: ritsu run <file.rit> [--agent] [what the program itself is given]
        ritsu build <file.rit> [-o name] [--for computer] [--copies] [--agent]
        ritsu guide [--skill]
 
@@ -41,10 +42,7 @@ description: Write, build and fix programs in the Ritsu language (.rit files), i
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
-        Some((command, [source])) if command == "run" && source != "--agent" => run(Path::new(source), Reader::Person),
-        Some((command, [a, b])) if command == "run" && (a == "--agent") != (b == "--agent") => {
-            run(Path::new(if a == "--agent" { b } else { a }), Reader::Agent)
-        }
+        Some((command, rest)) if command == "run" => run_command(rest),
         Some((command, rest)) if command == "build" => build_command(rest),
         Some((command, [])) if command == "guide" => print(GUIDE),
         Some((command, [skill])) if command == "guide" && skill == "--skill" => print(&format!("{SKILL}\n{GUIDE}")),
@@ -60,6 +58,20 @@ fn main() -> ExitCode {
 fn print(text: &str) -> Result<ExitCode, String> {
     let _ = std::io::stdout().write_all(text.as_bytes());
     Ok(ExitCode::SUCCESS)
+}
+
+/// "--agent" goes before or right after the file. What follows is for the program.
+fn run_command(args: &[String]) -> Result<ExitCode, String> {
+    let is_flag = |at: usize| args.get(at).is_some_and(|arg| arg == "--agent");
+    let (source, rest, reader) = match (is_flag(0), is_flag(1)) {
+        (true, _) => (args.get(1), 2, Reader::Agent),
+        (_, true) => (args.first(), 2, Reader::Agent),
+        _ => (args.first(), 1, Reader::Person),
+    };
+    match source {
+        Some(source) if !source.starts_with('-') => run(Path::new(source), &args[rest..], reader),
+        _ => Err(USAGE.into()),
+    }
 }
 
 fn build_command(args: &[String]) -> Result<ExitCode, String> {
@@ -138,11 +150,12 @@ fn build(source: &Path, out: &Path, target: &Target, reader: Reader) -> Result<V
     Ok(copies)
 }
 
-fn run(source: &Path, reader: Reader) -> Result<ExitCode, String> {
+fn run(source: &Path, args: &[String], reader: Reader) -> Result<ExitCode, String> {
     let scratch = Scratch::new()?;
     let exe = scratch.0.join(format!("program{}", std::env::consts::EXE_SUFFIX));
     build(source, &exe, &Target::here()?, reader)?;
     let mut command = Command::new(&exe);
+    command.args(args);
     // Lets the program show the line it stopped at.
     if reader == Reader::Agent {
         command.env("RITSU_AGENT", "1");

@@ -6,6 +6,7 @@
 use std::cmp::Ordering;
 use std::mem::ManuallyDrop;
 
+use crate::dict::{self, Dict};
 use crate::fail;
 use crate::pool::{give, take};
 
@@ -32,16 +33,25 @@ pub struct List {
 
 #[repr(C)]
 pub struct Kind {
-    /// 0 int, 1 float, 2 bool, 3 str, 4 list, 5 record
+    /// 0 int, 1 float, 2 bool, 3 str, 4 list, 5 record, 6 dict
     pub tag: u64,
-    /// A list's item kind, or a record's name.
+    /// The kind of what a list or dict holds, or a record's name.
     first: *const u8,
-    /// How many fields a record has. (name, kind) pairs follow.
+    /// How many fields a record has. For each one follow its name, its kind,
+    /// and what it is if it is left out, as JSON, or null.
+    /// For a dict, this is the tag of its keys.
     pub fields: usize,
 }
 
+// Never changed once the program is built.
+unsafe impl Sync for Kind {}
+
 impl Kind {
-    fn on_heap(&self) -> bool {
+    pub const fn plain(tag: u64) -> Kind {
+        Kind { tag, first: std::ptr::null(), fields: 0 }
+    }
+
+    pub fn on_heap(&self) -> bool {
         self.tag >= 3
     }
 
@@ -51,13 +61,21 @@ impl Kind {
 
     #[inline]
     pub unsafe fn field_kind(&self, index: usize) -> &Kind {
-        unsafe { &*(*(&raw const *self).add(1).cast::<*const u8>().add(index * 2 + 1)).cast() }
+        unsafe { &*(*(&raw const *self).add(1).cast::<*const u8>().add(index * 3 + 1)).cast() }
     }
 
     pub unsafe fn field(&self, index: usize) -> (&str, &Kind) {
         unsafe {
             let pairs = (&raw const *self).add(1).cast::<*const u8>();
-            (text((*pairs.add(index * 2)).cast()), &*(*pairs.add(index * 2 + 1)).cast())
+            (text((*pairs.add(index * 3)).cast()), &*(*pairs.add(index * 3 + 1)).cast())
+        }
+    }
+
+    /// What a field is if it is left out, as JSON.
+    pub unsafe fn default(&self, index: usize) -> Option<&str> {
+        unsafe {
+            let default = *(&raw const *self).add(1).cast::<*const Str>().add(index * 3 + 2);
+            (!default.is_null()).then(|| text(default))
         }
     }
 }
@@ -71,7 +89,7 @@ pub unsafe fn text<'a>(at: *const Str) -> &'a str {
     }
 }
 
-fn with_room(room: usize) -> *mut Str {
+pub fn with_room(room: usize) -> *mut Str {
     let room = room.max(16);
     unsafe {
         MADE += 1;
@@ -122,15 +140,19 @@ pub fn new_text(from: &str) -> *mut Str {
 /// Join two texts. If the first is owned it is used up, growing in place.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_str_join(a: *mut Str, b: *const Str, owned: u8) -> *mut Str {
+    unsafe { join(a, text(b), owned != 0) }
+}
+
+#[inline]
+pub unsafe fn join(a: *mut Str, more: &str, owned: bool) -> *mut Str {
     unsafe {
-        let more = text(b);
         let need = (*a).len + more.len();
         // Text that is part of the program has no room, and must not even be touched.
-        if owned != 0 && need <= (*a).room && (*a).room != 0 {
+        if owned && need <= (*a).room && (*a).room != 0 {
             push(a, more);
             return a;
         }
-        let grows = owned != 0 && (*a).room != 0;
+        let grows = owned && (*a).room != 0;
         let at = with_room(if grows { need.max((*a).room * 2) } else { need });
         push(at, text(a));
         push(at, more);
@@ -227,9 +249,69 @@ pub unsafe extern "C" fn rt_str_contains(part: *const Str, a: *const Str) -> u8 
     u8::from(unsafe { text(a).contains(text(part)) })
 }
 
+/// The position of a letter, given how many bytes come before it.
+fn letters(text: &str, bytes: usize) -> i64 {
+    text[..bytes].chars().count() as i64
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_find(a: *const Str, part: *const Str) -> i64 {
+    unsafe { text(a).find(text(part)).map_or(-1, |at| letters(text(a), at)) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_count(a: *const Str, part: *const Str) -> i64 {
+    unsafe { text(a).matches(text(part)).count() as i64 }
+}
+
+/// The start and end of a part, for something of this length. As in Python,
+/// negative ones count from the end, and what is outside is left out.
+fn bounds(from: i64, to: i64, len: usize) -> (usize, usize) {
+    let inside = |at: i64| (if at < 0 { at.saturating_add(len as i64) } else { at }).clamp(0, len as i64) as usize;
+    let (from, to) = (inside(from), inside(to));
+    (from, to.max(from))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_part(a: *const Str, from: i64, to: i64) -> *mut Str {
+    let text = unsafe { text(a) };
+    if text.is_ascii() {
+        let (from, to) = bounds(from, to, text.len());
+        return new_text(&text[from..to]);
+    }
+    let (from, to) = bounds(from, to, text.chars().count());
+    let mut starts = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+    let start = starts.nth(from).unwrap_or(text.len());
+    let end = if to > from { starts.nth(to - from - 1).unwrap_or(text.len()) } else { start };
+    new_text(&text[start..end])
+}
+
+/// How many times something of this size is repeated. Stops the program if
+/// that can't possibly fit in memory.
+fn times(n: i64, size: usize, line: i64) -> usize {
+    let n = n.max(0) as usize;
+    if size.checked_mul(n).is_none_or(|total| total > 1 << 46) {
+        fail(line, "the result is too big");
+    }
+    n
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_repeat(a: *const Str, n: i64, line: i64) -> *mut Str {
+    let text = unsafe { text(a) };
+    let n = times(n, text.len(), line);
+    let at = with_room(text.len() * n);
+    (0..n).for_each(|_| unsafe { push(at, text) });
+    at
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_int_to_str(value: i64) -> *mut Str {
-    let mut digits = [0u8; 20];
+    new_text(digits(value, &mut [0; 20]))
+}
+
+/// A whole number as text, which is faster than `format!`.
+pub fn digits(value: i64, digits: &mut [u8; 20]) -> &str {
     let mut at = digits.len();
     let mut rest = value.unsigned_abs();
     loop {
@@ -244,7 +326,7 @@ pub extern "C" fn rt_int_to_str(value: i64) -> *mut Str {
         at -= 1;
         digits[at] = b'-';
     }
-    new_text(unsafe { std::str::from_utf8_unchecked(&digits[at..]) })
+    unsafe { std::str::from_utf8_unchecked(&digits[at..]) }
 }
 
 #[unsafe(no_mangle)]
@@ -306,6 +388,89 @@ pub unsafe extern "C" fn rt_list_add(list: *mut List, item: u64) {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_list_pop(list: *mut List, line: i64) -> u64 {
     unsafe { with_items(list, Vec::pop) }.unwrap_or_else(|| fail(line, "the list is empty"))
+}
+
+/// Take out what is at a position.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_take(list: *mut List, index: i64, line: i64) -> u64 {
+    unsafe {
+        let len = (*list).len;
+        let at = if index < 0 { index + len as i64 } else { index };
+        if at < 0 || at >= len as i64 {
+            rt_fail_position(line, index, len as i64);
+        }
+        with_items(list, |items| items.remove(at as usize))
+    }
+}
+
+/// As in Python, a position outside the list means its start or end.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_insert(list: *mut List, index: i64, item: u64) {
+    unsafe {
+        let at = bounds(index, i64::MAX, (*list).len).0;
+        with_items(list, |items| items.insert(at, item));
+    }
+}
+
+/// Put what another list holds at the end of this one. Both can be the same list.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_extend(list: *mut List, more: *mut List, item: &Kind, used_up: u8) {
+    unsafe {
+        if used_up != 0 {
+            with_items(more, |more| with_items(list, |items| items.append(more)));
+            free_list(more);
+        } else {
+            let copied = copy_items(more, item);
+            with_items(list, |items| items.extend(copied));
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_part(list: *const List, from: i64, to: i64, item: &Kind) -> *mut List {
+    unsafe {
+        let (from, to) = bounds(from, to, (*list).len);
+        list_of(items(list)[from..to].iter().map(|i| copy(*i, item)).collect())
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_repeat(list: *const List, n: i64, item: &Kind, line: i64) -> *mut List {
+    unsafe {
+        let n = times(n, (*list).len * 8, line);
+        let mut all = Vec::with_capacity((*list).len * n);
+        (0..n).for_each(|_| all.extend(copy_items(list, item)));
+        list_of(all)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_find(list: *const List, item: u64, kind: &Kind) -> i64 {
+    unsafe { items(list).iter().position(|i| same(*i, item, kind)).map_or(-1, |at| at as i64) }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_count(list: *const List, item: u64, kind: &Kind) -> i64 {
+    unsafe { items(list).iter().filter(|i| same(**i, item, kind)).count() as i64 }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_pick(list: *const List, line: i64) -> i64 {
+    match unsafe { (*list).len } {
+        0 => fail(line, "the list is empty"),
+        len => crate::numbers::below(len as u64) as i64,
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_list_shuffle(list: *mut List) {
+    unsafe {
+        with_items(list, |items| {
+            for i in (1..items.len()).rev() {
+                items.swap(i, crate::numbers::below(i as u64 + 1) as usize);
+            }
+        });
+    }
 }
 
 #[unsafe(no_mangle)]
@@ -410,18 +575,22 @@ pub extern "C" fn rt_record_new(fields: i64) -> *mut u64 {
 
 // ---- any kind of value
 
-unsafe fn copy(word: u64, kind: &Kind) -> u64 {
+unsafe fn copy_items(list: *const List, item: &Kind) -> Vec<u64> {
+    unsafe {
+        let items = items(list);
+        if item.on_heap() { items.iter().map(|i| copy(*i, item)).collect() } else { items.to_vec() }
+    }
+}
+
+pub unsafe fn copy(word: u64, kind: &Kind) -> u64 {
     unsafe {
         match kind.tag {
             3 => {
                 let at = word as *const Str;
                 if (*at).room == 0 { word } else { new_text(text(at)) as u64 }
             }
-            4 => {
-                let (items, item) = (items(word as *const List), kind.item());
-                let copied = if item.on_heap() { items.iter().map(|i| copy(*i, item)).collect() } else { items.to_vec() };
-                list_of(copied) as u64
-            }
+            4 => list_of(copy_items(word as *const List, kind.item())) as u64,
+            6 => dict::copied(&*(word as *const Dict), kind) as u64,
             5 => {
                 let (from, to) = (word as *const u64, rt_record_new(kind.fields as i64));
                 for i in 0..kind.fields {
@@ -439,15 +608,13 @@ pub unsafe fn free(word: u64, kind: &Kind) {
         match kind.tag {
             3 => free_str(word as *mut Str),
             4 => {
-                let list = (word as *mut List).read();
-                let items = Vec::from_raw_parts(list.data, list.len, list.room);
-                let item = kind.item();
+                let (list, item) = (word as *mut List, kind.item());
                 if item.on_heap() {
-                    items.iter().for_each(|i| free(*i, item));
+                    items(list).iter().for_each(|i| free(*i, item));
                 }
-                FREED += 1;
-                give(word as *mut u8, size_of::<List>());
+                free_list(list);
             }
+            6 => dict::free_dict(word as *mut Dict, kind),
             5 => {
                 let at = word as *mut u64;
                 for i in 0..kind.fields {
@@ -457,6 +624,16 @@ pub unsafe fn free(word: u64, kind: &Kind) {
             }
             _ => {}
         }
+    }
+}
+
+/// Free a list, but not what is in it.
+unsafe fn free_list(at: *mut List) {
+    unsafe {
+        let list = at.read();
+        drop(Vec::from_raw_parts(list.data, list.len, list.room));
+        FREED += 1;
+        give(at.cast(), size_of::<List>());
     }
 }
 
@@ -477,7 +654,7 @@ pub unsafe fn free_record(at: *mut u64, fields: usize) {
     }
 }
 
-unsafe fn same(a: u64, b: u64, kind: &Kind) -> bool {
+pub unsafe fn same(a: u64, b: u64, kind: &Kind) -> bool {
     unsafe {
         match kind.tag {
             1 => f64::from_bits(a) == f64::from_bits(b),
@@ -487,12 +664,13 @@ unsafe fn same(a: u64, b: u64, kind: &Kind) -> bool {
                 a.len() == b.len() && a.iter().zip(b).all(|(a, b)| same(*a, *b, kind.item()))
             }
             5 => (0..kind.fields).all(|i| same(*(a as *const u64).add(i), *(b as *const u64).add(i), kind.field_kind(i))),
+            6 => dict::are_same(&*(a as *const Dict), &*(b as *const Dict), kind),
             _ => a == b,
         }
     }
 }
 
-unsafe fn show(word: u64, kind: &Kind, out: &mut String) {
+pub unsafe fn show(word: u64, kind: &Kind, out: &mut String) {
     use std::fmt::Write;
     unsafe {
         let _ = match kind.tag {
@@ -509,6 +687,18 @@ unsafe fn show(word: u64, kind: &Kind, out: &mut String) {
                     show(*item, kind.item(), out);
                 }
                 write!(out, "]")
+            }
+            6 => {
+                out.push('{');
+                for (i, entry) in (*(word as *const Dict)).entries().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    show(entry.key, dict::key_kind(kind), out);
+                    out.push_str(": ");
+                    show(entry.value, kind.item(), out);
+                }
+                write!(out, "}}")
             }
             _ => {
                 let _ = write!(out, "{}(", text(kind.first.cast()));
@@ -556,6 +746,7 @@ pub unsafe extern "C" fn rt_print_str(at: *const Str) {
 /// Called when the program ends normally. RITSU_MEMORY=1 reports what was used.
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_finish() {
+    crate::flush();
     if std::env::var_os("RITSU_MEMORY").is_some() {
         let (made, freed) = unsafe { (MADE, FREED) };
         eprintln!("memory: {made} made, {freed} freed");

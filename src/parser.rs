@@ -1,12 +1,14 @@
+use std::rc::Rc;
+
 use crate::ast::*;
 use crate::error::{Error, Result, Short, err};
-use crate::lexer::{Tok, Token};
+use crate::lexer::{Piece, Tok, Token};
 
 /// Read the whole program. A line that can't be read is noted and skipped, so
 /// that all such lines are reported at once.
 pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
     let mut p = Parser { tokens, at: 0, named_types: Vec::new(), errors: Vec::new() };
-    let mut program = Program { records: Vec::new(), named_types: Vec::new(), funcs: Vec::new(), agents: Vec::new(), main: Vec::new() };
+    let mut program = Program::default();
     while p.peek() != &Tok::End {
         if p.peek() == &Tok::Dedent {
             // Left over from a block that was skipped.
@@ -14,13 +16,17 @@ pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
             continue;
         }
         let read = if p.peek() == &Tok::Sym("func") || p.starts("tool") {
-            p.func().map(|f| program.funcs.push(f))
+            p.func().map(|f| program.funcs.push(Rc::new(f)))
         } else if p.starts("group") {
             p.record().map(|r| program.records.push(r))
         } else if p.starts("agent") {
             p.agent().map(|a| program.agents.push(a))
         } else if p.is_serve() {
             p.serve().map(|s| program.main.push(s))
+        } else if p.is_test() {
+            p.test().map(|t| program.tests.push(t))
+        } else if p.peek() == &Tok::Sym("import") {
+            p.import().map(|found| program.imports.extend(found))
         } else {
             p.stmt().map(|s| program.main.push(s))
         };
@@ -57,7 +63,7 @@ impl Parser {
         self.errors.push(error);
         self.skip_line();
         // The rest of an "if" that could not be read goes with it.
-        while matches!(self.peek(), Tok::Sym("else" | "elif")) {
+        while matches!(self.peek(), Tok::Sym("else" | "elif" | "except")) {
             self.skip_line();
         }
     }
@@ -117,9 +123,12 @@ impl Parser {
     fn type_name(&mut self) -> Result<Type> {
         let (line, col) = self.here();
         if self.peek() == &Tok::Sym("(") {
-            let fields = self.params()?;
+            let (fields, defaults) = self.params()?;
             if fields.is_empty() {
                 return err(line, col, "a group needs at least one value");
+            }
+            if defaults.iter().any(Option::is_some) {
+                return err(line, col, "only a group with a name can fill in values; write group Name(...)");
             }
             return Ok(Type::Group(fields));
         }
@@ -136,6 +145,22 @@ impl Parser {
                 self.expect("]")?;
                 Ok(Type::list(of))
             }
+            "dict" => {
+                if !self.eat("[") {
+                    return self.fail("say what the dict holds, like dict[str, int]").short("dict -> dict[str, int]");
+                }
+                let (line, col) = self.here();
+                let key = self.type_name()?;
+                if !matches!(key, Type::Int | Type::Str) {
+                    return err(line, col, format!("a dict is looked up by an int or a str, not {}", key.a()));
+                }
+                if !self.eat(",") {
+                    return self.fail(format!("say what each {} leads to, like dict[{0}, int]", key.name()));
+                }
+                let value = self.type_name()?;
+                self.expect("]")?;
+                Ok(Type::dict(key, value))
+            }
             other => {
                 self.named_types.push((other.to_string(), line, col));
                 Ok(Type::Record(other.to_string()))
@@ -148,12 +173,47 @@ impl Parser {
         let (line, col) = self.here();
         let is_tool = self.next() != Tok::Sym("func");
         let name = self.name("a function name")?;
-        let params = self.params()?;
+        let (params, defaults) = self.params()?;
         let returns = if self.eat("->") { Some(self.type_name()?) } else { None };
         self.open_block()?;
         let about = self.about();
         let body = self.lines();
-        Ok(Func { name, is_tool, about, params, returns, body, line, col })
+        Ok(Func { name, is_tool, about, params, defaults, returns, body, line, col })
+    }
+
+    /// test "adding": and its lines. On its own the word is an ordinary name.
+    fn is_test(&self) -> bool {
+        let next = self.tokens.get(self.at + 1).map(|t| &t.tok);
+        matches!(self.peek(), Tok::Name(n) if n == "test") && matches!(next, Some(Tok::Str(_)))
+    }
+
+    fn test(&mut self) -> Result<Func> {
+        let (line, col) = self.here();
+        self.next();
+        let Tok::Str(name) = self.next() else { unreachable!("looked at in is_test") };
+        let body = self.block()?;
+        Ok(Func { name, body, line, col, ..Default::default() })
+    }
+
+    /// import helpers, shapes
+    fn import(&mut self) -> Result<Vec<Named>> {
+        self.next();
+        let mut found = Vec::new();
+        loop {
+            let (line, col) = self.here();
+            if let Tok::Str(name) = self.peek() {
+                let name = name.trim_end_matches(".rit");
+                return self.fail(format!("leave out the quotes, like import {name}")).short(format!("import {name}"));
+            }
+            found.push(Named { name: self.name("the name of a file")?, line, col });
+            if self.peek() == &Tok::Sym(".") {
+                return self.fail("a file is imported by its name alone, and has to be in the same folder").short("import takes one name");
+            }
+            if !self.eat(",") {
+                self.end_line()?;
+                return Ok(found);
+            }
+        }
     }
 
     /// Lines at the top of a block that are only text, joined together.
@@ -292,7 +352,9 @@ impl Parser {
             ("function" | "fn" | "fun", Some(Tok::Name(_))) => {
                 self.fail(format!("use \"func\" to start a function, not \"{word}\"")).short(format!("{word} -> func"))
             }
-            ("import" | "from", Some(Tok::Name(_))) => self.fail("there are no imports in Ritsu").short("no imports"),
+            ("from", Some(Tok::Name(file))) => self
+                .fail(format!("write \"import {file}\", and use what is in it as {file}.name"))
+                .short(format!("from -> import {file}")),
             ("let" | "var" | "const", Some(Tok::Name(name))) => {
                 self.fail(format!("leave out \"{word}\"; write {name} = ...")).short(format!("drop {word}"))
             }
@@ -305,8 +367,14 @@ impl Parser {
             ("pass", Some(Tok::Newline)) => {
                 self.fail("there is no \"pass\"; a block needs a line that does something").short("no pass")
             }
-            ("try", Some(Tok::Sym(":"))) | ("raise" | "throw", Some(_)) if next != Some(&Tok::Sym("=")) => {
-                self.fail("errors can't be caught yet").short("no try/raise")
+            ("raise" | "throw", Some(Tok::Name(_) | Tok::Str(_) | Tok::Newline)) => {
+                self.fail(format!("use fail(\"what went wrong\") instead of \"{word}\"")).short(format!("{word} -> fail(\"...\")"))
+            }
+            ("del", Some(Tok::Name(name))) => {
+                self.fail(format!("use pop to take something out, like {name}.pop(1)")).short(format!("del -> {name}.pop(...)"))
+            }
+            ("with", Some(Tok::Name(_))) => {
+                self.fail("there is no \"with\"; file.read and file.write open and close files themselves").short("no with; file.read(path)")
             }
             _ => Ok(()),
         }
@@ -317,16 +385,18 @@ impl Parser {
         let (line, col) = self.here();
         self.next();
         let name = self.name("a name for the type")?;
-        let fields = self.params()?;
+        let (fields, defaults) = self.params()?;
         self.end_line()?;
-        Ok(Record { name, fields, line, col })
+        Ok(Record { name, fields, defaults, line, col })
     }
 
-    /// (name is type, name is type)
-    fn params(&mut self) -> Result<Vec<(String, Type)>> {
+    /// (name is type, name is type = value)
+    fn params(&mut self) -> Result<(Vec<(String, Type)>, Vec<Option<Expr>>)> {
         self.expect("(")?;
-        let mut params = Vec::new();
+        let mut params: Vec<(String, Type)> = Vec::new();
+        let mut defaults: Vec<Option<Expr>> = Vec::new();
         while !self.eat(")") {
+            let (line, col) = self.here();
             let param = self.name("an input name")?;
             if self.peek() == &Tok::Sym(":") {
                 let kind = match self.tokens.get(self.at + 1).map(|t| &t.tok) {
@@ -340,13 +410,32 @@ impl Parser {
             if !self.eat("is") {
                 return self.fail(format!("say what \"{param}\" is, like \"{param} is int\""));
             }
-            params.push((param, self.type_name()?));
+            let ty = self.type_name()?;
+            let default = if self.eat("=") { Some(self.plain_value(&param)?) } else { None };
+            if let (None, Some(Some(_))) = (&default, defaults.last()) {
+                let before = &params.last().unwrap().0;
+                let msg = format!("\"{param}\" needs a value to fall back on too, because \"{before}\" before it has one");
+                return err(line, col, msg).short(format!("{param} needs a default, or put it before {before}"));
+            }
+            params.push((param, ty));
+            defaults.push(default);
             if !self.eat(",") {
                 self.expect(")")?;
                 break;
             }
         }
-        Ok(params)
+        Ok((params, defaults))
+    }
+
+    /// What an input is when it is left out: a value that is written out in full.
+    fn plain_value(&mut self, param: &str) -> Result<Expr> {
+        let (line, col) = self.here();
+        let value = self.expr()?;
+        if !is_plain(&value) {
+            let msg = format!("what \"{param}\" falls back on has to be a plain value, like 0, \"\" or []");
+            return err(line, col, msg).short(format!("default of {param}: plain value only"));
+        }
+        Ok(value)
     }
 
     /// A ":" followed by indented lines.
@@ -414,12 +503,41 @@ impl Parser {
             }
             Tok::Sym("for") => {
                 self.next();
-                let name = self.name("a name for each item")?;
-                self.expect("in")?;
-                let over = self.expr()?;
+                let (names, over) = self.for_what(false)?;
                 let body = self.block()?;
-                return Ok(made(StmtKind::For(name, over, body)));
+                return Ok(made(StmtKind::For(names, over, body)));
             }
+            Tok::Sym("try") => {
+                self.next();
+                return self.try_rest(line, col);
+            }
+            Tok::Sym("except") => return self.fail("this \"except\" has no \"try\" right above it"),
+            Tok::Sym("assert") => {
+                self.next();
+                let cond = self.expr()?;
+                if self.peek() == &Tok::Sym(",") {
+                    return self.fail("\"assert\" shows both sides itself, so it takes no message").short("assert takes no message");
+                }
+                self.end_line()?;
+                return Ok(made(StmtKind::Assert(cond)));
+            }
+            Tok::Sym("import") => return self.fail("\"import\" can't be inside another block"),
+            Tok::Name(word) if word == "parallel" => {
+                match self.tokens[self.at + 1].tok {
+                    Tok::Sym(":") => {
+                        self.next();
+                        return Ok(made(StmtKind::Parallel(self.block()?)));
+                    }
+                    Tok::Sym("for") => {
+                        self.next();
+                        self.next();
+                        let (names, over) = self.for_what(false)?;
+                        return Ok(made(StmtKind::ParallelFor(names, over, self.block()?)));
+                    }
+                    _ => {}
+                }
+            }
+            Tok::Name(_) if self.is_test() => return self.fail("a test can't be inside another block"),
             Tok::Name(_) if self.starts("group") => return self.fail("a group with a name can't be inside another block"),
             Tok::Sym(word @ ("else" | "elif")) => {
                 return self.fail(format!("this \"{word}\" has no \"if\" right above it"));
@@ -461,6 +579,8 @@ impl Parser {
             Tok::Sym("+=") => Some(BinOp::Add),
             Tok::Sym("-=") => Some(BinOp::Sub),
             Tok::Sym("*=") => Some(BinOp::Mul),
+            Tok::Sym("/=") => Some(BinOp::Div),
+            Tok::Sym("%=") => Some(BinOp::Mod),
             _ => return Ok(StmtKind::Expr(target)),
         };
         if !matches!(target.kind, ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..)) {
@@ -478,6 +598,48 @@ impl Parser {
             ExprKind::Name(name) => StmtKind::Assign(name, value),
             _ => StmtKind::Set(target, value),
         })
+    }
+
+    /// name in values, or two names: the position and the item, or a dict's key and value
+    /// `short` is for [x for x in values if ...], where the "if" is not part of the values.
+    fn for_what(&mut self, short: bool) -> Result<(Vec<Named>, Expr)> {
+        let mut names: Vec<Named> = Vec::new();
+        loop {
+            let (line, col) = self.here();
+            let name = self.name("a name for each item")?;
+            if names.iter().any(|n| n.name == name) {
+                return err(line, col, format!("\"{name}\" is here twice"));
+            }
+            if names.len() == 2 {
+                return err(line, col, "a loop has one name, or two: for i, x in items");
+            }
+            names.push(Named { name, line, col });
+            if !self.eat(",") {
+                break;
+            }
+        }
+        self.expect("in")?;
+        Ok((names, if short { self.or()? } else { self.expr()? }))
+    }
+
+    fn try_rest(&mut self, line: usize, col: usize) -> Result<Stmt> {
+        let body = self.block()?;
+        if !self.eat("except") {
+            return self.fail("a \"try\" needs an \"except why:\" below it, saying what to do then").short("try needs except why:");
+        }
+        let (at, next) = (self.here(), self.tokens.get(self.at + 1).map(|t| t.tok.clone()));
+        let why = match (self.peek().clone(), next) {
+            (Tok::Name(name), Some(Tok::Sym(":"))) => {
+                self.next();
+                Some(Named { name, line: at.0, col: at.1 })
+            }
+            (Tok::Name(_), _) => {
+                return self.fail("write \"except why:\"; \"why\" is then the text that says what went wrong").short("except why:");
+            }
+            _ => None,
+        };
+        let other = self.block()?;
+        Ok(Stmt { kind: StmtKind::Try(body, why, other), line, col })
     }
 
     fn if_rest(&mut self, line: usize, col: usize) -> Result<Stmt> {
@@ -507,6 +669,16 @@ impl Parser {
     /// "->" turns everything to its left into another type, so it binds loosest.
     fn expr(&mut self) -> Result<Expr> {
         let mut value = self.or()?;
+        let (line, col) = self.here();
+        if self.eat("if") {
+            let cond = self.or()?;
+            if !self.eat("else") {
+                return self.fail("say what it is otherwise, like: a if b else c").short("missing else");
+            }
+            // One after another: a if b else c if d else e
+            let other = self.choice()?;
+            value = Expr { kind: ExprKind::Choose(Box::new(cond), Box::new(value), Box::new(other)), line, col };
+        }
         let mut converted = None;
         while self.peek() == &Tok::Sym("->") {
             let (line, col) = self.here();
@@ -516,12 +688,27 @@ impl Parser {
             converted = Some(to);
         }
         if let (Some(to), Tok::Sym(op)) = (converted, self.peek()) {
-            if !matches!(*op, ":" | ")" | "," | "]" | "=" | "+=" | "-=" | "*=") {
+            if !matches!(*op, ":" | ")" | "," | "]" | "}" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "for" | "if" | "else") {
                 let msg = format!("put brackets around the conversion, like (x -> {}) {op} 1", to.name());
                 return self.fail(msg);
             }
         }
         Ok(value)
+    }
+
+    /// The part after "else", which can be another choice.
+    fn choice(&mut self) -> Result<Expr> {
+        let value = self.or()?;
+        let (line, col) = self.here();
+        if !self.eat("if") {
+            return Ok(value);
+        }
+        let cond = self.or()?;
+        if !self.eat("else") {
+            return self.fail("say what it is otherwise, like: a if b else c").short("missing else");
+        }
+        let other = self.choice()?;
+        Ok(Expr { kind: ExprKind::Choose(Box::new(cond), Box::new(value), Box::new(other)), line, col })
     }
 
     fn or(&mut self) -> Result<Expr> {
@@ -636,7 +823,14 @@ impl Parser {
             let inner = self.unary()?;
             return Ok(Expr { kind: ExprKind::Neg(Box::new(inner)), line, col });
         }
-        self.postfix()
+        let base = self.postfix()?;
+        let (line, col) = self.here();
+        if !self.eat("**") {
+            return Ok(base);
+        }
+        // From the right: 2 ** 3 ** 2 is 2 ** 9.
+        let power = self.unary()?;
+        Ok(Expr { kind: ExprKind::Power(Box::new(base), Box::new(power)), line, col })
     }
 
     /// A value followed by any number of .field, .method(...) and [position].
@@ -659,16 +853,18 @@ impl Parser {
             } else if self.peek() == &Tok::Sym("[") {
                 let (line, col) = self.here();
                 self.next();
-                let part = |p: &Parser| p.peek() == &Tok::Sym(":");
-                if part(self) {
-                    return err(line, col, "taking a part like [1:3] is not supported yet");
-                }
-                let index = self.expr()?;
-                if part(self) {
-                    return err(line, col, "taking a part like [1:3] is not supported yet");
-                }
+                let from = if self.peek() == &Tok::Sym(":") { None } else { Some(Box::new(self.expr()?)) };
+                let kind = if self.eat(":") {
+                    let to = if matches!(self.peek(), Tok::Sym("]" | ":")) { None } else { Some(Box::new(self.expr()?)) };
+                    if self.peek() == &Tok::Sym(":") {
+                        return self.fail("a part has a start and an end, like [1:3], and no step").short("no step in [a:b]");
+                    }
+                    ExprKind::Part(Box::new(value), from, to)
+                } else {
+                    ExprKind::Index(Box::new(value), from.unwrap())
+                };
                 self.expect("]")?;
-                value = Expr { kind: ExprKind::Index(Box::new(value), Box::new(index)), line, col };
+                value = Expr { kind, line, col };
             } else {
                 return Ok(value);
             }
@@ -703,16 +899,23 @@ impl Parser {
         while !self.eat(")") {
             let next = self.tokens.get(self.at + 1).map(|t| &t.tok);
             if let (Tok::Name(name), Some(Tok::Sym("="))) = (self.peek().clone(), next) {
-                if name != "by" {
-                    return self.fail("inputs are given in order, without names");
-                }
+                let (line, col) = self.here();
                 self.next();
                 self.next();
-                if !self.eat(".") {
-                    return self.fail("write the field with a dot, like by=.temp");
+                if name == "by" && self.eat(".") {
+                    by = Some(self.name("a field name")?);
+                } else {
+                    let twice = |a: &Expr| matches!(&a.kind, ExprKind::Given(n, _) if *n == name);
+                    if args.iter().any(twice) {
+                        return err(line, col, format!("\"{name}\" is given twice"));
+                    }
+                    let value = self.expr()?;
+                    args.push(Expr { kind: ExprKind::Given(name, Box::new(value)), line, col });
                 }
-                by = Some(self.name("a field name")?);
             } else {
+                if args.last().is_some_and(|a| matches!(a.kind, ExprKind::Given(..))) {
+                    return self.fail("inputs without a name come before those with one").short("unnamed inputs first");
+                }
                 args.push(self.expr()?);
             }
             if !self.eat(",") {
@@ -764,13 +967,59 @@ impl Parser {
                 self.next();
                 let mut items = Vec::new();
                 while !self.eat("]") {
-                    items.push(self.expr()?);
+                    let item = self.expr()?;
+                    if items.is_empty() && self.peek() == &Tok::Sym("for") {
+                        return made(self.each(None, item, "]")?);
+                    }
+                    items.push(item);
                     if !self.eat(",") {
                         self.expect("]")?;
                         break;
                     }
                 }
                 made(ExprKind::List(items))
+            }
+            Tok::Sym("{") => {
+                self.next();
+                let mut items = Vec::new();
+                while !self.eat("}") {
+                    let key = self.expr()?;
+                    if !self.eat(":") {
+                        return self.fail("a dict has a key and a value for each thing, like {\"a\": 1}").short("expected key: value");
+                    }
+                    let value = self.expr()?;
+                    if items.is_empty() && self.peek() == &Tok::Sym("for") {
+                        return made(self.each(Some(key), value, "}")?);
+                    }
+                    items.push((key, value));
+                    if !self.eat(",") {
+                        self.expect("}")?;
+                        break;
+                    }
+                }
+                made(ExprKind::Dict(items))
+            }
+            Tok::Mixed(pieces) => {
+                self.next();
+                let mut parts = Vec::new();
+                for piece in pieces {
+                    match piece {
+                        Piece::Text(text) if text.is_empty() => {}
+                        Piece::Text(text) => parts.push((Expr { kind: ExprKind::Str(text), line, col }, Look::default())),
+                        Piece::Code(tokens, look) => {
+                            let end = tokens.last().map_or(col, |t| t.col);
+                            let look = look.map_or(Ok(Look::default()), |look| read_look(&look, line, end + 1))?;
+                            let mut inner = Parser { tokens, at: 0, named_types: Vec::new(), errors: Vec::new() };
+                            let value = inner.expr()?;
+                            if inner.peek() != &Tok::End {
+                                return inner.fail("expected \"}\" here");
+                            }
+                            self.named_types.append(&mut inner.named_types);
+                            parts.push((value, look));
+                        }
+                    }
+                }
+                made(ExprKind::Mixed(parts))
             }
             Tok::Name(name) if name == "lambda" && !matches!(self.tokens[self.at + 1].tok, Tok::Sym("=" | ")" | ",") | Tok::Newline) => {
                 self.fail("there is no \"lambda\"; write a func").short("no lambda; use func")
@@ -788,13 +1037,82 @@ impl Parser {
     }
 }
 
+impl Parser {
+    /// The rest of [item for x in items if cond], after the item.
+    fn each(&mut self, key: Option<Expr>, item: Expr, end: &'static str) -> Result<ExprKind> {
+        self.expect("for")?;
+        let (names, over) = self.for_what(true)?;
+        let only = if self.eat("if") { Some(self.or()?) } else { None };
+        if matches!(self.peek(), Tok::Sym("for" | "if")) {
+            return self.fail("this form has one \"for\" and at most one \"if\"; use a loop for more").short("one for, one if; else use a loop");
+        }
+        self.expect(end)?;
+        Ok(ExprKind::Each(Box::new(Each { key, item, names, over, only })))
+    }
+}
+
+/// What follows ":" in f"{price:>8.2f}".
+fn read_look(text: &str, line: usize, col: usize) -> Result<Look> {
+    let mut look = Look::default();
+    let mut rest = text;
+    let eat = |what: &str, rest: &mut &str| {
+        let found = rest.starts_with(what);
+        *rest = &rest[if found { what.len() } else { 0 }..];
+        found
+    };
+    let number = |rest: &mut &str| {
+        let end = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+        let (digits, after) = rest.split_at(end);
+        *rest = after;
+        digits.parse::<usize>().ok()
+    };
+    look.side = ['<', '>', '^'].into_iter().find(|side| eat(&side.to_string(), &mut rest));
+    look.zeros = eat("0", &mut rest);
+    look.width = number(&mut rest).unwrap_or(0);
+    look.commas = eat(",", &mut rest);
+    if eat(".", &mut rest) {
+        look.decimals = number(&mut rest);
+        look.percent = eat("%", &mut rest);
+        let ended = look.percent || eat("f", &mut rest);
+        if look.decimals.is_none() || !ended {
+            return err(line, col, "write how many digits follow the point like .2f").short(".2 -> .2f");
+        }
+    } else if eat("%", &mut rest) {
+        return err(line, col, "say how many digits follow the point, like .1%").short("% -> .1%");
+    } else if !eat("d", &mut rest) && eat("f", &mut rest) {
+        return err(line, col, "say how many digits follow the point, like .2f").short("f -> .2f");
+    }
+    let odd = look.zeros && (look.commas || look.side.is_some()) || look.width > 999 || look.decimals.is_some_and(|d| d > 99);
+    if !rest.is_empty() || odd || look == Look::default() {
+        let msg = format!("\"{text}\" is not a way to show a value; use one like .2f, 05, >10, <10, ^10 or a comma");
+        return err(line, col, msg).short(format!("{text}: use .2f 05 >10 <10 ^10 ,"));
+    }
+    Ok(look)
+}
+
+/// Written out in full, so that it is the same wherever it is used.
+fn is_plain(expr: &Expr) -> bool {
+    match &expr.kind {
+        ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
+        ExprKind::Neg(a) => matches!(a.kind, ExprKind::Int(_) | ExprKind::Float(_)),
+        ExprKind::List(items) => items.iter().all(is_plain),
+        ExprKind::Dict(items) => items.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
+        ExprKind::Group(items) => items.iter().all(|(_, value)| is_plain(value)),
+        _ => false,
+    }
+}
+
 fn has_call(expr: &Expr) -> bool {
     match &expr.kind {
-        ExprKind::Call(..) | ExprKind::Method(..) => true,
-        ExprKind::Field(a, _) | ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Convert(a, _) => has_call(a),
-        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::In(a, b) => {
+        ExprKind::Call(..) | ExprKind::Method(..) | ExprKind::Each(_) => true,
+        ExprKind::Field(a, _) | ExprKind::Neg(a) | ExprKind::Not(a) | ExprKind::Convert(a, _) | ExprKind::Given(_, a) => has_call(a),
+        ExprKind::Index(a, b) | ExprKind::Binary(_, a, b) | ExprKind::And(a, b) | ExprKind::Or(a, b) | ExprKind::In(a, b) | ExprKind::Power(a, b) => {
             has_call(a) || has_call(b)
         }
+        ExprKind::Choose(a, b, c) => has_call(a) || has_call(b) || has_call(c),
+        ExprKind::Part(a, from, to) => has_call(a) || [from, to].into_iter().flatten().any(|e| has_call(e)),
+        ExprKind::Mixed(parts) => parts.iter().any(|(value, _)| has_call(value)),
+        ExprKind::Dict(items) => items.iter().any(|(k, v)| has_call(k) || has_call(v)),
         ExprKind::List(items) => items.iter().any(has_call),
         ExprKind::Group(items) => items.iter().any(|(_, value)| has_call(value)),
         _ => false,

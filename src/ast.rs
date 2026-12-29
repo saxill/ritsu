@@ -1,4 +1,6 @@
 /// The program as written.
+use std::rc::Rc;
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Type {
     Int,
@@ -6,6 +8,8 @@ pub enum Type {
     Bool,
     Str,
     List(Box<Type>),
+    /// What the keys are, and what they lead to.
+    Dict(Box<Type>, Box<Type>),
     /// A type made with "group Name(...)".
     Record(String),
     /// A group without a name: what each value is called, and its type.
@@ -19,6 +23,10 @@ pub enum Type {
 impl Type {
     pub fn list(of: Type) -> Type {
         Type::List(Box::new(of))
+    }
+
+    pub fn dict(key: Type, value: Type) -> Type {
+        Type::Dict(Box::new(key), Box::new(value))
     }
 
     /// With "a" or "an" in front, for messages.
@@ -38,6 +46,7 @@ impl Type {
             Type::Bool => "bool".into(),
             Type::Str => "str".into(),
             Type::List(of) => format!("list[{}]", of.name()),
+            Type::Dict(key, value) => format!("dict[{}, {}]", key.name(), value.name()),
             Type::Record(name) => name.clone(),
             Type::Group(fields) => {
                 let fields: Vec<String> = fields.iter().map(|(name, ty)| format!("{name} is {}", ty.name())).collect();
@@ -54,7 +63,7 @@ impl Type {
 
     /// Lives in memory that has to be freed.
     pub fn on_heap(&self) -> bool {
-        matches!(self, Type::Str | Type::List(_) | Type::Record(_) | Type::Group(_))
+        matches!(self, Type::Str | Type::List(_) | Type::Dict(..) | Type::Record(_) | Type::Group(_))
     }
 }
 
@@ -112,12 +121,25 @@ pub enum ExprKind {
     Binary(BinOp, Box<Expr>, Box<Expr>),
     And(Box<Expr>, Box<Expr>),
     Or(Box<Expr>, Box<Expr>),
+    /// a ** b
+    Power(Box<Expr>, Box<Expr>),
     /// The last part is the field in "by=.field".
     Call(String, Vec<Expr>, Option<String>),
     Method(Box<Expr>, String, Vec<Expr>),
     Field(Box<Expr>, String),
     Index(Box<Expr>, Box<Expr>),
+    /// xs[from:to], where either can be left out.
+    Part(Box<Expr>, Option<Box<Expr>>, Option<Box<Expr>>),
     List(Vec<Expr>),
+    /// {key: value}
+    Dict(Vec<(Expr, Expr)>),
+    /// f"...": pieces of text and values, each with how to show it.
+    Mixed(Vec<(Expr, Look)>),
+    /// a if cond else b: cond, a, b
+    Choose(Box<Expr>, Box<Expr>, Box<Expr>),
+    Each(Box<Each>),
+    /// An input that is given by its name: f(size=2)
+    Given(String, Box<Expr>),
     /// (name = value, name = value)
     Group(Vec<(String, Expr)>),
     /// item, container
@@ -125,21 +147,54 @@ pub enum ExprKind {
     Convert(Box<Expr>, Type),
 }
 
-#[derive(Debug)]
+/// How to show a value, from what follows ":" in f"{price:>8.2f}".
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Look {
+    /// '<', '>' or '^': where the value goes if there is room left.
+    pub side: Option<char>,
+    pub width: usize,
+    /// Fill the room with zeros.
+    pub zeros: bool,
+    /// Put a comma between thousands.
+    pub commas: bool,
+    pub decimals: Option<usize>,
+    pub percent: bool,
+}
+
+/// [item for names in over if only], or {key: item for ...}
+#[derive(Debug, Clone)]
+pub struct Each {
+    pub key: Option<Expr>,
+    pub item: Expr,
+    pub names: Vec<Named>,
+    pub over: Expr,
+    pub only: Option<Expr>,
+}
+
+#[derive(Debug, Clone)]
 pub struct Stmt {
     pub kind: StmtKind,
     pub line: usize,
     pub col: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum StmtKind {
     Assign(String, Expr),
     /// name is type = value, or just name is type
     Declare(String, Type, Option<Expr>),
     /// Change a field or an item: place, value
     Set(Expr, Expr),
-    For(String, Expr, Vec<Stmt>),
+    /// Names, what to go through, body. With two names the first is the
+    /// position or the key.
+    For(Vec<Named>, Expr, Vec<Stmt>),
+    /// Body, the name for what went wrong, what to do then.
+    Try(Vec<Stmt>, Option<Named>, Vec<Stmt>),
+    /// Every line at the same time.
+    Parallel(Vec<Stmt>),
+    /// Every round at the same time.
+    ParallelFor(Vec<Named>, Expr, Vec<Stmt>),
+    Assert(Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     Break,
@@ -158,7 +213,7 @@ pub struct Named {
     pub col: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Func {
     pub name: String,
     /// Started with "tool", so AI models can use it.
@@ -166,6 +221,8 @@ pub struct Func {
     /// The text on its first lines, which says what it does.
     pub about: String,
     pub params: Vec<(String, Type)>,
+    /// What each input is if it is left out.
+    pub defaults: Vec<Option<Expr>>,
     pub returns: Option<Type>,
     pub body: Vec<Stmt>,
     pub line: usize,
@@ -187,16 +244,22 @@ pub struct Agent {
 pub struct Record {
     pub name: String,
     pub fields: Vec<(String, Type)>,
+    /// What each value is if it is left out.
+    pub defaults: Vec<Option<Expr>>,
     pub line: usize,
     pub col: usize,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct Program {
     pub records: Vec<Record>,
     /// Every use of a type name that is not built in, to be checked later.
     pub named_types: Vec<(String, usize, usize)>,
-    pub funcs: Vec<Func>,
+    pub funcs: Vec<Rc<Func>>,
     pub agents: Vec<Agent>,
+    /// test "name": ...
+    pub tests: Vec<Func>,
+    /// The other files this one uses.
+    pub imports: Vec<Named>,
     pub main: Vec<Stmt>,
 }

@@ -130,3 +130,65 @@ fn mistakes_are_explained_in_full_and_in_short() {
 fn lost_work_is_warned_about() {
     check_words("warnings", true);
 }
+
+/// Short programs with what they print, many in one file. Each ends with its
+/// exit status, its output, and the first line of what it says went wrong.
+/// Run with RITSU_ACCEPT=1 to write down what they do now, then read that.
+#[test]
+fn snippets_do_what_is_written_below_them() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/snippets");
+    let mut files: Vec<PathBuf> = fs::read_dir(folder).unwrap().map(|e| e.unwrap().path()).collect();
+    files.retain(|file| cfg!(unix) || !file.ends_with("unix.txt"));
+    let mut wrong = Vec::new();
+    for file in files {
+        let text = fs::read_to_string(&file).unwrap().replace("\r\n", "\n");
+        let snippets: Vec<(&str, &str)> = text.trim_end().split("\n---\n").map(|s| s.split_once("\n=> ").unwrap_or((s, ""))).collect();
+        let made: Vec<std::sync::Mutex<String>> = snippets.iter().map(|_| Default::default()).collect();
+        let next = std::sync::atomic::AtomicUsize::new(0);
+        let name = file.file_stem().unwrap().to_string_lossy().into_owned();
+        std::thread::scope(|scope| {
+            for _ in 0..4 {
+                scope.spawn(|| {
+                    while let Some(i) = Some(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)).filter(|i| *i < snippets.len()) {
+                        *made[i].lock().unwrap() = run_snippet(snippets[i].0, &format!("{name}-{i}"));
+                    }
+                });
+            }
+        });
+        let made: Vec<String> = made.into_iter().map(|m| m.into_inner().unwrap()).collect();
+        if std::env::var_os("RITSU_ACCEPT").is_some() {
+            let all: Vec<String> = snippets.iter().zip(&made).map(|((code, _), made)| format!("{code}\n=> {made}")).collect();
+            fs::write(&file, all.join("\n---\n") + "\n").unwrap();
+            continue;
+        }
+        for ((code, want), made) in snippets.iter().zip(&made) {
+            if want != made {
+                wrong.push(format!("{name}:\n{code}\n--- got\n{made}\n--- want\n{want}\n"));
+            }
+        }
+    }
+    report(wrong);
+}
+
+fn run_snippet(code: &str, name: &str) -> String {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("snippets").join(name);
+    let _ = fs::remove_dir_all(&folder);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("main.rit"), format!("{code}\n")).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ritsu"));
+    command.args(["run", "main.rit"]).current_dir(&folder).env("RITSU_MEMORY", "1").env("MallocScribble", "1");
+    let ran = command.stdin(std::process::Stdio::null()).output().unwrap();
+    let status = ran.status.code().unwrap_or(-1);
+    let (out, err) = (String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&ran.stderr).into_owned());
+    let mut made = format!("{status}\n{out}");
+    for line in err.lines() {
+        let counts: Vec<&str> = line.split(' ').collect();
+        // Everything has to be freed, unless the program was stopped.
+        if counts[0] == "memory:" && counts[1] == counts[3] {
+            continue;
+        }
+        made += &format!("!! {line}\n");
+        break;
+    }
+    made.trim_end().to_string()
+}

@@ -9,7 +9,7 @@
 
 use std::collections::HashMap;
 
-use crate::typed::{BinOp, Expr, ExprKind, Func, Program, Stmt, StmtKind, Type, each_stmt};
+use crate::typed::{BinOp, Expr, ExprKind, Func, Part, Program, Stmt, StmtKind, Type, each_stmt};
 
 /// A list that has a name: a local, or a field of one.
 type Place = (usize, Vec<usize>);
@@ -118,7 +118,7 @@ impl Known {
     /// Anything in this expression that takes items off lists.
     fn after_pops(&mut self, e: &Expr) {
         e.visit(&mut |e| {
-            if let ExprKind::Pop(list) = &e.kind {
+            if let ExprKind::Pop(list, _) = &e.kind {
                 if let Some(root) = list.root() {
                     self.forget_lengths(|(slot, _)| *slot == root);
                 }
@@ -152,9 +152,12 @@ impl Known {
         match &e.kind {
             ExprKind::Int(n) => Fact::between(*n as i128, *n as i128),
             ExprKind::Local { slot, .. } => self.of(*slot),
+            ExprKind::Choose(_, a, b) => self.fact(a).or(&self.fact(b)),
             ExprKind::Len(list) => {
                 let mut fact = Fact::between(0, LONGEST);
-                fact.below.extend(place(list).map(|p| (p, 0)));
+                if let Type::List(_) = list.ty {
+                    fact.below.extend(place(list).map(|p| (p, 0)));
+                }
                 fact
             }
             ExprKind::Runtime("rt_str_len", ..) => Fact::between(0, LONGEST),
@@ -284,7 +287,12 @@ impl Known {
             let (slot, (down, up)) = match &stmt.kind {
                 StmtKind::Assign(slot, value) => (*slot, steps(*slot, value)),
                 StmtKind::Range { slot, .. } => (*slot, (true, true)),
-                StmtKind::For(l) => (l.slot, (true, true)),
+                StmtKind::For(l) => {
+                    l.slots.iter().for_each(|(slot, _)| {
+                        moves.insert(*slot, (true, true));
+                    });
+                    return;
+                }
                 StmtKind::Set(target, _) => return known.after_set(target),
                 _ => return,
             };
@@ -340,13 +348,26 @@ impl Optimizer<'_> {
             known.after_pops(b);
             return;
         }
+        if let ExprKind::Choose(cond, a, b) = &mut e.kind {
+            self.expr(cond, known);
+            let (mut yes, mut no) = (known.clone(), known.clone());
+            if !cond.pops() {
+                yes.learn(cond, true);
+                no.learn(cond, false);
+            }
+            self.expr(a, &mut yes);
+            self.expr(b, &mut no);
+            known.after_pops(a);
+            known.after_pops(b);
+            return;
+        }
         for part in e.parts_mut() {
             self.expr(part, known);
         }
         // With an item taken off somewhere inside, the parts were worked out at
         // different moments, and what is known now may not fit all of them.
         if e.pops() {
-            if let ExprKind::Pop(list) = &e.kind {
+            if let ExprKind::Pop(list, _) = &e.kind {
                 if let Some(root) = list.root() {
                     known.forget_lengths(|(slot, _)| *slot == root);
                 }
@@ -354,7 +375,7 @@ impl Optimizer<'_> {
             return;
         }
         match &e.kind {
-            ExprKind::Index(list, at) if list.ty != Type::Str => {
+            ExprKind::Index(list, at) if matches!(list.ty, Type::List(_)) => {
                 let Some(place) = place(list) else { return };
                 let fact = known.fact(at);
                 e.proof.fits = fact.inside(&place);
@@ -409,6 +430,11 @@ impl Optimizer<'_> {
                 self.expr(value, &mut known);
                 self.expr(list, &mut known);
             }
+            StmtKind::Insert(list, at, value) => {
+                self.expr(value, &mut known);
+                self.expr(at, &mut known);
+                self.expr(list, &mut known);
+            }
             StmtKind::If(cond, then, other) => {
                 self.expr(cond, &mut known);
                 let (mut yes, mut no) = (known.clone(), known);
@@ -461,9 +487,20 @@ impl Optimizer<'_> {
             }
             StmtKind::For(l) => {
                 self.expr(&mut l.over, &mut known);
-                known.assign(l.slot, Fact::any());
-                let top = known.at_top(&l.body, None);
+                for (slot, _) in &l.slots {
+                    known.assign(*slot, Fact::any());
+                }
+                let mut top = known.at_top(&l.body, None);
+                let position = l.slots.iter().find(|(_, part)| *part == Part::Position).map(|(slot, _)| *slot);
+                if let Some(slot) = position {
+                    // The loop sets it itself each time, as in `Range`.
+                    let mut fact = Fact::between(0, LONGEST);
+                    fact.below.extend(place(&l.over).map(|p| (p, -1)));
+                    fact.below.retain(|b| !l.own_list && top.lengths_kept(b, &l.body));
+                    top.0.insert(slot, fact);
+                }
                 self.block(&mut l.body, Some(top.clone()));
+                position.map(|slot| top.0.remove(&slot));
                 return Some(top);
             }
             StmtKind::Return(value) => {
@@ -474,8 +511,8 @@ impl Optimizer<'_> {
             }
             StmtKind::Break | StmtKind::Continue => return None,
             StmtKind::Expr(value) => self.expr(value, &mut known),
-            StmtKind::Print(items) => {
-                for item in items {
+            StmtKind::Print(items, end) => {
+                for item in items.iter_mut().chain(end) {
                     self.expr(item, &mut known);
                 }
             }

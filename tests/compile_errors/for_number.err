@@ -1,1 +1,1 @@
-line 1: "for" goes through a list, text or range(...), not an int
+line 1: "for" goes through a list, dict, text or range(...), not an int

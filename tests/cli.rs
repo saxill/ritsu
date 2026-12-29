@@ -110,9 +110,10 @@ const HABITS: &[(&str, &str)] = &[
     ("x = true\n", "write \"True\" instead of \"true\""),
     ("x = None\n", "there is no \"None\" in Ritsu"),
     ("x = 1;\n", "start a new line instead of using \";\""),
-    ("x = f\"a{1}\"\n", "values can't be put inside text yet; join them, like \"n is \" + (n -> str)"),
-    ("x = {\"a\": 1}\n", "dictionaries are not supported yet; use a group, like (name = \"a\", size = 1)"),
-    ("import os\n", "there are no imports in Ritsu"),
+    ("from os import path\n", "write \"import os\", and use what is in it as os.name"),
+    ("x = [1]\ndel x[0]\n", "use pop to take something out, like x.pop(1)"),
+    ("raise ValueError\n", "use fail(\"what went wrong\") instead of \"raise\""),
+    ("with open(\"a\") as f:\n    print(f)\n", "there is no \"with\"; file.read and file.write open and close files themselves"),
     ("let x = 1\n", "leave out \"let\"; write x = ..."),
     ("x = 1\nx++\n", "write \"x += 1\" instead of \"x++\""),
     ("x = 1\nif x = 1:\n    print(x)\n", "use \"==\" to compare"),
@@ -124,7 +125,7 @@ const HABITS: &[(&str, &str)] = &[
     ("xs = [2, 1]\nxs.sort()\n", "write \"xs = sort(xs)\""),
     ("xs = [1]\nprint(xs.contains(1))\n", "write \"x in items\""),
     ("func f():\n    pass\n", "there is no \"pass\"; a block needs a line that does something"),
-    ("try:\n    x = 1\n", "errors can't be caught yet"),
+    ("try:\n    x = 1\n", "a \"try\" needs an \"except why:\" below it, saying what to do then"),
     ("x = lambda y: y\n", "there is no \"lambda\"; write a func"),
     ("print(5.upper())\n", "an int has no \"upper\""),
     ("name = \"a\"\nprint(name.uper())\n", "a str has no \"uper\". Did you mean \"upper\"?"),
@@ -165,4 +166,22 @@ fn run_shows_the_line_that_failed() {
         assert_eq!(done.status.code(), Some(1));
         assert_eq!(String::from_utf8_lossy(&done.stderr), want);
     }
+}
+
+#[test]
+fn a_program_gets_what_was_typed_after_it_and_while_it_runs() {
+    use std::io::Write;
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("typed");
+    fs::create_dir_all(&dir).unwrap();
+    let code = "print(args())\nname = input(\"name? \")\nage = input() -> int\nprint(f\"{name} is {age}\")\ninput(\"more? \")\n";
+    fs::write(dir.join("t.rit"), code).unwrap();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_ritsu"));
+    command.args(["run", "t.rit", "--agent", "one", "--two", "t h r é e"]).current_dir(&dir);
+    use std::process::Stdio;
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all("Ada Lovelace\r\n36\n".as_bytes()).unwrap();
+    let done = child.wait_with_output().unwrap();
+    let want = "[\"one\", \"--two\", \"t h r é e\"]\nname? Ada Lovelace is 36\nmore? ";
+    assert_eq!(String::from_utf8_lossy(&done.stdout).replace("\r\n", "\n"), want);
+    assert_eq!(String::from_utf8_lossy(&done.stderr), "5 there is no more input\n");
 }

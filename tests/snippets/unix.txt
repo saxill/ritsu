@@ -1,0 +1,22 @@
+d = run(["echo", "hi there"])
+print(d, d.out.trim())
+=> 0
+(status=0, out="hi there\n", err="") hi there
+---
+r = run(["cat"], input = "some text")
+print(r.status, r.out)
+=> 0
+0 some text
+---
+r = run(["sh", "-c", "echo bad >&2; exit 4"])
+print(r)
+=> 0
+(status=4, out="", err="bad\n")
+---
+run(["nothing-like-this"])
+=> 1
+!! line 1: could not run "nothing-like-this": it is not there
+---
+run(["true"][1:])
+=> 1
+!! line 1: this list is empty; its first word is the program to run

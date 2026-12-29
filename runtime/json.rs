@@ -3,6 +3,7 @@
 
 use std::fmt::Write;
 
+use crate::dict::{Dict, key_kind, rt_dict_new, rt_dict_place};
 use crate::fail;
 use crate::values::{Kind, Str, free, free_record, items, list_of, new_text, rt_record_new, text};
 
@@ -40,6 +41,21 @@ unsafe fn write(word: u64, kind: &Kind, line: i64, out: &mut String) {
                     write(*item, kind.item(), line, out);
                 }
                 out.push(']');
+            }
+            6 => {
+                out.push('{');
+                for (i, entry) in (*(word as *const Dict)).entries().enumerate() {
+                    if i > 0 {
+                        out.push_str(", ");
+                    }
+                    match key_kind(kind).tag {
+                        3 => write_text(text(entry.key as *const Str), out),
+                        _ => write_text(&(entry.key as i64).to_string(), out),
+                    }
+                    out.push_str(": ");
+                    write(entry.value, kind.item(), line, out);
+                }
+                out.push('}');
             }
             _ => {
                 out.push('{');
@@ -220,7 +236,7 @@ impl<'a> Reader<'a> {
 
     /// The value here is not of the wanted kind.
     fn wrong<T>(&self, kind: &Kind) -> Result<T> {
-        let want = ["an int", "a float", "a bool", "a str", "a list", "a group"][kind.tag as usize];
+        let want = ["an int", "a float", "a bool", "a str", "a list", "a group", "a dict"][kind.tag as usize];
         let rest = &self.text[self.at..];
         let got = match self.peek() {
             Some(b'"') => "text",
@@ -288,8 +304,43 @@ impl<'a> Reader<'a> {
                 list_of(found) as u64
             }
             (5, Some(b'{')) => unsafe { self.group(kind)? },
+            (6, Some(b'{')) => unsafe { self.dict(kind)? },
             _ => return self.wrong(kind),
         })
+    }
+
+    /// Any names, each with a value of the same kind. The last one counts if a
+    /// name is there twice.
+    unsafe fn dict(&mut self, kind: &Kind) -> Result<u64> {
+        let dict = rt_dict_new(0);
+        let read = self.fields(|reader, name| unsafe {
+            let key = match key_kind(kind).tag {
+                3 => None,
+                _ => match name.parse::<i64>() {
+                    Ok(number) => Some(number as u64),
+                    Err(_) => {
+                        let place = reader.place();
+                        let inside = if place.is_empty() { place } else { format!(" in {place}") };
+                        return Err(format!("the JSON has the name {name:?}{inside}, which is not an int"));
+                    }
+                },
+            };
+            reader.path.push(Step::Field(name.clone()));
+            let value = reader.value(kind.item())?;
+            reader.path.pop();
+            let key = key.unwrap_or_else(|| new_text(&name) as u64);
+            let place = rt_dict_place(&mut *dict, key, kind, 1);
+            if *place != 0 {
+                free(*place, kind.item());
+            }
+            place.write(value);
+            Ok(())
+        });
+        if let Err(why) = read {
+            unsafe { free(dict as u64, kind) };
+            return Err(why);
+        }
+        Ok(dict as u64)
     }
 
     unsafe fn group(&mut self, kind: &Kind) -> Result<u64> {
@@ -299,6 +350,11 @@ impl<'a> Reader<'a> {
             match (0..kind.fields).find(|i| kind.field(*i).0 == name) {
                 Some(i) => {
                     let field = kind.field(i).1;
+                    // Often written for something that is left out.
+                    reader.space();
+                    if kind.default(i).is_some() && reader.word("null") {
+                        return Ok(());
+                    }
                     reader.path.push(Step::Field(name));
                     let value = reader.value(field)?;
                     reader.path.pop();
@@ -309,6 +365,15 @@ impl<'a> Reader<'a> {
                     seen[i] = true;
                 }
                 None => reader.skip(0)?,
+            }
+            Ok(())
+        });
+        let read = read.and_then(|()| unsafe {
+            for i in 0..kind.fields {
+                if let (false, Some(default)) = (seen[i], kind.default(i)) {
+                    record.add(i).write(crate::json::read(default, kind.field(i).1)?);
+                    seen[i] = true;
+                }
             }
             Ok(())
         });

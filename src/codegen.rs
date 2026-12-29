@@ -13,7 +13,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::typed::{BinOp, Expr, ExprKind, Func, Program, Records, Stmt, StmtKind, Type, each_stmt};
+use crate::typed::{Best, BinOp, Expr, ExprKind, Func, Look, Part, Program, Stmt, StmtKind, Type, each_stmt};
 
 type Failure = String;
 
@@ -23,78 +23,156 @@ fn machine_type(ty: &Type) -> types::Type {
         Type::Float => types::F64,
         Type::Bool => types::I8,
         // An address.
-        Type::Str | Type::List(_) | Type::Record(_) | Type::Group(_) => types::I64,
+        Type::Str | Type::List(_) | Type::Dict(..) | Type::Record(_) | Type::Group(_) => types::I64,
         Type::Unknown(_) | Type::Nothing => unreachable!("the checker leaves no such values"),
     }
 }
 
+/// A whole number or an address, a float, and a bool.
+const I: types::Type = types::I64;
+const F: types::Type = types::F64;
+const B: types::Type = types::I8;
+
 /// The functions in the runtime library: name, inputs, output.
 const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
-    ("rt_start", &[], None),
-    ("rt_print_int", &[types::I64], None),
-    ("rt_print_float", &[types::F64], None),
-    ("rt_print_bool", &[types::I8], None),
+    ("rt_start", &[I, I], None),
+    ("rt_print_int", &[I], None),
+    ("rt_print_float", &[F], None),
+    ("rt_print_bool", &[B], None),
     ("rt_print_space", &[], None),
-    ("rt_print_str", &[types::I64], None),
-    ("rt_str_eq", &[types::I64, types::I64], Some(types::I8)),
+    ("rt_print_str", &[I], None),
+    ("rt_str_eq", &[I, I], Some(B)),
     ("rt_print_line", &[], None),
-    ("rt_fail_divide", &[types::I64], None),
-    ("rt_fail_overflow", &[types::I64], None),
-    ("rt_float_to_int", &[types::F64, types::I64], Some(types::I64)),
-    ("rt_float_mod", &[types::F64, types::F64], Some(types::F64)),
-    ("rt_float_floor_div", &[types::F64, types::F64], Some(types::F64)),
+    ("rt_fail_divide", &[I], None),
+    ("rt_fail_overflow", &[I], None),
+    ("rt_float_to_int", &[F, I], Some(I)),
+    ("rt_float_mod", &[F, F], Some(F)),
+    ("rt_float_floor_div", &[F, F], Some(F)),
     ("rt_finish", &[], None),
-    ("rt_str_join", &[types::I64, types::I64, types::I8], Some(types::I64)),
-    ("rt_str_cmp", &[types::I64, types::I64], Some(types::I64)),
-    ("rt_str_len", &[types::I64], Some(types::I64)),
-    ("rt_str_at", &[types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_str_chars", &[types::I64], Some(types::I64)),
-    ("rt_str_upper", &[types::I64], Some(types::I64)),
-    ("rt_str_lower", &[types::I64], Some(types::I64)),
-    ("rt_str_trim", &[types::I64], Some(types::I64)),
-    ("rt_str_split", &[types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_str_replace", &[types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_str_starts_with", &[types::I64, types::I64], Some(types::I8)),
-    ("rt_str_ends_with", &[types::I64, types::I64], Some(types::I8)),
-    ("rt_str_contains", &[types::I64, types::I64], Some(types::I8)),
-    ("rt_int_to_str", &[types::I64], Some(types::I64)),
-    ("rt_float_to_str", &[types::F64], Some(types::I64)),
-    ("rt_bool_to_str", &[types::I8], Some(types::I64)),
-    ("rt_str_to_int", &[types::I64, types::I64], Some(types::I64)),
-    ("rt_str_to_float", &[types::I64, types::I64], Some(types::F64)),
-    ("rt_list_new", &[types::I64], Some(types::I64)),
-    ("rt_list_add", &[types::I64, types::I64], None),
-    ("rt_list_pop", &[types::I64, types::I64], Some(types::I64)),
-    ("rt_list_join", &[types::I64, types::I64], Some(types::I64)),
-    ("rt_list_best", &[types::I64, types::I64, types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_list_sort", &[types::I64, types::I64, types::I64], None),
-    ("rt_list_reverse", &[types::I64], None),
-    ("rt_list_contains", &[types::I64, types::I64, types::I64], Some(types::I8)),
-    ("rt_fail_position", &[types::I64, types::I64, types::I64], None),
-    ("rt_record_new", &[types::I64], Some(types::I64)),
-    ("rt_copy", &[types::I64, types::I64], Some(types::I64)),
-    ("rt_free", &[types::I64, types::I64], None),
-    ("rt_same", &[types::I64, types::I64, types::I64], Some(types::I8)),
-    ("rt_json_write", &[types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_json_read", &[types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_env", &[types::I64], Some(types::I64)),
-    ("rt_http_get", &[types::I64, types::I64, types::I64], Some(types::I64)),
-    ("rt_http_post", &[types::I64, types::I64, types::I64, types::I8, types::I64], Some(types::I64)),
-    (
-        "rt_http_request",
-        &[types::I64, types::I64, types::I64, types::I64, types::I8, types::I64],
-        Some(types::I64),
-    ),
-    ("rt_print_value", &[types::I64, types::I64], None),
-    ("rt_agent_ask", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_str_join", &[I, I, B], Some(I)),
+    ("rt_str_cmp", &[I, I], Some(I)),
+    ("rt_str_len", &[I], Some(I)),
+    ("rt_str_at", &[I, I, I], Some(I)),
+    ("rt_str_chars", &[I], Some(I)),
+    ("rt_str_upper", &[I], Some(I)),
+    ("rt_str_lower", &[I], Some(I)),
+    ("rt_str_trim", &[I], Some(I)),
+    ("rt_str_split", &[I, I, I], Some(I)),
+    ("rt_str_replace", &[I, I, I], Some(I)),
+    ("rt_str_starts_with", &[I, I], Some(B)),
+    ("rt_str_ends_with", &[I, I], Some(B)),
+    ("rt_str_find", &[I, I], Some(I)),
+    ("rt_str_count", &[I, I], Some(I)),
+    ("rt_str_part", &[I, I, I], Some(I)),
+    ("rt_str_repeat", &[I, I, I], Some(I)),
+    ("rt_mix_new", &[I], Some(I)),
+    ("rt_mix_int", &[I, I, I], Some(I)),
+    ("rt_mix_float", &[I, F, I], Some(I)),
+    ("rt_mix_bool", &[I, B, I], Some(I)),
+    ("rt_mix_str", &[I, I, I], Some(I)),
+    ("rt_mix_value", &[I, I, I, I], Some(I)),
+    ("rt_str_contains", &[I, I], Some(B)),
+    ("rt_int_to_str", &[I], Some(I)),
+    ("rt_float_to_str", &[F], Some(I)),
+    ("rt_bool_to_str", &[B], Some(I)),
+    ("rt_str_to_int", &[I, I], Some(I)),
+    ("rt_str_to_float", &[I, I], Some(F)),
+    ("rt_list_new", &[I], Some(I)),
+    ("rt_list_add", &[I, I], None),
+    ("rt_list_pop", &[I, I], Some(I)),
+    ("rt_list_join", &[I, I], Some(I)),
+    ("rt_list_best", &[I, I, I, I, I], Some(I)),
+    ("rt_list_sort", &[I, I, I], None),
+    ("rt_list_reverse", &[I], None),
+    ("rt_list_shuffle", &[I], None),
+    ("rt_list_pick", &[I, I], Some(I)),
+    ("rt_list_find", &[I, I, I], Some(I)),
+    ("rt_list_count", &[I, I, I], Some(I)),
+    ("rt_list_part", &[I, I, I, I], Some(I)),
+    ("rt_list_repeat", &[I, I, I, I], Some(I)),
+    ("rt_list_extend", &[I, I, I, B], None),
+    ("rt_list_insert", &[I, I, I], None),
+    ("rt_list_take", &[I, I, I], Some(I)),
+    ("rt_dict_new", &[I], Some(I)),
+    ("rt_dict_at", &[I, I, I, I], Some(I)),
+    ("rt_dict_place", &[I, I, I, B], Some(I)),
+    ("rt_dict_get", &[I, I, I, I], Some(I)),
+    ("rt_dict_has", &[I, I, I], Some(B)),
+    ("rt_dict_pop", &[I, I, I, I], Some(I)),
+    ("rt_dict_keys", &[I, I], Some(I)),
+    ("rt_dict_values", &[I, I], Some(I)),
+    ("rt_list_contains", &[I, I, I], Some(B)),
+    ("rt_fail_position", &[I, I, I], None),
+    ("rt_record_new", &[I], Some(I)),
+    ("rt_copy", &[I, I], Some(I)),
+    ("rt_free", &[I, I], None),
+    ("rt_same", &[I, I, I], Some(B)),
+    ("rt_json_write", &[I, I, I], Some(I)),
+    ("rt_json_read", &[I, I, I], Some(I)),
+    ("rt_env", &[I], Some(I)),
+    ("rt_http_get", &[I, I, I], Some(I)),
+    ("rt_http_post", &[I, I, I, B, I], Some(I)),
+    ("rt_http_request", &[I, I, I, I, B, I], Some(I)),
+    ("rt_print_value", &[I, I], None),
+    ("rt_agent_ask", &[I, I, I], Some(I)),
+    ("rt_int_power", &[I, I, I], Some(I)),
+    ("rt_float_power", &[F, F, I], Some(F)),
+    ("rt_int_abs", &[I, I], Some(I)),
+    ("rt_float_abs", &[F, I], Some(F)),
+    ("rt_round", &[F, I], Some(I)),
+    ("rt_round_to", &[F, I, I], Some(F)),
+    ("rt_sum_int", &[I, I], Some(I)),
+    ("rt_sum_float", &[I, I], Some(F)),
+    ("rt_any", &[I, I], Some(B)),
+    ("rt_all", &[I, I], Some(B)),
+    ("rt_math_floor", &[F, I], Some(I)),
+    ("rt_math_ceil", &[F, I], Some(I)),
+    ("rt_math_sqrt", &[F, I], Some(F)),
+    ("rt_math_sin", &[F], Some(F)),
+    ("rt_math_cos", &[F], Some(F)),
+    ("rt_math_tan", &[F], Some(F)),
+    ("rt_math_asin", &[F, I], Some(F)),
+    ("rt_math_acos", &[F, I], Some(F)),
+    ("rt_math_atan", &[F], Some(F)),
+    ("rt_math_atan2", &[F, F], Some(F)),
+    ("rt_math_log", &[F, I], Some(F)),
+    ("rt_math_log2", &[F, I], Some(F)),
+    ("rt_math_log10", &[F, I], Some(F)),
+    ("rt_math_exp", &[F], Some(F)),
+    ("rt_random_int", &[I, I, I], Some(I)),
+    ("rt_random_float", &[], Some(F)),
+    ("rt_random_seed", &[I], None),
+    ("rt_time_now", &[], Some(F)),
+    ("rt_time_sleep", &[F, I], None),
+    ("rt_time_text", &[F, I], Some(I)),
+    ("rt_input", &[I, I], Some(I)),
+    ("rt_args", &[], Some(I)),
+    ("rt_run", &[I, I, I], Some(I)),
+    ("rt_exit", &[I, I], None),
+    ("rt_fail_with", &[I, I], None),
+    ("rt_file_read", &[I, I], Some(I)),
+    ("rt_file_write", &[I, I, I], None),
+    ("rt_file_append", &[I, I, I], None),
+    ("rt_file_exists", &[I], Some(B)),
+    ("rt_file_list", &[I, I], Some(I)),
+    ("rt_file_delete", &[I, I], None),
+    ("rt_file_make_folder", &[I, I], None),
     ("rt_serving", &[], None),
-    ("rt_serve", &[types::I64], Some(types::I64)),
+    ("rt_serve", &[I], Some(I)),
 ];
 
 /// The offsets of a list's parts. Must match `List` in runtime/values.rs.
 const LIST_LEN: i32 = 0;
 const LIST_DATA: i32 = 8;
 const LIST_ROOM: i32 = 16;
+
+/// The same for `Dict` in runtime/dict.rs, whose length comes first too.
+const DICT_ENTRIES: i32 = 8;
+const DICT_USED: i32 = 16;
+/// The parts of each entry. The first one is 0 if it was taken out.
+const ENTRY_SIZE: i64 = 24;
+const ENTRY_KEY: i32 = 8;
+const ENTRY_VALUE: i32 = 16;
 
 /// A copy the compiler had to make: its line and what is copied.
 pub type Copied = (usize, String);
@@ -138,7 +216,7 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
         let id = module.declare_function(&symbol, Linkage::Local, &sig).map_err(|e| e.to_string())?;
         funcs.push((id, sig));
     }
-    let main_sig = signature(&module, &[], Some(types::I32));
+    let main_sig = signature(&module, &[types::I32, I], Some(types::I32));
     let main_id = module.declare_function("main", Linkage::Export, &main_sig).map_err(|e| e.to_string())?;
 
     let ids = funcs.iter().map(|(id, _)| *id).collect();
@@ -194,32 +272,48 @@ impl Shared<'_> {
         // Known before it is filled in, because a type can hold a list of itself.
         let id = self.module.declare_anonymous_data(false, false).expect("a new data name");
         self.kinds.insert(ty.clone(), id);
-        let records: &Records = &self.program.records;
+        let defaults = if let Type::Record(name) = ty { &self.program.defaults[name][..] } else { &[] };
+        self.define_kind(id, ty, defaults);
+        id
+    }
+
+    /// `defaults` says, as JSON, what fields are if they are left out.
+    fn define_kind(&mut self, id: DataId, ty: &Type, defaults: &[Option<String>]) {
+        let program = self.program;
         let (tag, fields) = match ty {
             Type::Int => (0u64, &[][..]),
             Type::Float => (1, &[][..]),
             Type::Bool => (2, &[][..]),
             Type::Str => (3, &[][..]),
             Type::List(_) => (4, &[][..]),
-            Type::Record(name) => (5, records[name].as_slice()),
+            Type::Record(name) => (5, program.records[name].as_slice()),
             Type::Group(fields) => (5, fields.as_slice()),
+            Type::Dict(..) => (6, &[][..]),
             Type::Unknown(_) | Type::Nothing => unreachable!("the checker leaves no such values"),
         };
+        let mut count = fields.len() as u64;
         let mut addresses = Vec::new();
         match ty {
             Type::List(of) => addresses.push((8, self.kind(of))),
+            Type::Dict(key, value) => {
+                addresses.push((8, self.kind(value)));
+                count = if **key == Type::Str { 3 } else { 0 };
+            }
             Type::Record(name) => addresses.push((8, self.text(name))),
             // Without a name it is shown as just the brackets.
             Type::Group(_) => addresses.push((8, self.text(""))),
             _ => {}
         }
         for (i, (name, ty)) in fields.iter().enumerate() {
-            addresses.push((24 + 16 * i, self.text(name)));
-            addresses.push((32 + 16 * i, self.kind(ty)));
+            addresses.push((24 + 24 * i, self.text(name)));
+            addresses.push((32 + 24 * i, self.kind(ty)));
+            if let Some(Some(default)) = defaults.get(i) {
+                addresses.push((40 + 24 * i, self.text(default)));
+            }
         }
-        let mut bytes = vec![0u8; 24 + 16 * fields.len()];
+        let mut bytes = vec![0u8; 24 + 24 * fields.len()];
         bytes[..8].copy_from_slice(&tag.to_le_bytes());
-        bytes[16..24].copy_from_slice(&(fields.len() as u64).to_le_bytes());
+        bytes[16..24].copy_from_slice(&count.to_le_bytes());
         let mut data = DataDescription::new();
         data.define(bytes.into_boxed_slice());
         data.set_align(8);
@@ -228,7 +322,6 @@ impl Shared<'_> {
             data.write_data_addr(at as u32, target, 0);
         }
         self.module.define_data(id, &data).expect("new data");
-        id
     }
 }
 
@@ -249,7 +342,9 @@ impl Shared<'_> {
             let (tool, at) = (&program.tools[*tool], 40 + 32 * i);
             addresses.push((at, self.text(&tool.name)));
             addresses.push((at + 8, self.text(&tool.about)));
-            addresses.push((at + 16, self.kind(&tool.input)));
+            let input = self.module.declare_anonymous_data(false, false).expect("a new data name");
+            self.define_kind(input, &tool.input, &tool.defaults);
+            addresses.push((at + 16, input));
             let run = self.module.declare_func_in_data(self.funcs[tool.run], &mut data);
             data.write_function_addr(at as u32 + 24, run);
         }
@@ -308,7 +403,8 @@ fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Conte
     builder.switch_to_block(entry);
 
     let vars: Vec<Variable> = f.locals.iter().map(|t| builder.declare_var(machine_type(t))).collect();
-    let inputs = builder.block_params(entry).to_vec();
+    let given = builder.block_params(entry).to_vec();
+    let inputs: &[Value] = if is_main { &[] } else { &given };
     for (slot, var) in vars.iter().enumerate() {
         let start = match inputs.get(slot) {
             Some(input) => *input,
@@ -322,7 +418,8 @@ fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Conte
 
     let mut body = Body { shared, builder, f, vars, loops: Vec::new(), looked_at: Vec::new(), is_main, repeated: false };
     if is_main {
-        body.call_runtime("rt_start", &[]);
+        let count = body.builder.ins().sextend(I, given[0]);
+        body.call_runtime("rt_start", &[count, given[1]]);
         if body.shared.program.serves {
             body.call_runtime("rt_serving", &[]);
         }
@@ -352,7 +449,7 @@ fn is_simple(cond: &Expr) -> bool {
             ExprKind::Neg(_) | ExprKind::Not(_) | ExprKind::Pick { .. } | ExprKind::Len(_) => true,
             ExprKind::And(..) | ExprKind::Or(..) | ExprKind::Field(..) => true,
             ExprKind::Binary(_, a, _) => !a.ty.on_heap(),
-            ExprKind::Index(list, _) => list.ty != Type::Str,
+            ExprKind::Index(list, _) => matches!(list.ty, Type::List(_)),
             _ => false,
         };
     });
@@ -370,7 +467,8 @@ fn is_small(body: &[Stmt]) -> bool {
         for e in s.exprs() {
             e.visit(&mut |e| {
                 parts += 1;
-                simple &= !matches!(e.kind, ExprKind::Call(..) | ExprKind::Sort(..) | ExprKind::Best { .. } | ExprKind::Convert(_));
+                let big = matches!(e.kind, ExprKind::Call(..) | ExprKind::Sort(..) | ExprKind::Best { .. } | ExprKind::Convert(_));
+                simple &= !big && !matches!(e.kind, ExprKind::Mixed(_) | ExprKind::Dict(_) | ExprKind::Get(..));
             });
         }
     });
@@ -573,6 +671,14 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    fn from_word(&mut self, word: Value, ty: &Type) -> Value {
+        match ty {
+            Type::Float => self.builder.ins().bitcast(F, MemFlagsData::new(), word),
+            Type::Bool => self.builder.ins().ireduce(B, word),
+            _ => word,
+        }
+    }
+
     fn load(&mut self, address: Value, offset: i32, ty: &Type) -> Value {
         let flags = self.memory(INSIDE);
         self.builder.ins().load(machine_type(ty), flags, address, offset)
@@ -684,24 +790,33 @@ impl Body<'_, '_, '_> {
             }
             StmtKind::Set(place, value) => {
                 let word = self.own(value);
+                if let ExprKind::Index(dict, _) = &place.kind {
+                    if let Type::Dict(..) = dict.ty {
+                        let (whole, key) = self.list_and_position(place);
+                        let address = self.dict_place(whole.word, key, &dict.ty);
+                        self.replace(word, &place.ty, address);
+                        return false;
+                    }
+                }
                 let address = match &place.kind {
                     ExprKind::Field(base, index) => {
                         let base = self.look(base).word;
                         self.builder.ins().iadd_imm_s(base, 8 * *index as i64)
                     }
                     ExprKind::Index(..) => {
-                        let (list, at) = self.list_and_position(place);
+                        let (list, Val { word: at, .. }) = self.list_and_position(place);
                         if place.proof.fits { self.address_at(list.word, at) } else { self.item_address(list.word, at, place.line) }
                     }
                     _ => unreachable!("only a field or an item can be set"),
                 };
-                if place.ty.on_heap() {
-                    let old = self.load(address, 0, &place.ty);
-                    self.store(word, &place.ty, address, 0);
-                    self.free(old, &place.ty);
-                } else {
-                    self.store(word, &place.ty, address, 0);
-                }
+                self.replace(word, &place.ty, address);
+            }
+            StmtKind::Insert(list, at, value) => {
+                let item = self.own(value);
+                let item = self.to_word(item, &value.ty);
+                let at = self.look(at).word;
+                let list = self.look(list).word;
+                self.call_runtime("rt_list_insert", &[list, at, item]);
             }
             StmtKind::Add(list, value) => {
                 let item = self.own(value);
@@ -714,11 +829,11 @@ impl Body<'_, '_, '_> {
                     self.release(val, &expr.ty);
                 }
             }
-            StmtKind::Print(args) => {
+            StmtKind::Print(args, end) => {
                 // Work out every value first, so that printing done by a
                 // function among them does not land in the middle of this line.
-                let args: Vec<&Expr> = args.iter().collect();
-                let vals = self.several(&args, |_| false);
+                let all: Vec<&Expr> = args.iter().chain(end).collect();
+                let vals = self.several(&all, |_| false);
                 for (i, (arg, val)) in args.iter().zip(&vals).enumerate() {
                     if i > 0 {
                         self.call_runtime("rt_print_space", &[]);
@@ -736,8 +851,11 @@ impl Body<'_, '_, '_> {
                     };
                     self.call_runtime(name, &[val.word]);
                 }
-                self.call_runtime("rt_print_line", &[]);
-                self.done(&args, &vals);
+                match end {
+                    Some(_) => self.call_runtime("rt_print_str", &[vals[args.len()].word]),
+                    None => self.call_runtime("rt_print_line", &[]),
+                };
+                self.done(&all, &vals);
             }
             StmtKind::Return(value) => {
                 let value = value.as_ref().map(|v| self.own(v));
@@ -817,18 +935,42 @@ impl Body<'_, '_, '_> {
                 } else {
                     self.look(&l.over).word
                 };
-                let item = &self.f.locals[l.slot];
                 let zero = self.number(0);
                 // own.rs made sure that this list does not change inside the loop.
-                let len = self.list_part(list, LIST_LEN);
-                let data = self.list_part(list, LIST_DATA);
-                self.count(zero, len, is_small(&l.body), |b, at, next, after| {
-                    let address = b.address_in(data, at);
-                    let mut word = b.load(address, 0, item);
-                    if b.f.owned[l.slot] && item.on_heap() {
-                        word = b.copy(word, item, l.over.line);
+                let is_dict = matches!(l.over.ty, Type::Dict(..));
+                let (len, data) = if is_dict { (DICT_USED, DICT_ENTRIES) } else { (LIST_LEN, LIST_DATA) };
+                let len = self.list_part(list, len);
+                let data = self.list_part(list, data);
+                self.count(zero, len, !is_dict && is_small(&l.body), |b, at, next, after| {
+                    let address = if is_dict {
+                        let offset = b.builder.ins().imul_imm_s(at, ENTRY_SIZE);
+                        let address = b.builder.ins().iadd(data, offset);
+                        // Not one that was taken out.
+                        let there = b.load(address, 0, &Type::Int);
+                        let inside = b.builder.create_block();
+                        b.builder.ins().brif(there, inside, &[], next, &[]);
+                        b.builder.switch_to_block(inside);
+                        address
+                    } else {
+                        b.address_in(data, at)
+                    };
+                    for (slot, part) in &l.slots {
+                        let ty = &b.f.locals[*slot];
+                        let offset = match part {
+                            Part::Position => {
+                                b.assign(*slot, at);
+                                continue;
+                            }
+                            Part::Item => 0,
+                            Part::Key => ENTRY_KEY,
+                            Part::Value => ENTRY_VALUE,
+                        };
+                        let mut word = b.load(address, offset, ty);
+                        if b.f.owned[*slot] && ty.on_heap() {
+                            word = b.copy(word, ty, l.over.line);
+                        }
+                        b.assign(*slot, word);
                     }
-                    b.assign(l.slot, word);
                     b.loop_body(&l.body, next, after);
                 });
             }
@@ -899,20 +1041,37 @@ impl Body<'_, '_, '_> {
         self.builder.switch_to_block(after);
     }
 
+    /// Put a value where there may already be one, which is freed.
+    fn replace(&mut self, word: Value, ty: &Type, address: Value) {
+        let old = ty.on_heap().then(|| self.load(address, 0, ty));
+        self.store(word, ty, address, 0);
+        if let Some(old) = old {
+            self.free(old, ty);
+        }
+    }
+
+    /// Where the value for a key goes in a dict, which gets that key if it
+    /// did not have it.
+    fn dict_place(&mut self, dict: Value, key: Val, ty: &Type) -> Value {
+        let kind = self.kind(ty);
+        let used_up = self.builder.ins().iconst(B, i64::from(key.owned));
+        self.call_runtime("rt_dict_place", &[dict, key.word, kind, used_up]).unwrap()
+    }
+
     // ---- expressions
 
-    /// A list and the position in it, for list[position].
-    fn list_and_position(&mut self, expr: &Expr) -> (Val, Value) {
+    /// A list and the position in it, for list[position], or a dict and a key.
+    fn list_and_position(&mut self, expr: &Expr) -> (Val, Val) {
         let ExprKind::Index(base, index) = &expr.kind else { unreachable!("not list[position]") };
         // The same order as `Expr::parts`.
         if index.pops() {
-            let at = self.look(index).word;
+            let at = self.look(index);
             return (self.look(base), at);
         }
         let list = self.look(base);
         let before = self.looked_at.len();
         self.looked_at.extend(base.root());
-        let at = self.look(index).word;
+        let at = self.look(index);
         self.looked_at.truncate(before);
         (list, at)
     }
@@ -1008,6 +1167,18 @@ impl Body<'_, '_, '_> {
                 let joined = self.call_runtime("rt_str_join", &[left.word, right.word, used_up]).unwrap();
                 self.release(right, &b.ty);
                 joined
+            }
+            ExprKind::Binary(BinOp::Add, a, b) if matches!(expr.ty, Type::List(_)) => {
+                let Type::List(of) = &expr.ty else { unreachable!("looked at above") };
+                let list = self.own(a);
+                let more = self.look(b);
+                if of.on_heap() && !more.owned && !self.repeated {
+                    self.shared.copies.push((line, expr.ty.a()));
+                }
+                let kind = self.kind(of);
+                let used_up = self.builder.ins().iconst(B, i64::from(more.owned));
+                self.call_runtime("rt_list_extend", &[list, more.word, kind, used_up]);
+                list
             }
             ExprKind::Binary(op, a, b) => {
                 let exprs: [&Expr; 2] = [a, b];
@@ -1108,8 +1279,17 @@ impl Body<'_, '_, '_> {
                 let whole = self.look(base);
                 return Some(self.part(whole, &base.ty, whole.word, 8 * *index as i32, &expr.ty, line));
             }
-            ExprKind::Index(base, _) => {
-                let (whole, at) = self.list_and_position(expr);
+            ExprKind::Index(base, index) => {
+                let (whole, key) = self.list_and_position(expr);
+                let at = key.word;
+                if let Type::Dict(..) = base.ty {
+                    let kind = self.kind(&base.ty);
+                    let line_number = self.number(line);
+                    let address = self.call_runtime("rt_dict_at", &[whole.word, at, kind, line_number]).unwrap();
+                    let found = self.part(whole, &base.ty, address, 0, &expr.ty, line);
+                    self.release(key, &index.ty);
+                    return Some(found);
+                }
                 if base.ty == Type::Str {
                     let line = self.number(line);
                     let letter = self.call_runtime("rt_str_at", &[whole.word, at, line]).unwrap();
@@ -1121,13 +1301,17 @@ impl Body<'_, '_, '_> {
                     return Some(self.part(whole, &base.ty, address, 0, &expr.ty, line));
                 }
             }
-            ExprKind::Best { list, field, max } => {
+            ExprKind::Best { list, field, by } => {
                 let whole = self.look(list);
-                let kind = self.kind(&expr.ty);
-                let field = self.field_number(*field);
-                let max = self.number(usize::from(*max));
                 let line_number = self.number(line);
-                let at = self.call_runtime("rt_list_best", &[whole.word, kind, field, max, line_number]).unwrap();
+                let at = if *by == Best::Random {
+                    self.call_runtime("rt_list_pick", &[whole.word, line_number]).unwrap()
+                } else {
+                    let kind = self.kind(&expr.ty);
+                    let field = self.field_number(*field);
+                    let max = self.number(usize::from(*by == Best::Largest));
+                    self.call_runtime("rt_list_best", &[whole.word, kind, field, max, line_number]).unwrap()
+                };
                 let address = self.address_at(whole.word, at);
                 return Some(self.part(whole, &list.ty, address, 0, &expr.ty, line));
             }
@@ -1157,21 +1341,67 @@ impl Body<'_, '_, '_> {
                 self.call_runtime("rt_list_sort", &[word, kind, field]);
                 word
             }
-            ExprKind::Reverse(list) => {
+            ExprKind::Rearrange(list, how) => {
                 let word = self.own(list);
-                self.call_runtime("rt_list_reverse", &[word]);
+                self.call_runtime(how, &[word]);
                 word
             }
-            ExprKind::Pop(list) => {
-                let list = self.look(list).word;
+            ExprKind::Pop(list, at) => {
+                let at = at.as_ref().map(|at| (self.look(at), &at.ty));
+                let whole = self.look(list).word;
                 let line = self.number(line);
-                let word = self.call_runtime("rt_list_pop", &[list, line]).unwrap();
-                match expr.ty {
-                    Type::Float => self.builder.ins().bitcast(types::F64, MemFlagsData::new(), word),
-                    Type::Bool => self.builder.ins().ireduce(types::I8, word),
-                    _ => word,
-                }
+                let word = match (at, &list.ty) {
+                    (Some((key, key_ty)), Type::Dict(..)) => {
+                        let kind = self.kind(&list.ty);
+                        let word = self.call_runtime("rt_dict_pop", &[whole, key.word, kind, line]).unwrap();
+                        self.release(key, key_ty);
+                        word
+                    }
+                    (Some((at, _)), _) => self.call_runtime("rt_list_take", &[whole, at.word, line]).unwrap(),
+                    (None, _) => self.call_runtime("rt_list_pop", &[whole, line]).unwrap(),
+                };
+                self.from_word(word, &expr.ty)
             }
+            ExprKind::Dict(items) => {
+                let exprs: Vec<&Expr> = items.iter().collect();
+                let vals = self.several(&exprs, |_| true);
+                let room = self.number(items.len() / 2);
+                let dict = self.call_runtime("rt_dict_new", &[room]).unwrap();
+                for (item, val) in items.chunks(2).zip(vals.chunks(2)) {
+                    let address = self.dict_place(dict, val[0], &expr.ty);
+                    self.replace(val[1].word, &item[1].ty, address);
+                }
+                dict
+            }
+            ExprKind::Get(dict, key, other) => {
+                let exprs: [&Expr; 3] = [dict, key, other];
+                let vals = self.several(&exprs, |i| i == 2);
+                let kind = self.kind(&dict.ty);
+                let other = self.to_word(vals[2].word, &other.ty);
+                if expr.ty.on_heap() && !self.repeated {
+                    self.shared.copies.push((line, expr.ty.a()));
+                }
+                let word = self.call_runtime("rt_dict_get", &[vals[0].word, vals[1].word, kind, other]).unwrap();
+                self.done(&exprs[..2], &vals[..2]);
+                self.from_word(word, &expr.ty)
+            }
+            ExprKind::Choose(cond, a, b) => {
+                let cond = self.test(cond);
+                let yes = self.builder.create_block();
+                let no = self.builder.create_block();
+                let after = self.builder.create_block();
+                let result = self.builder.append_block_param(after, machine_type(&expr.ty));
+                self.builder.ins().brif(cond, yes, &[], no, &[]);
+                for (block, side) in [(yes, a), (no, b)] {
+                    self.builder.switch_to_block(block);
+                    let word = self.own(side);
+                    self.builder.ins().jump(after, &[word.into()]);
+                }
+                self.builder.switch_to_block(after);
+                result
+            }
+            ExprKind::Mixed(parts) => self.mixed(parts),
+            ExprKind::Kind(ty) => self.kind(ty),
             ExprKind::In(item, list) => {
                 let exprs: [&Expr; 2] = [item, list];
                 let vals = self.several(&exprs, |_| false);
@@ -1188,16 +1418,57 @@ impl Body<'_, '_, '_> {
             ExprKind::Runtime(name, args, with_line) => {
                 let exprs: Vec<&Expr> = args.iter().collect();
                 let vals = self.several(&exprs, |_| false);
-                let mut words: Vec<Value> = vals.iter().map(|v| v.word).collect();
+                let inputs = RUNTIME.iter().find(|(n, ..)| n == name).unwrap().1;
+                let mut words = Vec::new();
+                for ((expr, val), input) in exprs.iter().zip(&vals).zip(inputs) {
+                    // Where any kind of value can be given, it is given as one word.
+                    words.push(if *input == I { self.to_word(val.word, &expr.ty) } else { val.word });
+                }
                 if *with_line {
                     words.push(self.number(line));
                 }
-                let result = self.call_runtime(name, &words).unwrap();
+                let result = self.call_runtime(name, &words);
                 self.done(&exprs, &vals);
-                result
+                result?
             }
         };
         Some(Val { word, owned })
+    }
+
+    /// f"...", made in one text from start to end.
+    fn mixed(&mut self, parts: &[(Expr, Look)]) -> Value {
+        let exprs: Vec<&Expr> = parts.iter().map(|(expr, _)| expr).collect();
+        let vals = self.several(&exprs, |_| false);
+        let written: usize = parts.iter().map(|(e, _)| if let ExprKind::Str(text) = &e.kind { text.len() } else { 12 }).sum();
+        let room = self.number(written);
+        let mut at = self.call_runtime("rt_mix_new", &[room]).unwrap();
+        for ((part, look), val) in parts.iter().zip(&vals) {
+            let plain = *look == Look::default();
+            if let ExprKind::Str(more) = &part.kind {
+                if plain && (1..=16).contains(&more.len()) {
+                    at = self.add_short(at, more);
+                    continue;
+                }
+            }
+            let look = self.builder.ins().iconst(I, packed(look));
+            at = match &part.ty {
+                Type::Str if plain => {
+                    let used_up = self.builder.ins().iconst(B, 1);
+                    self.call_runtime("rt_str_join", &[at, val.word, used_up])
+                }
+                Type::Int => self.call_runtime("rt_mix_int", &[at, val.word, look]),
+                Type::Float => self.call_runtime("rt_mix_float", &[at, val.word, look]),
+                Type::Bool => self.call_runtime("rt_mix_bool", &[at, val.word, look]),
+                Type::Str => self.call_runtime("rt_mix_str", &[at, val.word, look]),
+                ty => {
+                    let kind = self.kind(ty);
+                    self.call_runtime("rt_mix_value", &[at, val.word, kind, look])
+                }
+            }
+            .unwrap();
+        }
+        self.done(&exprs, &vals);
+        at
     }
 
     /// Put a short text that is written in the program at the end of another
@@ -1368,4 +1639,16 @@ impl Body<'_, '_, '_> {
             _ => unreachable!("\"/\" always works on floats"),
         }
     }
+}
+
+/// How to show a value, in one number. Must match `Look` in runtime/mix.rs.
+fn packed(look: &Look) -> i64 {
+    let side = match look.side {
+        None => 0,
+        Some('<') => 1,
+        Some('>') => 2,
+        _ => 3,
+    };
+    let flags = i64::from(look.zeros) | i64::from(look.commas) << 1 | i64::from(look.percent) << 2;
+    look.width as i64 | side << 10 | flags << 12 | look.decimals.map_or(0, |d| d as i64 + 1) << 15
 }

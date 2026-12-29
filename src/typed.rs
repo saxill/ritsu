@@ -2,7 +2,7 @@
 /// name has been turned into a slot number. This is what code is made from.
 use std::collections::HashMap;
 
-pub use crate::ast::{BinOp, Type};
+pub use crate::ast::{BinOp, Look, Type};
 
 #[derive(Debug)]
 pub struct Expr {
@@ -40,19 +40,29 @@ pub enum ExprKind {
     Call(usize, Vec<Expr>),
     Convert(Box<Expr>),
     List(Vec<Expr>),
+    /// A key, its value, the next key, its value, and so on.
+    Dict(Vec<Expr>),
+    /// f"..."
+    Mixed(Vec<(Expr, Look)>),
+    /// cond, what it is if that is true, what it is if not
+    Choose(Box<Expr>, Box<Expr>, Box<Expr>),
+    /// dict, key, what it is if the key is not there
+    Get(Box<Expr>, Box<Expr>, Box<Expr>),
     /// A value of the user's own type, one part per field.
     Record(Vec<Expr>),
     Field(Box<Expr>, usize),
-    /// An item of a list, or a letter of a text.
+    /// An item of a list, a letter of a text, or what a key of a dict leads to.
     Index(Box<Expr>, Box<Expr>),
     Len(Box<Expr>),
-    /// The largest or smallest item of a list, compared by a field if given.
-    Best { list: Box<Expr>, field: Option<usize>, max: bool },
+    /// One item of a list. The largest or smallest is compared by a field if given.
+    Best { list: Box<Expr>, field: Option<usize>, by: Best },
     /// The larger or smaller of two numbers.
     Pick { max: bool, a: Box<Expr>, b: Box<Expr> },
     Sort(Box<Expr>, Option<usize>),
-    Reverse(Box<Expr>),
-    Pop(Box<Expr>),
+    /// The same items in another order, which the runtime function makes.
+    Rearrange(Box<Expr>, &'static str),
+    /// The last item of a list, or what is at a position or key.
+    Pop(Box<Expr>, Option<Box<Expr>>),
     /// item, list
     In(Box<Expr>, Box<Expr>),
     /// A runtime function that only reads its inputs. The flag adds the line number.
@@ -60,6 +70,15 @@ pub enum ExprKind {
     /// The description of one of the program's agents, for the runtime, and
     /// the type its answer has to have if that is not text.
     Agent(usize, Option<Type>),
+    /// The description of a type, for the runtime.
+    Kind(Type),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Best {
+    Largest,
+    Smallest,
+    Random,
 }
 
 #[derive(Debug)]
@@ -80,6 +99,8 @@ pub enum StmtKind {
     Set(Expr, Expr),
     /// Put a value at the end of a list: list, value.
     Add(Expr, Expr),
+    /// Put a value somewhere in a list: list, position, value.
+    Insert(Expr, Expr, Expr),
     If(Expr, Vec<Stmt>, Vec<Stmt>),
     While(Expr, Vec<Stmt>),
     For(For),
@@ -88,12 +109,22 @@ pub enum StmtKind {
     Continue,
     Return(Option<Expr>),
     Expr(Expr),
-    Print(Vec<Expr>),
+    /// What to print, and what comes after it if that is not a new line.
+    Print(Vec<Expr>, Option<Expr>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Part {
+    Position,
+    Item,
+    Key,
+    Value,
 }
 
 #[derive(Debug)]
 pub struct For {
-    pub slot: usize,
+    /// The variables it sets each time, and to what.
+    pub slots: Vec<(usize, Part)>,
     pub over: Expr,
     /// Holds the list when the loop needs one of its own.
     pub holder: usize,
@@ -126,6 +157,8 @@ pub struct Tool {
     pub about: String,
     /// A group with everything the tool needs.
     pub input: Type,
+    /// What each input is if it is left out, as JSON.
+    pub defaults: Vec<Option<String>>,
     /// The function that takes such a group and gives back text.
     pub run: usize,
 }
@@ -141,6 +174,8 @@ pub struct Agent {
 
 pub struct Program {
     pub records: Records,
+    /// What the values of each group are if they are left out, as JSON.
+    pub defaults: HashMap<String, Vec<Option<String>>>,
     pub funcs: Vec<Func>,
     pub tools: Vec<Tool>,
     pub agents: Vec<Agent>,
@@ -154,32 +189,40 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use ExprKind::*;
         match &self.kind {
-            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) => vec![],
-            Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Reverse(a) | Pop(a) => vec![a],
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) | Kind(_) => vec![],
+            Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Rearrange(a, _) => vec![a],
+            // The position comes first, in case working it out changes the list.
+            Pop(a, at) => at.iter().map(|at| &**at).chain([&**a]).collect(),
+            Choose(a, b, c) | Get(a, b, c) => vec![a, b, c],
+            Mixed(items) => items.iter().map(|(item, _)| item).collect(),
             Best { list, .. } => vec![list],
             // Taking an item off first could free what "a" looks into.
             Index(a, b) => if b.pops() { vec![b, a] } else { vec![a, b] },
             Binary(_, a, b) | And(a, b) | Or(a, b) | In(a, b) | Pick { a, b, .. } => vec![a, b],
-            Call(_, items) | List(items) | Record(items) | Runtime(_, items, _) => items.iter().collect(),
+            Call(_, items) | List(items) | Dict(items) | Record(items) | Runtime(_, items, _) => items.iter().collect(),
         }
     }
 
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use ExprKind::*;
         match &mut self.kind {
-            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) => vec![],
-            Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Reverse(a) | Pop(a) => vec![a],
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) | Kind(_) => vec![],
+            Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Rearrange(a, _) => vec![a],
+            // The position comes first, in case working it out changes the list.
+            Pop(a, at) => at.iter_mut().map(|at| &mut **at).chain([&mut **a]).collect(),
+            Choose(a, b, c) | Get(a, b, c) => vec![a, b, c],
+            Mixed(items) => items.iter_mut().map(|(item, _)| item).collect(),
             Best { list, .. } => vec![list],
             // Taking an item off first could free what "a" looks into.
             Index(a, b) => if b.pops() { vec![b, a] } else { vec![a, b] },
             Binary(_, a, b) | And(a, b) | Or(a, b) | In(a, b) | Pick { a, b, .. } => vec![a, b],
-            Call(_, items) | List(items) | Record(items) | Runtime(_, items, _) => items.iter_mut().collect(),
+            Call(_, items) | List(items) | Dict(items) | Record(items) | Runtime(_, items, _) => items.iter_mut().collect(),
         }
     }
 
     /// Takes an item off a list somewhere inside.
     pub fn pops(&self) -> bool {
-        matches!(self.kind, ExprKind::Pop(_)) || self.parts().into_iter().any(Expr::pops)
+        matches!(self.kind, ExprKind::Pop(..)) || self.parts().into_iter().any(Expr::pops)
     }
 
     /// The local this is a part of, if it is a part of one.
@@ -218,10 +261,11 @@ impl Stmt {
         match &self.kind {
             StmtKind::Assign(_, a) | StmtKind::If(a, ..) | StmtKind::While(a, _) | StmtKind::Expr(a) => vec![a],
             StmtKind::Set(a, b) | StmtKind::Add(a, b) => vec![a, b],
+            StmtKind::Insert(a, b, c) => vec![a, b, c],
             StmtKind::For(f) => vec![&f.over],
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter().collect(),
-            StmtKind::Print(items) => items.iter().collect(),
+            StmtKind::Print(items, end) => items.iter().chain(end).collect(),
             StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }
@@ -230,10 +274,11 @@ impl Stmt {
         match &mut self.kind {
             StmtKind::Assign(_, a) | StmtKind::If(a, ..) | StmtKind::While(a, _) | StmtKind::Expr(a) => vec![a],
             StmtKind::Set(a, b) | StmtKind::Add(a, b) => vec![a, b],
+            StmtKind::Insert(a, b, c) => vec![a, b, c],
             StmtKind::For(f) => vec![&mut f.over],
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter_mut().collect(),
-            StmtKind::Print(items) => items.iter_mut().collect(),
+            StmtKind::Print(items, end) => items.iter_mut().chain(end).collect(),
             StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }

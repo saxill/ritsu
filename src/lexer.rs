@@ -5,6 +5,8 @@ pub enum Tok {
     Int(i64),
     Float(f64),
     Str(String),
+    /// f"...": text, and values to put between.
+    Mixed(Vec<Piece>),
     Name(String),
     /// Keywords and punctuation, kept as their own text.
     Sym(&'static str),
@@ -14,7 +16,14 @@ pub enum Tok {
     End,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq)]
+pub enum Piece {
+    Text(String),
+    /// The words of an expression, and what comes after ":".
+    Code(Vec<Token>, Option<String>),
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Token {
     pub tok: Tok,
     pub line: usize,
@@ -23,12 +32,13 @@ pub struct Token {
 
 const KEYWORDS: &[&str] = &[
     "func", "def", "if", "elif", "else", "while", "break", "continue", "return", "True", "False", "and", "or", "not", "is",
-    "for", "in",
+    "for", "in", "try", "except", "assert", "import",
 ];
 
 // Longest first, so that "->" is not read as "-" then ">".
 const PUNCT: &[&str] = &[
-    "->", "//", "==", "!=", "<=", ">=", "+=", "-=", "*=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", ",", ":", ".",
+    "->", "**", "//", "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "%=", "+", "-", "*", "/", "%", "<", ">", "=", "(", ")", "[", "]", "{",
+    "}", ",", ":", ".",
 ];
 
 pub fn is_sign(text: &str) -> bool {
@@ -51,14 +61,6 @@ fn foreign_sign(rest: &str, before: Option<&Token>) -> Option<(String, String)> 
         _ if rest.starts_with("||") => instead("or", "||"),
         _ if rest.starts_with('!') && !rest.starts_with("!=") => instead("not", "!"),
         _ if rest.starts_with(';') => Some(("start a new line instead of using \";\"".into(), "; -> new line".into())),
-        _ if rest.starts_with('{') => {
-            let msg = "dictionaries are not supported yet; use a group, like (name = \"a\", size = 1)";
-            Some((msg.into(), "no dictionaries; use (name = \"a\", size = 1)".into()))
-        }
-        _ if rest.starts_with("f\"") || rest.starts_with("f'") => {
-            let msg = "values can't be put inside text yet; join them, like \"n is \" + (n -> str)";
-            Some((msg.into(), "no f-text; join: \"n is \" + (n -> str)".into()))
-        }
         _ => None,
     }
 }
@@ -95,60 +97,152 @@ pub fn lex(source: &str) -> Result<Vec<Token>> {
             }
         }
 
-        let mut col = lead.len() + 1;
-        let mut rest = body;
-        while let Some(c) = rest.chars().next() {
-            if c == ' ' || c == '\t' {
-                rest = &rest[1..];
-                col += 1;
-                continue;
-            }
-            if c == '#' {
-                break;
-            }
-            if let Some((msg, short)) = foreign_sign(rest, out.last()) {
-                return err(line, col, msg).short(short);
-            }
-            let used;
-            let tok;
-            if c.is_ascii_digit() {
-                (tok, used) = number_token(rest, line, col)?;
-            } else if c.is_alphabetic() || c == '_' {
-                used = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
-                let word = &rest[..used];
-                tok = match KEYWORDS.iter().find(|k| **k == word) {
-                    Some(k) => Tok::Sym(k),
-                    None => Tok::Name(word.to_string()),
-                };
-            } else if c == '"' || c == '\'' {
-                (tok, used) = text_token(rest, line, col)?;
-            } else if let Some(p) = PUNCT.iter().find(|p| rest.starts_with(**p)) {
-                used = p.len();
-                tok = Tok::Sym(p);
-                match *p {
-                    "(" | "[" => open_brackets += 1,
-                    ")" | "]" => open_brackets = open_brackets.saturating_sub(1),
-                    _ => {}
-                }
-            } else {
-                return err(line, col, format!("\"{c}\" means nothing here"));
-            }
-            out.push(Token { tok, line, col });
-            col += rest[..used].chars().count();
-            rest = &rest[used..];
-        }
+        let col = words(body, line, lead.len() + 1, &mut open_brackets, &mut out)?;
         if open_brackets == 0 {
             out.push(Token { tok: Tok::Newline, line, col });
         }
     }
     if open_brackets > 0 {
-        return err(last_line, 1, "a \"(\" or \"[\" was never closed");
+        return err(last_line, 1, "a \"(\", \"[\" or \"{\" was never closed");
     }
     for _ in 1..indents.len() {
         out.push(Token { tok: Tok::Dedent, line: last_line, col: 1 });
     }
     out.push(Token { tok: Tok::End, line: last_line, col: 1 });
     Ok(out)
+}
+
+/// The words of one line, from `col` on. Gives back the column after the last one.
+fn words(mut rest: &str, line: usize, mut col: usize, open: &mut usize, out: &mut Vec<Token>) -> Result<usize> {
+    while let Some(c) = rest.chars().next() {
+        if c == ' ' || c == '\t' {
+            rest = &rest[1..];
+            col += 1;
+            continue;
+        }
+        if c == '#' {
+            break;
+        }
+        if let Some((msg, short)) = foreign_sign(rest, out.last()) {
+            return err(line, col, msg).short(short);
+        }
+        let used;
+        let tok;
+        if rest.starts_with("f\"") || rest.starts_with("f'") {
+            (tok, used) = mixed_token(rest, line, col)?;
+        } else if c.is_ascii_digit() {
+            (tok, used) = number_token(rest, line, col)?;
+        } else if c.is_alphabetic() || c == '_' {
+            used = rest.find(|c: char| !(c.is_alphanumeric() || c == '_')).unwrap_or(rest.len());
+            let word = &rest[..used];
+            tok = match KEYWORDS.iter().find(|k| **k == word) {
+                Some(k) => Tok::Sym(k),
+                None => Tok::Name(word.to_string()),
+            };
+        } else if c == '"' || c == '\'' {
+            (tok, used) = text_token(rest, line, col)?;
+        } else if let Some(p) = PUNCT.iter().find(|p| rest.starts_with(**p)) {
+            used = p.len();
+            tok = Tok::Sym(p);
+            match *p {
+                "(" | "[" | "{" => *open += 1,
+                ")" | "]" | "}" => *open = open.saturating_sub(1),
+                _ => {}
+            }
+        } else {
+            return err(line, col, format!("\"{c}\" means nothing here"));
+        }
+        out.push(Token { tok, line, col });
+        col += rest[..used].chars().count();
+        rest = &rest[used..];
+    }
+    Ok(col)
+}
+
+/// f"Hello {name}". Returns it with the number of bytes read.
+fn mixed_token(rest: &str, line: usize, col: usize) -> Result<(Tok, usize)> {
+    if rest[1..].starts_with("\"\"\"") || rest[1..].starts_with("'''") {
+        return err(line, col, "put one quote on each side of text; for more lines, use \"\\n\"").short("no triple quotes; use one");
+    }
+    let quote = rest[1..].chars().next().unwrap();
+    let mut pieces = Vec::new();
+    let mut text = String::new();
+    let mut at = 2;
+    while let Some(c) = rest[at..].chars().next() {
+        let after = &rest[at + c.len_utf8()..];
+        let here = col + rest[..at].chars().count();
+        match c {
+            _ if c == quote => {
+                pieces.push(Piece::Text(text));
+                return Ok((Tok::Mixed(pieces), at + 1));
+            }
+            '\\' => {
+                let Some(next) = after.chars().next() else { break };
+                text.push(escaped(next, line, here)?);
+                at += 1 + next.len_utf8();
+            }
+            '{' | '}' if after.starts_with(c) => {
+                text.push(c);
+                at += 2;
+            }
+            '}' => return err(line, here, "this \"}\" has no \"{\"; to show a \"}\", write \"}}\"").short("} -> }}"),
+            '{' => {
+                let (code, look, size) = inside(after, line, here)?;
+                let mut tokens = Vec::new();
+                words(code, line, here + 1, &mut 0, &mut tokens)?;
+                if tokens.is_empty() {
+                    return err(line, here, "put a value between \"{\" and \"}\"; to show a \"{\", write \"{{\"").short("empty {}");
+                }
+                tokens.push(Token { tok: Tok::End, line, col: here + 1 + code.chars().count() });
+                pieces.push(Piece::Text(std::mem::take(&mut text)));
+                pieces.push(Piece::Code(tokens, look.map(str::to_string)));
+                at += 1 + size;
+            }
+            _ => {
+                text.push(c);
+                at += c.len_utf8();
+            }
+        }
+    }
+    err(line, col, "this text is missing its closing quote").short("missing closing quote")
+}
+
+/// What is between "{" and "}" in f"...": the value, what follows ":", and how
+/// many bytes that is with the "}".
+fn inside(rest: &str, line: usize, col: usize) -> Result<(&str, Option<&str>, usize)> {
+    let (mut depth, mut quote, mut colon) = (0, None, None);
+    let mut letters = rest.char_indices();
+    while let Some((at, c)) = letters.next() {
+        match (quote, c) {
+            (Some(_), '\\') => {
+                letters.next();
+            }
+            (Some(q), _) if q == c => quote = None,
+            (Some(_), _) => {}
+            (None, '"' | '\'') if colon.is_none() => quote = Some(c),
+            (None, '(' | '[' | '{') => depth += 1,
+            (None, '}') if depth == 0 => {
+                let end = colon.unwrap_or(at);
+                return Ok((&rest[..end], colon.map(|colon| &rest[colon + 1..at]), at + 1));
+            }
+            (None, ')' | ']' | '}') => depth -= 1,
+            (None, ':') if depth == 0 => {
+                colon.get_or_insert(at);
+            }
+            _ => {}
+        }
+    }
+    err(line, col, "this \"{\" is never closed; to show a \"{\", write \"{{\"").short("{ not closed")
+}
+
+/// The letter that a backslash and this one stand for.
+fn escaped(c: char, line: usize, col: usize) -> Result<char> {
+    match c {
+        'n' => Ok('\n'),
+        't' => Ok('\t'),
+        '\\' | '"' | '\'' => Ok(c),
+        _ => err(line, col, format!("\"\\{c}\" means nothing inside text")),
+    }
 }
 
 /// Text in quotes. Returns it with the number of bytes read, quotes included.
@@ -169,10 +263,7 @@ fn text_token(rest: &str, line: usize, col: usize) -> Result<(Tok, usize)> {
             continue;
         }
         match chars.next() {
-            Some((_, 'n')) => text.push('\n'),
-            Some((_, 't')) => text.push('\t'),
-            Some((_, c @ ('\\' | '"' | '\''))) => text.push(c),
-            Some((_, c)) => return err(line, col, format!("\"\\{c}\" means nothing inside text")),
+            Some((_, c)) => text.push(escaped(c, line, col)?),
             None => break,
         }
     }

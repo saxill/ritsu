@@ -125,7 +125,7 @@ fn opening(agent: &Agent, question: &str) -> String {
     if let Some(kind) = agent.answer() {
         out.push_str(", \"output_config\": {\"format\": {\"type\": \"json_schema\", \"schema\": ");
         // An answer has to be a group, so anything else is put in one.
-        if kind.tag == 5 { describe(kind, &mut out) } else { describe_group(&[("answer", kind)], &mut out) }
+        if kind.tag == 5 { describe(kind, true, &mut out) } else { describe_group(&[("answer", kind, true)], true, &mut out) }
         out.push_str("}}");
     }
     out.push_str(", \"messages\": [{\"role\": \"user\", \"content\": ");

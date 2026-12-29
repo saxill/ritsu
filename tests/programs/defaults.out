@@ -1,0 +1,9 @@
+User(name="ada", email="", age=-1, tags=[])
+User(name="ada", email="a@b.c", age=-1, tags=[]) User(name="ada", email="", age=-1, tags=["x"]) User(name="bob", email="", age=3, tags=[])
+User(name="ada", email="", age=-1, tags=["maths"]) []
+Hello, ada Hi, ada HELLO, ADA! Yo, x
+User(name="x", email="", age=-1, tags=[])
+[User(name="x", email="", age=4, tags=[]), User(name="y", email="", age=-1, tags=["a"])]
+Shop(open=True, rate=1.0, prices={"tea": 2.0}, spot=(x=1, y=2)) Shop(open=True, rate=1.0, prices={"tea": 2.0}, spot=(x=1, y=2))
+[2.0, 5.0] [3.0]
+[User(name="z", email="", age=-1, tags=[])]

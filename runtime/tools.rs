@@ -62,7 +62,7 @@ impl Agent {
             out.push_str(", \"description\": ");
             write_text(unsafe { text(tool.about) }, out);
             out.push_str(&format!(", \"{inputs}\": "));
-            describe(unsafe { &*tool.input }, out);
+            describe(unsafe { &*tool.input }, false, out);
             out.push('}');
         }
         out.push(']');
@@ -87,8 +87,9 @@ impl Tool {
     }
 }
 
-/// Describe a kind of value the way AI models know it (JSON Schema).
-pub fn describe(kind: &Kind, out: &mut String) {
+/// Describe a kind of value the way AI models know it (JSON Schema). `whole`
+/// asks for every field, also those that could be left out.
+pub fn describe(kind: &Kind, whole: bool, out: &mut String) {
     match kind.tag {
         0 => out.push_str("{\"type\": \"integer\"}"),
         1 => out.push_str("{\"type\": \"number\"}"),
@@ -96,29 +97,39 @@ pub fn describe(kind: &Kind, out: &mut String) {
         3 => out.push_str("{\"type\": \"string\"}"),
         4 => {
             out.push_str("{\"type\": \"array\", \"items\": ");
-            describe(unsafe { kind.item() }, out);
+            describe(unsafe { kind.item() }, whole, out);
+            out.push('}');
+        }
+        6 => {
+            out.push_str("{\"type\": \"object\", \"additionalProperties\": ");
+            describe(unsafe { kind.item() }, whole, out);
             out.push('}');
         }
         _ => {
-            let fields: Vec<(&str, &Kind)> = (0..kind.fields).map(|i| unsafe { kind.field(i) }).collect();
-            describe_group(&fields, out);
+            let field = |i: usize| unsafe {
+                let (name, of) = kind.field(i);
+                (name, of, whole || kind.default(i).is_none())
+            };
+            let fields: Vec<(&str, &Kind, bool)> = (0..kind.fields).map(field).collect();
+            describe_group(&fields, whole, out);
         }
     }
 }
 
-pub fn describe_group(fields: &[(&str, &Kind)], out: &mut String) {
+/// The fields of a group: name, kind, and whether it has to be there.
+pub fn describe_group(fields: &[(&str, &Kind, bool)], whole: bool, out: &mut String) {
     let comma = |i: usize| if i > 0 { ", " } else { "" };
     out.push_str("{\"type\": \"object\", \"properties\": {");
-    for (i, (name, kind)) in fields.iter().enumerate() {
+    for (i, (name, kind, _)) in fields.iter().enumerate() {
         out.push_str(comma(i));
         write_text(name, out);
         out.push_str(": ");
-        describe(kind, out);
+        describe(kind, whole, out);
     }
     out.push('}');
-    if !fields.is_empty() {
+    if fields.iter().any(|(.., needed)| *needed) {
         out.push_str(", \"required\": [");
-        for (i, (name, _)) in fields.iter().enumerate() {
+        for (i, (name, ..)) in fields.iter().filter(|(.., needed)| *needed).enumerate() {
             out.push_str(comma(i));
             write_text(name, out);
         }

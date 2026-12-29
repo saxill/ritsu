@@ -1,0 +1,99 @@
+ages = {"ada": 36, "linus": 55}
+ages["grace"] = 85
+ages["ada"] += 1
+print(ages)
+print(ages["ada"], len(ages), "linus" in ages, "bob" in ages, "bob" not in ages)
+for name in ages:
+    print(name)
+for name, age in ages:
+    print(name, age)
+print(ages.keys(), ages.values())
+print(ages.get("bob", 0), ages.get("ada", 0))
+print(ages.pop("linus"), ages)
+ages.pop("ada")
+print(ages, len(ages))
+
+# An empty one needs its type, or something put in it.
+empty is dict[str, int] = {}
+print(empty, len(empty), empty == ages)
+later = {}
+later["x"] = [1, 2]
+later["x"].add(3)
+later["y"] = []
+print(later, later["x"][2])
+
+# Whole numbers as names.
+squares is dict[int, int] = {}
+for i in range(200):
+    squares[i * 7919 - 500] = i * i
+total = 0
+for key, value in squares:
+    total += value
+print(len(squares), total, squares[7919 * 12 - 500], squares[-500])
+
+# The order is that of adding, and taking out leaves the rest in place.
+order = {"b": 1, "a": 2, "c": 3}
+order.pop("a")
+order["a"] = 9
+order["b"] = 7
+print(order, order == {"a": 9, "c": 3, "b": 7}, order == {"a": 9, "c": 3})
+
+group City(name is str, temps is dict[str, float])
+
+city = City("Oslo", {"mon": 3, "tue": -1.5})
+city.temps["wed"] = 4
+city.temps["mon"] += 0.5
+copy = city
+copy.temps["mon"] = 100
+print(city)
+print(copy.temps["mon"])
+
+func count(text is str):
+    seen is dict[str, int] = {}
+    for word in text.split(" "):
+        seen[word] = seen.get(word, 0) + 1
+    return seen
+
+print(count("a rose is a rose is a rose"))
+
+# Lists of dicts, dicts of dicts, dicts of groups.
+people = [{"name": "ada", "job": "maths"}, {"name": "linus"}]
+people[1]["job"] = "kernels"
+for person in people:
+    print(person["name"], person.get("job", "none"))
+nested = {"x": {"y": 1}}
+nested["x"]["z"] = 2
+nested["w"] = {}
+print(nested, nested["x"]["z"])
+places = {"home": (x = 1, y = 2)}
+places["home"].x = 5
+print(places["home"].x, places)
+
+# To JSON and back.
+text = nested -> str
+print(text)
+back = text -> dict[str, dict[str, int]]
+print(back == nested, back["x"]["y"])
+numbers = {1: 1.5, -2: 2.0}
+print(numbers -> str, ("{\"1\": 1, \"-2\": 0.5}" -> dict[int, float]))
+
+func longest(words is dict[str, str]) -> str:
+    best = ""
+    for key, value in words:
+        if len(value) > len(best):
+            best = value
+    return best
+
+print(longest({"a": "one", "b": "three", "c": "four"}))
+
+# Changed while going through it: the loop has its own copy.
+grow = {1: 1, 2: 2}
+for key in grow:
+    grow[key + 10] = key
+    grow.pop(key)
+print(grow)
+if {"a": 1}["a"] == 1 and "b" not in {"a": 1}:
+    print("temporary ones work")
+mixed = {"a": 1, "b": 2.5}
+print(mixed["a"])
+print({"a": 1}.keys()[0])

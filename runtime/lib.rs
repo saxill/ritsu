@@ -16,9 +16,13 @@ macro_rules! say {
 }
 
 mod agent;
+mod dict;
 mod guard;
 mod http;
 mod json;
+mod mix;
+mod numbers;
+mod outside;
 mod pool;
 mod serve;
 mod start;
@@ -50,10 +54,16 @@ pub extern "C" fn rt_print_line() {
     say!("\n");
 }
 
+/// Show what was printed so far, even if its line has not ended yet.
+fn flush() {
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+}
+
 /// Stop the program, or only the tool that an AI model is using right now.
 /// "ritsu run" says where the source is, so that the line
 /// can be shown too, or that an agent is reading.
 fn fail(line: i64, what: &str) -> ! {
+    flush();
     if std::env::var_os("RITSU_AGENT").is_some() {
         eprintln!("{line} {what}");
     } else {

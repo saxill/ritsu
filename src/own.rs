@@ -24,7 +24,7 @@ pub fn analyze(program: &mut Program) {
         // A loop variable looks at the item in the list unless it is given another value.
         each_stmt(&f.body, &mut |s| {
             if let StmtKind::For(l) = &s.kind {
-                f.owned[l.slot] = assigned.contains(&l.slot);
+                l.slots.iter().for_each(|(slot, _)| f.owned[*slot] = assigned.contains(slot));
             }
         });
         let changed = changed(&f.body);
@@ -70,12 +70,12 @@ fn changed(body: &[Stmt]) -> Slots {
             StmtKind::Assign(slot, _) => {
                 out.insert(*slot);
             }
-            StmtKind::Set(place, _) | StmtKind::Add(place, _) => out.extend(place.root()),
+            StmtKind::Set(place, _) | StmtKind::Add(place, _) | StmtKind::Insert(place, ..) => out.extend(place.root()),
             _ => {}
         }
         for e in s.exprs() {
             e.visit(&mut |e| {
-                if let ExprKind::Pop(list) = &e.kind {
+                if let ExprKind::Pop(list, _) = &e.kind {
                     out.extend(list.root());
                 }
             });
@@ -94,13 +94,17 @@ fn kept(f: &Func, modes: &[Vec<bool>]) -> Slots {
     };
     each_stmt(&f.body, &mut |s| {
         match &s.kind {
-            StmtKind::Assign(_, v) | StmtKind::Set(_, v) | StmtKind::Add(_, v) | StmtKind::Return(Some(v)) => keep(v),
+            StmtKind::Assign(_, v) | StmtKind::Set(_, v) | StmtKind::Add(_, v) | StmtKind::Insert(_, _, v) | StmtKind::Return(Some(v)) => keep(v),
             StmtKind::For(For { over, own_list: true, .. }) => keep(over),
             _ => {}
         }
         for e in s.exprs() {
             e.visit(&mut |e| match &e.kind {
-                ExprKind::List(items) | ExprKind::Record(items) => items.iter().for_each(&mut keep),
+                ExprKind::List(items) | ExprKind::Dict(items) | ExprKind::Record(items) => items.iter().for_each(&mut keep),
+                ExprKind::Choose(_, a, b) => [a, b].into_iter().for_each(|e| keep(e)),
+                ExprKind::Get(_, _, other) => keep(other),
+                // Joining uses up the first list.
+                ExprKind::Binary(_, a, _) if matches!(e.ty, crate::typed::Type::List(_)) => keep(a),
                 ExprKind::Call(index, args) => {
                     args.iter().zip(&modes[*index]).filter(|(_, owned)| **owned).for_each(|(arg, _)| keep(arg));
                 }
@@ -143,6 +147,14 @@ impl Flow<'_> {
                 self.expr(b, live);
                 live.extend(after);
                 self.expr(a, live);
+            }
+            // Only one side runs.
+            ExprKind::Choose(cond, a, b) => {
+                let mut other = live.clone();
+                self.expr(b, &mut other);
+                self.expr(a, live);
+                live.extend(other);
+                self.expr(cond, live);
             }
             _ => {
                 for part in expr.parts_mut().into_iter().rev() {
@@ -191,6 +203,11 @@ impl Flow<'_> {
                 self.expr(place, &mut live);
                 self.expr(value, &mut live);
             }
+            StmtKind::Insert(list, at, value) => {
+                self.expr(list, &mut live);
+                self.expr(at, &mut live);
+                self.expr(value, &mut live);
+            }
             StmtKind::If(cond, then, other) => {
                 live = self.block(then, after);
                 live.extend(self.block(other, after));
@@ -200,17 +217,15 @@ impl Flow<'_> {
                 live = self.around(body, after, after.clone(), |flow, live| flow.expr(cond, live));
             }
             StmtKind::For(l) => {
-                let slot = l.slot;
+                let slots: Vec<usize> = l.slots.iter().map(|(slot, _)| *slot).collect();
                 let mut top = after.clone();
                 if let (false, Some(root)) = (l.own_list, l.over.root()) {
-                    if !self.func.owned[slot] {
-                        self.views.insert(slot, root);
-                    }
+                    let looks = |slot: &&usize| !self.func.owned[**slot] && self.func.locals[**slot].on_heap();
+                    let views: Vec<usize> = slots.iter().filter(looks).copied().collect();
+                    self.views.extend(views.into_iter().map(|slot| (slot, root)));
                     self.read(root, &mut top);
                 }
-                live = self.around(&mut l.body, after, top, |_, live| {
-                    live.remove(&slot);
-                });
+                live = self.around(&mut l.body, after, top, |_, live| live.retain(|slot| !slots.contains(slot)));
                 self.expr(&mut l.over, &mut live);
             }
             StmtKind::Range { slot, start, end, body } => {
@@ -231,8 +246,8 @@ impl Flow<'_> {
             }
             StmtKind::Nothing => {}
             StmtKind::Expr(value) => self.expr(value, &mut live),
-            StmtKind::Print(items) => {
-                for item in items.iter_mut().rev() {
+            StmtKind::Print(items, end) => {
+                for item in items.iter_mut().chain(end).rev() {
                     self.expr(item, &mut live);
                 }
             }
@@ -255,7 +270,7 @@ fn touched(stmt: &Stmt) -> Slots {
             StmtKind::Assign(slot, _) => {
                 out.insert(*slot);
             }
-            StmtKind::For(l) => out.extend([l.slot, l.holder]),
+            StmtKind::For(l) => out.extend(l.slots.iter().map(|(slot, _)| *slot).chain([l.holder])),
             _ => {}
         }
         for e in s.exprs() {

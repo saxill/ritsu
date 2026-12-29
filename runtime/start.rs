@@ -2,11 +2,27 @@
 //!
 //! Without this, endless recursion would end in a bare "segmentation fault".
 
+use std::sync::OnceLock;
+
 const MESSAGE: &[u8] = b"the program ran out of stack: a function probably calls itself forever\n";
+
+/// What was written after the program's name when it was started.
+static ARGS: OnceLock<Vec<String>> = OnceLock::new();
+
+pub fn args() -> &'static [String] {
+    ARGS.get().map_or(&[], Vec::as_slice)
+}
+
+fn prepare() {
+    crate::pool::prepare();
+    crate::dict::prepare();
+}
 
 #[cfg(unix)]
 mod system {
-    use super::MESSAGE;
+    use std::ffi::{CStr, c_char};
+
+    use super::{ARGS, MESSAGE, prepare};
 
     #[cfg(target_os = "macos")]
     mod layout {
@@ -77,8 +93,11 @@ mod system {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn rt_start() {
-        crate::pool::prepare();
+    pub unsafe extern "C" fn rt_start(count: i64, words: *const *const c_char) {
+        prepare();
+        let word = |i: usize| unsafe { CStr::from_ptr(*words.add(i)) }.to_string_lossy().into_owned();
+        // The first one is the name of the program itself.
+        let _ = ARGS.set((1..count as usize).map(word).collect());
         let spare = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
         let stack = SignalStack { base: spare.as_mut_ptr(), size: spare.len(), flags: 0 };
         let action = action(out_of_stack);
@@ -92,7 +111,7 @@ mod system {
 
 #[cfg(windows)]
 mod system {
-    use super::MESSAGE;
+    use super::{ARGS, MESSAGE, prepare};
     use std::ffi::c_void;
 
     #[repr(C)]
@@ -118,7 +137,7 @@ mod system {
     }
 
     unsafe extern "C" {
-        fn main() -> i32;
+        fn main(count: i32, words: *const c_void) -> i32;
     }
 
     extern "system" fn out_of_stack(info: *const ExceptionPointers) -> i32 {
@@ -134,8 +153,10 @@ mod system {
     }
 
     #[unsafe(no_mangle)]
-    pub extern "C" fn rt_start() {
-        crate::pool::prepare();
+    pub extern "C" fn rt_start(_count: i64, _words: *const c_void) {
+        prepare();
+        let words = std::env::args_os().skip(1);
+        let _ = ARGS.set(words.map(|word| word.to_string_lossy().into_owned()).collect());
         unsafe {
             // Keep some stack back so that the message can still be printed.
             let mut size = 64 * 1024;
@@ -147,7 +168,7 @@ mod system {
     /// Where Windows starts the program.
     #[unsafe(no_mangle)]
     pub extern "system" fn rt_windows_start() -> ! {
-        unsafe { ExitProcess(main() as u32) }
+        unsafe { ExitProcess(main(0, std::ptr::null()) as u32) }
     }
 
     /// How Windows is told about variables that each thread has its own copy

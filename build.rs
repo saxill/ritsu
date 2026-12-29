@@ -35,7 +35,8 @@ const WINDOWS: &[(&str, &[&str])] = &[
             "CreateEventW", "CreateHardLinkW", "CreateSymbolicLinkW", "CreateThread", "DeleteFileW", "DeviceIoControl",
             "FindClose", "FindFirstFileExW", "FindNextFileW", "FlushFileBuffers", "FreeEnvironmentStringsW",
             "GetCommandLineW", "GetEnvironmentStringsW", "GetFileAttributesW", "GetFileSizeEx", "GetFileType",
-            "GetFinalPathNameByHandleW", "GetOverlappedResult", "GetSystemInfo", "GetSystemTimeAsFileTime",
+            "GetExitCodeProcess", "GetFinalPathNameByHandleW", "GetSystemDirectoryW", "GetWindowsDirectoryW",
+            "WaitForMultipleObjects", "CreateProcessW", "CompareStringOrdinal", "GetOverlappedResult", "GetSystemInfo", "GetSystemTimeAsFileTime",
             "GetSystemTimePreciseAsFileTime", "GetTempPathW", "LockFileEx", "MoveFileExW", "QueryPerformanceFrequency",
             "ReadConsoleW", "ReadFile", "ReadFileEx", "ReleaseSRWLockExclusive", "ReleaseSRWLockShared", "RemoveDirectoryW",
             "SetCurrentDirectoryW", "SetEnvironmentVariableW", "SetFileAttributesW", "SetFileInformationByHandle",
@@ -46,7 +47,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
     (
         "ntdll",
         &[
-            "NtCreateFile", "NtQueryVolumeInformationFile", "NtReadFile", "NtWriteFile", "RtlCaptureContext", "RtlLookupFunctionEntry", "RtlNtStatusToDosError",
+            "NtCreateFile", "NtCreateNamedPipeFile", "NtOpenFile", "NtQueryVolumeInformationFile", "NtReadFile", "NtWriteFile", "RtlCaptureContext", "RtlLookupFunctionEntry", "RtlNtStatusToDosError",
             "RtlVirtualUnwind", "__C_specific_handler",
         ],
     ),
@@ -62,7 +63,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
     ),
     ("bcrypt", &["BCryptGenRandom"]),
     ("advapi32", &["SystemFunction036"]),
-    ("msvcrt", &["floor", "fmod", "memcmp", "memcpy", "memmove", "memset", "strlen"]),
+    ("msvcrt", &["acos", "asin", "atan", "atan2", "cos", "exp", "floor", "fmod", "log", "log10", "pow", "sin", "sqrt", "tan", "memcmp", "memcpy", "memmove", "memset", "strlen"]),
 ];
 
 fn main() {
@@ -75,7 +76,7 @@ fn main() {
         }
         return;
     }
-    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "agent.rs", "guard.rs", "http.rs", "json.rs", "pool.rs", "serve.rs", "start.rs", "tools.rs", "values.rs"] {
+    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "agent.rs", "dict.rs", "guard.rs", "http.rs", "json.rs", "mix.rs", "numbers.rs", "outside.rs", "pool.rs", "serve.rs", "start.rs", "tools.rs", "values.rs"] {
         println!("cargo:rerun-if-changed=runtime/{part}");
     }
     println!("cargo:rerun-if-changed=build.rs");

@@ -1,0 +1,26 @@
+name = "Ada"
+price = 1234.5
+n = 42
+print(f"Hi {name}!", f"{n} and {price}", f"", f"plain", f"{name}{name}")
+print(f"{price:.2f} {price:,.2f} {price:.0f} {n:05} {n:>6}| {n:<6}| {n:^6}| {name:>5} {name:^7}|{name:<5}|")
+print(f"{n + 1} {n * 2 -> str} {len(name)} {name.upper()} {name[0]} {[1, 2]} {(x = 1)} {n > 3}")
+print(f"{{braces}} {{{n}}}")
+ages = {"ada": 36}
+print(f"{ages["ada"]} {ages['ada']} {ages}")
+print(f'single {"quoted"} \t tab \\ {"}"}')
+print(f"{0.256:.1%} {1000000:,} {-1234567:,} {-5:04} {3:.2f} {-3.14159:8.2f}|")
+text = ""
+for i in range(5):
+    text += f"{i}, "
+print(text)
+xs = ["a"]
+xs.add(f"{name} {n}")
+print(xs)
+
+func row(label is str, value is float) -> str:
+    return f"{label:<10}{value:>8.2f}"
+
+print(row("bread", 2.5))
+print(row("a very long label", 1234567.891))
+print(f"{xs.pop()} {xs}")
+print(f"{row("x", 1)}|" + f"{n}")

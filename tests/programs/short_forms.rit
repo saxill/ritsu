@@ -1,0 +1,43 @@
+# One line that builds a list.
+xs = [3, 1, 2]
+print([x * 2 for x in xs], [x for x in xs if x > 1], [i * i for i in range(5)])
+names = ["ada", "bob"]
+ages = {"ada": 36, "bob": 7}
+print([n.upper() for n in names], [f"{n}={ages[n]}" for n in names if ages[n] > 10])
+print({n: len(n) for n in names}, {i: i * i for i in range(3)})
+print([f"{i}:{n}" for i, n in names], [k for k, v in ages if v < 10])
+print([[y * x for y in range(3)] for x in range(3)])
+floats is list[float] = [x for x in xs]
+print(floats, len([c for c in "banana" if c == "a"]))
+limit = 2
+
+func above(items is list[int], limit is int):
+    return [x for x in items if x > limit]
+
+print(above(xs, limit), [above(xs, l) for l in range(3)])
+
+# Position and item together.
+for i, x in xs:
+    print(i, x)
+for i, letter in "hey":
+    print(i, letter)
+
+# One of two values.
+n = 5
+print("big" if n > 3 else "small", 1 if n > 9 else 2.5, (n if n > 9 else -n) + 1)
+word = names[0] if n == 5 else names[1]
+print(word, names)
+sign = "minus" if n < 0 else "zero" if n == 0 else "plus"
+print(sign)
+print((1 if n > 9 else 2 -> str) + "!")
+kept = names if n > 100 else ["none"]
+kept.add("x")
+print(kept, names)
+
+# Powers and more ways to change a number.
+print(2 ** 10, 2 ** 0, 2.0 ** 0.5, -2 ** 2, 2 ** 3 ** 2, 9 ** 0.5, (-3) ** 3)
+half = 7.0
+half /= 2
+m = 17
+m %= 5
+print(half, m)

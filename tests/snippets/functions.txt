@@ -1,0 +1,294 @@
+d = {"a": 1}
+print(d["b"])
+=> 1
+!! line 2: there is no "b" in this dict
+---
+d = {5: 1}
+d.pop(6)
+=> 1
+!! line 2: there is no 6 in this dict
+---
+xs = [1]
+xs.pop(3)
+=> 1
+!! line 2: position 3 is outside a list of 1
+---
+print("ab" * 9000000000000000000)
+=> 1
+!! line 1: the result is too big
+---
+print([1] * 9000000000000000000)
+=> 1
+!! line 1: the result is too big
+---
+print("[" + "ab" * -3 + "]", [1, 2] * 2, 3 * "ab", len(2 * [[1]]))
+=> 0
+[] [1, 2, 1, 2] ababab 2
+---
+print(2 ** 64)
+=> 1
+!! line 1: the number is too big for an int
+---
+print(2 ** 62, 2 ** 0, 0 ** 0, (-2) ** 3, -2 ** 2, 2.0 ** -1, 2 ** 0.5, 2 ** 3 ** 2)
+=> 0
+4611686018427387904 1 1 -8 -4 0.5 1.4142135623730951 512
+---
+print(2 ** -1)
+=> 1
+!! line 1: an int can't be raised to a negative power; use a float, like 2.0 ** -1
+---
+print((-8.0) ** 0.5)
+=> 1
+!! line 1: -8.0 can't be raised to the power 0.5, because that is not a whole number
+---
+print(0.0 ** -1)
+=> 1
+!! line 1: 0.0 can't be raised to a negative power
+---
+fail("no more")
+=> 1
+!! line 1: no more
+---
+func f(n is int) -> int:
+    if n > 3:
+        fail(f"{n} is too many")
+    return n
+print(f(2))
+print(f(5))
+=> 1
+2
+!! line 3: 5 is too many
+---
+exit(3)
+=> 3
+---
+exit()
+=> 0
+---
+print("a")
+exit(300)
+=> 44
+a
+---
+print(input("name? "))
+=> 1
+name? !! line 1: there is no more input
+---
+print(file.read("/nowhere/x"))
+=> 1
+!! line 1: could not read "/nowhere/x": it is not there
+---
+file.write("/nowhere/x", "a")
+=> 1
+!! line 1: could not write "/nowhere/x": its folder is not there; make it with file.make_folder
+---
+file.delete("/nowhere")
+=> 1
+!! line 1: could not delete "/nowhere": it is not there
+---
+print(file.list("/nowhere"))
+=> 1
+!! line 1: could not list "/nowhere": it is not there
+---
+print(math.sqrt(-1.0))
+=> 1
+!! line 1: -1.0 has no square root, because it is below 0
+---
+print(math.sqrt(16), math.floor(-1.5), math.ceil(1.2), math.pi, math.e, math.log2(8), math.log10(1000), round(math.sin(1), 6), math.atan2(1, 1))
+=> 0
+4.0 -2 2 3.141592653589793 2.718281828459045 3.0 3.0 0.841471 0.7853981633974483
+---
+print(math.sqr(1.0))
+=> 1
+!! line 1: math has no "sqr". Did you mean "sqrt"?
+---
+print(math.pi())
+=> 1
+!! line 1: leave out the brackets: math.pi
+---
+print(math)
+=> 1
+!! line 1: "math" is a set of functions; use one of them, like math.sqrt(...)
+---
+print(math.log(0.0))
+=> 1
+!! line 1: 0.0 has no logarithm, because it is not above 0
+---
+print(math.floor(1e30))
+=> 1
+!! line 1: this float does not fit in an int
+---
+print(random.pick([1][1:]))
+=> 1
+!! line 1: the list is empty
+---
+print(random.int(5, 1))
+=> 1
+!! line 1: there is no number from 5 to 1
+---
+random.seed(1)
+print(random.int(1, 6), random.int(1, 6), random.float(), random.pick(["a", "b", "c"]), random.shuffle([1, 2, 3, 4]))
+=> 0
+4 5 0.9710027535867962 b [1, 4, 3, 2]
+---
+xs = [1, 2, 3]
+random.shuffle(xs)
+print(xs)
+=> 0
+[1, 2, 3]
+!! warning, line 2: "random.shuffle" gives back a new list, and this line throws it away. Write xs = random.shuffle(xs)
+---
+time.sleep(-1)
+=> 1
+!! line 1: can't wait for -1.0 seconds
+---
+time.sleep(0.01)
+print(time.text(0), time.text(1798639509.9), time.text(-1), time.text(951782400), time.now() > 1.7e9)
+=> 0
+1970-01-01 00:00:00 2026-12-30 14:05:09 1969-12-31 23:59:59 2000-02-29 00:00:00 True
+---
+print(time.text(1e30))
+=> 1
+!! line 1: 1e30 is not a moment that can be shown
+---
+print(round(2.5), round(3.5), round(-2.5), round(2.675, 2), round(1234.5, -2), round(7), round(0.5), round(1.5))
+=> 0
+2 4 -2 2.67 1200.0 7 0 2
+---
+print(round("a"))
+=> 1
+!! line 1: "round" needs a number, not a str
+---
+print(abs(-5), abs(-2.5), sum([1, 2, 3]), sum([0.5, 0.25]), sum([1][1:]), any([False, True]), all([True, False]), any([True][1:]), all([True][1:]))
+=> 0
+5 2.5 6 0.75 0 True False False True
+---
+print(sum(["a"]))
+=> 1
+!! line 1: "sum" needs a list of numbers, not a list[str]
+---
+print(sum([9223372036854775807, 1]))
+=> 1
+!! line 1: the number is too big for an int
+---
+print(sum([x for x in range(5)]))
+=> 0
+10
+---
+print("a", 1, end = "")
+print("b", end = "\n\n")
+print(end = "x\n")
+print()
+=> 0
+a 1b
+
+x
+---
+print("a", sep = "")
+=> 1
+!! line 1: "print" has no "sep"; it has only "end"
+---
+print("a", end = 5)
+=> 1
+!! line 1: "end" is text, not an int
+---
+print(args())
+=> 0
+[]
+---
+xs = [3, 1]
+xs = xs + [4] + xs
+xs += [9]
+xs += xs
+print(xs)
+=> 0
+[3, 1, 4, 3, 1, 9, 3, 1, 4, 3, 1, 9]
+---
+print("hello".find("l"), "hello".find("z"), "héllo".find("l"), "banana".count("an"), "abc".find(""), [1, 2, 1].count(1), [1.5, 2.5].find(2.5), [[1], [2]].find([2]), [True].find(True))
+=> 0
+2 -1 2 2 0 2 1 1 0
+---
+xs = [1, 2]
+xs.insert(0, 0)
+xs.insert(-1, 9)
+xs.insert(100, 7)
+print(xs, xs.pop(0), xs.pop(-1), xs.pop(1), xs)
+=> 0
+[0, 1, 9, 2, 7] 0 7 9 [1, 2]
+---
+print(input.x)
+=> 1
+!! line 1: "input" is a function; call it with "input(...)"
+---
+time = 5
+print(time)
+=> 0
+5
+---
+from os import path
+=> 1
+!! line 1: write "import os", and use what is in it as os.name
+---
+x = {"a": {"b": [1, 2]}}
+x["a"]["b"].add(3)
+x["a"]["c"] = [4]
+x["z"] = {}
+print(x, len(x), x == {"z": {}, "a": {"c": [4], "b": [1, 2, 3]}})
+print(x -> str)
+y = ("{\"q\": {\"r\": [1]}}" -> dict[str, dict[str, list[int]]])
+print(y)
+=> 0
+{"a": {"b": [1, 2, 3], "c": [4]}, "z": {}} 2 True
+{"a": {"b": [1, 2, 3], "c": [4]}, "z": {}}
+{"q": {"r": [1]}}
+---
+file.make_folder("a/b")
+file.write("a/b/c.txt", "one\ntwo é\n")
+file.append("a/b/c.txt", "three")
+file.append("a/new.txt", "")
+print(file.read("a/b/c.txt").split("\n"), file.list("a"), file.exists("a/b"), file.exists("a/x"))
+file.write("a/b/c.txt", "x")
+print(file.read("a/b/c.txt"), file.read("a/new.txt") == "")
+file.delete("a/b/c.txt")
+file.delete("a/b")
+file.make_folder("a")
+print(file.list("a"))
+file.delete("a")
+=> 1
+["one", "two é", "three"] ["b", "new.txt"] True False
+x True
+["new.txt"]
+!! line 12: could not delete "a": this folder is not empty
+---
+counts is dict[int, int] = {}
+for i in range(200000):
+    counts[i * 7919 % 100003] = i
+print(len(counts), counts[5], counts[0])
+gone = 0
+for i in range(0, 100003):
+    if i % 3 != 0:
+        gone += counts.pop(i) % 2
+print(len(counts), gone, 3 in counts, 4 in counts)
+for i in range(50000):
+    counts[-i] = i
+total = 0
+for k, v in counts:
+    total += k + v
+print(len(counts), total, counts.keys()[:3], counts.values()[-2:])
+=> 0
+100003 136587 100003
+33335 33333 True False
+83334 6666784225 [0, 23757, 47514] [49998, 49999]
+---
+words is dict[str, int] = {}
+for i in range(100000):
+    word = f"w{i * 31 % 5000}"
+    words[word] = words.get(word, 0) + 1
+print(len(words), words["w31"], max(words.values()), "w5000" in words)
+for w in words.keys():
+    if len(w) < 5:
+        words.pop(w)
+print(len(words), words.keys()[0], words == {}, words == (words -> str -> dict[str, int]))
+=> 0
+5000 20 20 False
+4000 w1023 False True

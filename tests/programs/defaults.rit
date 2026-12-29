@@ -1,0 +1,34 @@
+group User(name is str, email is str = "", age is int = -1, tags is list[str] = [])
+
+print(User("ada"))
+print(User("ada", "a@b.c"), User("ada", tags = ["x"]), User(age = 3, name = "bob"))
+ada = User("ada")
+ada.tags.add("maths")
+print(ada, User("ada").tags)
+
+func greet(name is str, greeting is str = "Hello", loud is bool = False) -> str:
+    text = f"{greeting}, {name}"
+    if loud:
+        return text.upper() + "!"
+    return text
+
+print(greet("ada"), greet("ada", "Hi"), greet("ada", loud = True), greet(greeting = "Yo", name = "x"))
+
+# From JSON, what is missing or null is filled in.
+print("{\"name\": \"x\"}" -> User)
+print("[{\"name\": \"x\", \"email\": null, \"age\": 4}, {\"name\": \"y\", \"tags\": [\"a\"]}]" -> list[User])
+
+group Shop(open is bool = True, rate is float = 1, prices is dict[str, float] = {"tea": 2}, spot is (x is int, y is int) = (x = 1, y = 2))
+
+shop = Shop()
+print(shop, "{}" -> Shop)
+
+func scale(xs is list[float], by is float = 2) -> list[float]:
+    out is list[float] = []
+    for x in xs:
+        out.add(x * by)
+    return out
+
+print(scale([1, 2.5]), scale([1], by = 3))
+users is list[User] = [(name = "z")]
+print(users)

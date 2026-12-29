@@ -1,10 +1,15 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
 
 use crate::ast::{self, BinOp, ExprKind as A, StmtKind as S, Type};
 use crate::error::{Error, Result, Short, already_reported, closest, err};
 use crate::typed::{self, ExprKind as T, Proof, StmtKind as TS};
 
-const BUILT_IN: &[&str] = &["print", "len", "max", "min", "sort", "reverse", "range", "env"];
+const BUILT_IN: &[&str] = &[
+    "print", "len", "max", "min", "sort", "reverse", "range", "env", "abs", "round", "sum", "any", "all", "input", "args", "run", "exit",
+    "fail",
+];
+
 
 /// Slots that certainly hold a value here. `None` means this point is never reached.
 type Known = Option<HashSet<usize>>;
@@ -27,8 +32,9 @@ struct Scope {
     returned: Vec<Type>,
     /// The first "return" that gives nothing back.
     bare_return: Option<(usize, usize)>,
-    /// The variables that "for" loops give each item to.
-    loop_slots: HashSet<usize>,
+    /// The variables that "for" loops give each item to, and how to reach the
+    /// item itself.
+    loop_slots: HashMap<usize, &'static str>,
     ended_loops: HashSet<String>,
     /// Names that a line with a mistake would have made. Using them is not another mistake.
     broken: HashSet<String>,
@@ -38,6 +44,8 @@ struct Scope {
 struct Checker<'a> {
     source: &'a ast::Program,
     by_name: HashMap<&'a str, usize>,
+    /// The functions of the program, and after them those made for [x for x in xs].
+    funcs: Vec<Rc<ast::Func>>,
     returns: Vec<Option<Type>>,
     started: Vec<bool>,
     /// Functions with a mistake in them.
@@ -51,12 +59,16 @@ struct Checker<'a> {
     agents: Vec<typed::Agent>,
     /// Whether "serve" has been seen.
     serves: bool,
-    /// What each unknown type turned out to be, and where it came from.
-    unknowns: Vec<(Option<Type>, usize, usize)>,
+    /// Where "input" is used first.
+    asks: Option<(usize, usize)>,
+    /// What each unknown type turned out to be, where it came from, and
+    /// whether that was a dict.
+    unknowns: Vec<(Option<Type>, usize, usize, bool)>,
 }
 
 pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<Error>> {
     let mut checker = Checker::new(source).map_err(|e| vec![e])?;
+    let defaults = checker.record_defaults();
     checker.check_tools();
     for i in 0..source.funcs.len() {
         if !checker.started[i] {
@@ -71,14 +83,23 @@ pub fn check(source: &ast::Program) -> std::result::Result<typed::Program, Vec<E
             checker.errors.push(e);
         }
     }
+    if let (true, Some((line, col))) = (checker.serves, checker.asks) {
+        let msg = "a program that serves an AI app can't use \"input\", because the app is what it listens to";
+        checker.errors.extend(err::<()>(line, col, msg).short("no input() with serve").err());
+    }
     if !checker.errors.is_empty() {
         checker.errors.sort_by_key(|e| (e.line, e.col));
+        checker.errors.dedup_by(|a, b| (a.line, a.col, &a.msg) == (b.line, b.col, &b.msg));
         return Err(checker.errors);
     }
     let main = typed::Func { name: "main".into(), locals: scope.locals, names: scope.slot_names, body, ..Default::default() };
-    let mut funcs: Vec<typed::Func> = checker.done.into_iter().map(Option::unwrap).collect();
-    let tools = checker.tools.iter().map(|index| tool(source, &mut funcs, *index)).collect();
-    Ok(typed::Program { records: checker.records, funcs, tools, agents: checker.agents, serves: checker.serves, main })
+    let mut funcs: Vec<typed::Func> = std::mem::take(&mut checker.done).into_iter().map(Option::unwrap).collect();
+    let mut tools: Vec<typed::Tool> = checker.tools.iter().map(|index| tool(source, &mut funcs, *index)).collect();
+    for (tool, index) in tools.iter_mut().zip(checker.tools.clone()) {
+        let f = &source.funcs[index];
+        tool.defaults = checker.default_texts(&f.params, &f.defaults).map_err(|e| vec![e])?;
+    }
+    Ok(typed::Program { records: checker.records, defaults, funcs, tools, agents: checker.agents, serves: checker.serves, main })
 }
 
 /// Describe a tool, and add the function that an AI model uses it through: it
@@ -107,7 +128,7 @@ fn tool(source: &ast::Program, funcs: &mut Vec<typed::Func>, index: usize) -> ty
         body: body.into_iter().map(typed::Stmt::new).collect(),
         ..Default::default()
     });
-    typed::Tool { name: f.name.clone(), about: f.about.clone(), input, run: funcs.len() - 1 }
+    typed::Tool { name: f.name.clone(), about: f.about.clone(), input, defaults: Vec::new(), run: funcs.len() - 1 }
 }
 
 impl<'a> Checker<'a> {
@@ -124,7 +145,7 @@ impl<'a> Checker<'a> {
         }
         let mut names = HashSet::new();
         for a in &source.agents {
-            if BUILT_IN.contains(&a.name.as_str()) || a.name == "http" {
+            if BUILT_IN.contains(&a.name.as_str()) || crate::library::MODULES.contains(&a.name.as_str()) {
                 return err(a.line, a.col, format!("\"{}\" is built in; give this agent another name", a.name));
             }
             if !names.insert(&a.name) || by_name.contains_key(a.name.as_str()) || records.contains_key(&a.name) {
@@ -137,6 +158,7 @@ impl<'a> Checker<'a> {
         Ok(Checker {
             source,
             by_name,
+            funcs: source.funcs.clone(),
             returns: source.funcs.iter().map(|f| f.returns.clone()).collect(),
             started: vec![false; count],
             failed: vec![false; count],
@@ -147,6 +169,7 @@ impl<'a> Checker<'a> {
             tools: (0..count).filter(|i| source.funcs[*i].is_tool).collect(),
             agents: Vec::new(),
             serves: false,
+            asks: None,
             unknowns: Vec::new(),
         })
     }
@@ -156,7 +179,7 @@ impl<'a> Checker<'a> {
 fn records(source: &ast::Program) -> Result<typed::Records> {
     let mut records = typed::Records::new();
     for r in &source.records {
-        if matches!(r.name.as_str(), "int" | "float" | "bool" | "str" | "list") || BUILT_IN.contains(&r.name.as_str()) {
+        if matches!(r.name.as_str(), "int" | "float" | "bool" | "str" | "list" | "dict") || BUILT_IN.contains(&r.name.as_str()) {
             return err(r.line, r.col, format!("\"{}\" is built in; give this type another name", r.name));
         }
         let mut seen = HashSet::new();
@@ -169,7 +192,7 @@ fn records(source: &ast::Program) -> Result<typed::Records> {
     }
     for (name, line, col) in &source.named_types {
         if !records.contains_key(name) {
-            let known = records.keys().map(String::as_str).chain(["int", "float", "bool", "str", "list"]);
+            let known = records.keys().map(String::as_str).chain(["int", "float", "bool", "str", "list", "dict"]);
             let meant = closest(name, known);
             return err(*line, *col, format!("there is no type called \"{name}\"{}", did_you_mean(meant)))
                 .short(unknown("type ", name, meant));
@@ -234,6 +257,7 @@ fn unknown_in(ty: &Type) -> Option<usize> {
     match ty {
         Type::Unknown(id) => Some(*id),
         Type::List(of) => unknown_in(of),
+        Type::Dict(key, value) => unknown_in(key).or_else(|| unknown_in(value)),
         Type::Group(fields) => fields.iter().find_map(|(_, ty)| unknown_in(ty)),
         _ => None,
     }
@@ -243,6 +267,7 @@ fn contains_unknown(ty: &Type, id: usize) -> bool {
     match ty {
         Type::Unknown(other) => *other == id,
         Type::List(of) => contains_unknown(of, id),
+        Type::Dict(key, value) => contains_unknown(key, id) || contains_unknown(value, id),
         Type::Group(fields) => fields.iter().any(|(_, ty)| contains_unknown(ty, id)),
         _ => false,
     }
@@ -258,7 +283,11 @@ fn assigned_names(body: &[ast::Stmt], out: &mut HashSet<String>) {
                 assigned_names(a, out);
                 assigned_names(b, out);
             }
-            S::While(_, a) | S::For(_, _, a) => assigned_names(a, out),
+            S::While(_, a) | S::For(_, _, a) | S::Parallel(a) | S::ParallelFor(_, _, a) => assigned_names(a, out),
+            S::Try(a, _, b) => {
+                assigned_names(a, out);
+                assigned_names(b, out);
+            }
             _ => {}
         }
     }
@@ -266,7 +295,7 @@ fn assigned_names(body: &[ast::Stmt], out: &mut HashSet<String>) {
 
 impl Scope {
     fn new(func: Option<usize>) -> Self {
-        Scope { func, names: HashMap::new(), locals: Vec::new(), known: Some(HashSet::new()), loops: Vec::new(), returned: Vec::new(), bare_return: None, loop_slots: HashSet::new(), ended_loops: HashSet::new(), broken: HashSet::new(), slot_names: Vec::new() }
+        Scope { func, names: HashMap::new(), locals: Vec::new(), known: Some(HashSet::new()), loops: Vec::new(), returned: Vec::new(), bare_return: None, loop_slots: HashMap::new(), ended_loops: HashSet::new(), broken: HashSet::new(), slot_names: Vec::new() }
     }
 
     fn add(&mut self, name: &str, ty: Type) -> usize {
@@ -328,6 +357,9 @@ impl<'a> Checker<'a> {
     }
 
     fn look_inside(&self, ty: &Type, outside: &mut Vec<String>, instead: &str, line: usize, col: usize) -> Result<()> {
+        if let Type::Dict(_, value) = ty {
+            return self.look_inside(value, outside, instead, line, col);
+        }
         if let Type::List(of) = ty {
             return self.look_inside(of, outside, instead, line, col);
         }
@@ -414,9 +446,21 @@ impl<'a> Checker<'a> {
         }
         if let Some(answer) = answer {
             self.can_be_told(answer, "ask for something simpler", line, col)?;
+            if self.holds_dict(answer) {
+                return err(line, col, "an AI can't answer with a dict; ask for a list of groups, like list[(name is str, value is int)]")
+                    .short("no dict in answers; use a list of groups");
+            }
         }
         let described = made(Type::Int, T::Agent(agent, answer.cloned()));
         Ok(made(Type::Str, T::Runtime("rt_agent_ask", vec![described, value], true)))
+    }
+
+    fn holds_dict(&self, ty: &Type) -> bool {
+        match ty {
+            Type::Dict(..) => true,
+            Type::List(of) => self.holds_dict(of),
+            _ => self.fields(ty).is_some_and(|fields| fields.iter().any(|(_, ty)| self.holds_dict(ty))),
+        }
     }
 
     fn serve(&mut self, names: &[ast::Named], line: usize, col: usize) -> Result<typed::Stmt> {
@@ -441,7 +485,7 @@ impl<'a> Checker<'a> {
         if self.errors.len() > before {
             self.failed[index] = true;
             // What it gives back was worked out from lines with mistakes.
-            self.returns[index] = self.source.funcs[index].returns.clone();
+            self.returns[index] = self.funcs[index].returns.clone();
         }
     }
 
@@ -450,10 +494,10 @@ impl<'a> Checker<'a> {
     }
 
     fn func_body(&mut self, index: usize) -> Result<()> {
-        let source = self.source;
         let before = self.errors.len();
-        let f = &source.funcs[index];
+        let f = &*self.funcs[index].clone();
         self.started[index] = true;
+        self.default_texts(&f.params, &f.defaults)?;
         let mut scope = Scope::new(Some(index));
         for (name, ty) in &f.params {
             if scope.names.contains_key(name) {
@@ -526,10 +570,16 @@ impl<'a> Checker<'a> {
         let mut problem = None;
         typed::each_stmt_mut(body, &mut |stmt| {
             for expr in stmt.exprs_mut() {
-                expr.visit_mut(&mut |e| match self.known_type(&e.ty) {
-                    Ok(ty) => e.ty = ty,
-                    Err(e) => {
-                        problem.get_or_insert(e);
+                expr.visit_mut(&mut |e| {
+                    let mut settle = |ty: &mut Type| match self.known_type(ty) {
+                        Ok(known) => *ty = known,
+                        Err(e) => {
+                            problem.get_or_insert(e);
+                        }
+                    };
+                    settle(&mut e.ty);
+                    if let T::Kind(ty) = &mut e.kind {
+                        settle(ty);
                     }
                 });
             }
@@ -540,8 +590,13 @@ impl<'a> Checker<'a> {
     fn known_type(&self, ty: &Type) -> Result<Type> {
         let ty = self.resolve(ty);
         if let Some(id) = unknown_in(&ty) {
-            let (_, line, col) = self.unknowns[id];
-            return err(line, col, "say what this list holds, like: xs is list[int] = []");
+            let (_, line, col, is_dict) = self.unknowns[id];
+            let msg = if is_dict {
+                "say what this dict holds, like: ages is dict[str, int] = {}"
+            } else {
+                "say what this list holds, like: xs is list[int] = []"
+            };
+            return err(line, col, msg);
         }
         Ok(ty)
     }
@@ -553,6 +608,7 @@ impl<'a> Checker<'a> {
                 None => ty.clone(),
             },
             Type::List(of) => Type::list(self.resolve(of)),
+            Type::Dict(key, value) => Type::dict(self.resolve(key), self.resolve(value)),
             Type::Group(fields) => Type::Group(fields.iter().map(|(n, ty)| (n.clone(), self.resolve(ty))).collect()),
             _ => ty.clone(),
         }
@@ -570,6 +626,7 @@ impl<'a> Checker<'a> {
                 !circular
             }
             (Type::List(a), Type::List(b)) => self.unify(&a, &b),
+            (Type::Dict(a, x), Type::Dict(b, y)) => self.unify(&a, &b) && self.unify(&x, &y),
             (Type::Group(a), Type::Group(b)) => {
                 let same_names = a.len() == b.len() && a.iter().zip(&b).all(|((a, _), (b, _))| a == b);
                 same_names && a.iter().zip(&b).all(|((_, a), (_, b))| self.unify(a, b))
@@ -586,6 +643,7 @@ impl<'a> Checker<'a> {
         match (&a, &b) {
             _ if a == b => Some(a),
             (Type::List(a), Type::List(b)) => self.agree(a, b).map(Type::list),
+            (Type::Dict(a, x), Type::Dict(b, y)) if a == b => Some(Type::dict((**a).clone(), self.agree(x, y)?)),
             (Type::Group(_), Type::Record(_)) => self.agree(&b, &a),
             (Type::Record(_) | Type::Group(_), Type::Group(with)) => {
                 let fields = self.fields(&a)?;
@@ -705,7 +763,7 @@ impl<'a> Checker<'a> {
                 Ok(typed::Stmt::new(TS::Assign(slot, value)))
             }
             S::Set(place, value) => {
-                let place = self.place(scope, place)?;
+                let place = self.set_place(scope, place)?;
                 if let T::Index(base, _) = &place.kind {
                     if base.ty == Type::Str {
                         return err(line, col, "text can't be changed in place; make a new text");
@@ -720,7 +778,8 @@ impl<'a> Checker<'a> {
                     }
                 }
             }
-            S::For(name, over, body) => self.for_loop(scope, name, over, body, line, col),
+            S::For(names, over, body) => self.for_loop(scope, names, over, body),
+            S::Try(..) | S::Parallel(_) | S::ParallelFor(..) | S::Assert(_) => err(line, col, "this is not supported yet"),
             S::If(cond, then, other) => {
                 let cond = self.condition(scope, "if", cond)?;
                 let before = scope.known.clone();
@@ -757,7 +816,7 @@ impl<'a> Checker<'a> {
                 let Some(index) = scope.func else {
                     return err(line, col, "\"return\" only works inside a func");
                 };
-                let f = &self.source.funcs[index];
+                let f = &*self.funcs[index].clone();
                 let value = match value {
                     Some(value) => {
                         let mut value = self.value_for(scope, value, f.returns.as_ref())?;
@@ -786,17 +845,45 @@ impl<'a> Checker<'a> {
             }
             S::Expr(expr) => match &expr.kind {
                 A::Call(name, args, None) if name == "print" => {
-                    let args = args.iter().map(|a| self.value(scope, a)).collect::<Result<_>>()?;
-                    Ok(typed::Stmt::new(TS::Print(args)))
+                    let (mut items, mut end) = (Vec::new(), None);
+                    for arg in args {
+                        let A::Given(input, value) = &arg.kind else {
+                            items.push(self.value(scope, arg)?);
+                            continue;
+                        };
+                        if input != "end" {
+                            return err(arg.line, arg.col, format!("\"print\" has no \"{input}\"; it has only \"end\""))
+                                .short(format!("print has no {input}; only end"));
+                        }
+                        let value = self.value(scope, value)?;
+                        if value.ty != Type::Str {
+                            return err(arg.line, arg.col, format!("\"end\" is text, not {}", value.ty.a()));
+                        }
+                        end = Some(value);
+                    }
+                    Ok(typed::Stmt::new(TS::Print(items, end)))
                 }
+                A::Call(name, args, None) if matches!(name.as_str(), "fail" | "exit") => {
+                    let stop = self.stop(scope, name, args, line, col)?;
+                    // Nothing after this line runs.
+                    scope.known = None;
+                    Ok(typed::Stmt::new(TS::Expr(stop)))
+                }
+                A::Method(base, name, args) if name == "insert" => self.insert(scope, base, args, expr.line, expr.col),
                 A::Method(base, name, args) if name == "add" => {
                     let list = self.place(scope, base)?;
+                    if let Type::Dict(key, _) = &list.ty {
+                        let example = if let Type::Int = **key { "names[5]" } else { "ages[\"ada\"]" };
+                        return err(expr.line, expr.col, format!("something is put in a dict by its key, like {example} = ..."))
+                            .short("dict: d[key] = value, no add");
+                    }
                     let Type::List(of) = list.ty.clone() else {
                         return err(expr.line, expr.col, format!("{} has no \"add\"", self.show(&list.ty).a()));
                     };
                     let [item] = args.as_slice() else {
                         return err(expr.line, expr.col, "\"add\" takes 1 input");
                     };
+                    no_name(item)?;
                     let value = self.value_for(scope, item, Some(&of))?;
                     match self.fit(value, &of) {
                         Ok(value) => Ok(typed::Stmt::new(TS::Add(list, value))),
@@ -812,79 +899,131 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn for_loop(
-        &mut self,
-        scope: &mut Scope,
-        name: &str,
-        over: &ast::Expr,
-        body: &[ast::Stmt],
-        line: usize,
-        col: usize,
-    ) -> Result<typed::Stmt> {
-        if scope.names.contains_key(name) {
-            return err(line, col, format!("\"{name}\" is already in use; give this loop another name"));
+    fn for_loop(&mut self, scope: &mut Scope, names: &[ast::Named], over: &ast::Expr, body: &[ast::Stmt]) -> Result<typed::Stmt> {
+        for ast::Named { name, line, col } in names {
+            if scope.names.contains_key(name) {
+                return err(*line, *col, format!("\"{name}\" is already in use; give this loop another name"));
+            }
         }
-        // range(end) or range(start, end)
-        let range = match &over.kind {
-            A::Call(called, args, None) if called == "range" => {
-                let whole = |n| ast::Expr { kind: A::Int(n), line: over.line, col: over.col };
-                let zero = whole(0);
-                let (start, end) = match args.as_slice() {
-                    [end] => (&zero, end),
-                    [start, end] => (start, end),
-                    _ => return err(over.line, over.col, "\"range\" takes an end, or a start and an end"),
-                };
-                let mut ends = Vec::new();
-                for part in [start, end] {
-                    let value = self.value(scope, part)?;
-                    if value.ty != Type::Int {
-                        return err(part.line, part.col, format!("\"range\" needs an int, not {}", self.show(&value.ty).a()));
-                    }
-                    ends.push(value);
-                }
-                Some((ends.remove(0), ends.remove(0)))
-            }
-            _ => None,
-        };
-        let (item, list) = match &range {
-            Some(_) => (Type::Int, None),
+        let range = self.range(scope, over)?;
+        if let (Some(_), [_, second]) = (&range, names) {
+            return err(second.line, second.col, "\"range\" gives one number at a time, so this loop has one name");
+        }
+        // What each name stands for, and its type.
+        let (parts, over) = match &range {
+            Some(_) => (vec![(typed::Part::Position, Type::Int)], None),
             None => {
-                let list = self.value(scope, over)?;
-                match self.resolve(&list.ty) {
-                    Type::List(of) => (*of, Some(list)),
-                    Type::Str => {
-                        let letters = T::Runtime("rt_str_chars", vec![list], false);
-                        (Type::Str, Some(typed::Expr { ty: Type::list(Type::Str), line, kind: letters, proof: Proof::default() }))
-                    }
-                    other => {
-                        let msg = format!("\"for\" goes through a list, text or range(...), not {}", other.a());
-                        return err(over.line, over.col, msg);
-                    }
-                }
+                let (parts, over) = self.loop_parts(scope, over, names.len())?;
+                (parts, Some(over))
             }
         };
-        let holder = list.as_ref().map(|list| {
+        let holder = over.as_ref().map(|list| {
             scope.locals.push(list.ty.clone());
             scope.slot_names.push(String::new());
             scope.locals.len() - 1
         });
-        let slot = scope.add(name, item);
-        scope.loop_slots.insert(slot);
         let before = scope.known.clone();
-        if let Some(known) = &mut scope.known {
-            known.insert(slot);
+        let hint = match over.as_ref().map(|o| &o.ty) {
+            Some(Type::Dict(..)) => "the dict; use the key, like ages[name]",
+            _ => "the list; use the position, like items[i]",
+        };
+        let mut slots = Vec::new();
+        for (named, (part, ty)) in names.iter().zip(parts) {
+            let slot = scope.add(&named.name, ty);
+            scope.loop_slots.insert(slot, hint);
+            if let Some(known) = &mut scope.known {
+                known.insert(slot);
+            }
+            slots.push((slot, part));
         }
         scope.loops.push(None);
         let body = self.block(scope, body);
         scope.loops.pop();
         scope.known = before;
-        scope.names.remove(name);
-        scope.ended_loops.insert(name.to_string());
-        Ok(typed::Stmt::new(match (range, list, holder) {
-            (Some((start, end)), ..) => TS::Range { slot, start, end, body },
-            (_, Some(over), Some(holder)) => TS::For(typed::For { slot, over, holder, own_list: false, body }),
+        for ast::Named { name, .. } in names {
+            scope.names.remove(name);
+            scope.ended_loops.insert(name.clone());
+        }
+        Ok(typed::Stmt::new(match (range, over, holder) {
+            (Some((start, end)), ..) => TS::Range { slot: slots[0].0, start, end, body },
+            (_, Some(over), Some(holder)) => TS::For(typed::For { slots, over, holder, own_list: false, body }),
             _ => unreachable!("a loop goes through a range or a list"),
         }))
+    }
+
+    /// range(end) or range(start, end)
+    fn range(&mut self, scope: &mut Scope, over: &ast::Expr) -> Result<Option<(typed::Expr, typed::Expr)>> {
+        let A::Call(called, args, None) = &over.kind else { return Ok(None) };
+        if called != "range" {
+            return Ok(None);
+        }
+        let zero = ast::Expr { kind: A::Int(0), line: over.line, col: over.col };
+        let (start, end) = match args.as_slice() {
+            [end] => (&zero, end),
+            [start, end] => (start, end),
+            _ => return err(over.line, over.col, "\"range\" takes an end, or a start and an end"),
+        };
+        let mut ends = Vec::new();
+        for part in [start, end] {
+            no_name(part)?;
+            let value = self.value(scope, part)?;
+            if value.ty != Type::Int {
+                return err(part.line, part.col, format!("\"range\" needs an int, not {}", self.show(&value.ty).a()));
+            }
+            ends.push(value);
+        }
+        let end = ends.pop().unwrap();
+        Ok(Some((ends.pop().unwrap(), end)))
+    }
+
+    /// What a loop with this many names gives each time, and what it goes through.
+    fn loop_parts(&mut self, scope: &mut Scope, over: &ast::Expr, names: usize) -> Result<(Vec<(typed::Part, Type)>, typed::Expr)> {
+        use typed::Part;
+        if let A::Call(called, args, None) = &over.kind {
+            if let ("enumerate", [list]) = (called.as_str(), args.as_slice()) {
+                let list = if let A::Name(name) = &list.kind { name } else { "items" };
+                return err(over.line, over.col, format!("leave out \"enumerate\"; two names give the position too: for i, x in {list}"))
+                    .short(format!("no enumerate; for i, x in {list}"));
+            }
+        }
+        let mut list = self.value(scope, over)?;
+        if self.resolve(&list.ty) == Type::Str {
+            let letters = T::Runtime("rt_str_chars", vec![list], false);
+            list = typed::Expr { ty: Type::list(Type::Str), line: over.line, kind: letters, proof: Proof::default() };
+        }
+        let parts = match self.resolve(&list.ty) {
+            Type::List(of) if names == 1 => vec![(Part::Item, *of)],
+            Type::List(of) => vec![(Part::Position, Type::Int), (Part::Item, *of)],
+            Type::Dict(key, _) if names == 1 => vec![(Part::Key, *key)],
+            Type::Dict(key, value) => vec![(Part::Key, *key), (Part::Value, *value)],
+            other => {
+                let msg = format!("\"for\" goes through a list, dict, text or range(...), not {}", other.a());
+                return err(over.line, over.col, msg);
+            }
+        };
+        Ok((parts, list))
+    }
+
+    /// fail("...") and exit(0)
+    fn stop(&mut self, scope: &mut Scope, name: &str, args: &[ast::Expr], line: usize, col: usize) -> Result<typed::Expr> {
+        let (function, param, default) = if name == "fail" {
+            ("rt_fail_with", ("why".to_string(), Type::Str), None)
+        } else {
+            ("rt_exit", ("code".to_string(), Type::Int), Some(ast::Expr { kind: A::Int(0), line, col }))
+        };
+        let values = self.inputs(scope, name, &[param], &[default], args, line, col)?;
+        Ok(typed::Expr { ty: Type::Nothing, line, kind: T::Runtime(function, values, true), proof: Proof::default() })
+    }
+
+    /// xs.insert(position, item)
+    fn insert(&mut self, scope: &mut Scope, base: &ast::Expr, args: &[ast::Expr], line: usize, col: usize) -> Result<typed::Stmt> {
+        let list = self.place(scope, base)?;
+        let Type::List(of) = list.ty.clone() else {
+            return err(line, col, format!("{} has no \"insert\"", self.show(&list.ty).a()));
+        };
+        let mut values = self.inputs(scope, "insert", &[("position".into(), Type::Int), ("item".into(), *of)], &[], args, line, col)?;
+        let item = values.pop().unwrap();
+        Ok(typed::Stmt::new(TS::Insert(list, values.pop().unwrap(), item)))
     }
 
     /// A variable that already has a type is given a value.
@@ -902,14 +1041,44 @@ impl<'a> Checker<'a> {
         while let A::Field(inner, _) | A::Index(inner, _) = &base.kind {
             base = inner;
         }
+        if let A::Part(..) = &base.kind {
+            return err(base.line, base.col, "a part like xs[1:3] is a new list, so changing it changes nothing else").short("xs[a:b] is a copy");
+        }
         let A::Name(name) = &base.kind else {
             return err(expr.line, expr.col, "this changes something nobody keeps; give it a name first");
         };
-        if scope.names.get(name).is_some_and(|slot| scope.loop_slots.contains(slot)) {
-            let msg = format!("\"{name}\" is a copy, so changing it would not change the list; use the position, like items[i]");
-            return err(base.line, base.col, msg);
+        let slot = scope.names.get(name).copied();
+        if let Some(hint) = slot.and_then(|slot| scope.loop_slots.get(&slot)) {
+            return err(base.line, base.col, format!("\"{name}\" is a copy, so changing it would not change {hint}"));
+        }
+        if let (Some(index), Some(slot)) = (scope.func, slot) {
+            let f = &self.funcs[index];
+            if f.name.starts_with('.') && slot < f.params.len() {
+                return err(base.line, base.col, format!("this form can't change \"{name}\"; write a loop with \"for\""))
+                    .short(format!("can't change {name} here; use a loop"));
+            }
         }
         Ok(place)
+    }
+
+    /// A place that is given a value. In a dict it does not have to exist yet.
+    fn set_place(&mut self, scope: &mut Scope, expr: &ast::Expr) -> Result<typed::Expr> {
+        if let A::Index(base, key) = &expr.kind {
+            if let A::Name(name) = &base.kind {
+                // The first thing put in {} decides what it holds.
+                let slot = scope.names.get(name).copied();
+                if let Some(Type::Dict(want, _)) = slot.map(|slot| self.resolve(&scope.locals[slot])) {
+                    if let Type::Unknown(_) = *want {
+                        let key_type = self.value(scope, key)?.ty;
+                        if !matches!(key_type, Type::Int | Type::Str) {
+                            return err(key.line, key.col, format!("a dict is looked up by an int or a str, not {}", key_type.a()));
+                        }
+                        self.unify(&want, &key_type);
+                    }
+                }
+            }
+        }
+        self.place(scope, expr)
     }
 
     fn show(&self, ty: &Type) -> Type {
@@ -932,10 +1101,36 @@ impl<'a> Checker<'a> {
                 return Ok(typed::Expr { ty: Type::List(of.clone()), line: expr.line, kind: T::List(values), proof: Proof::default() });
             }
         }
+        if let (A::Dict(items), Some(Type::Dict(key_type, value_type))) = (&expr.kind, &want) {
+            if unknown_in(want.as_ref().unwrap()).is_none() {
+                let mut values = Vec::new();
+                for (key, value) in items {
+                    for (part, ty) in [(key, key_type), (value, value_type)] {
+                        let typed = self.value_for(scope, part, Some(ty))?;
+                        values.push(self.fit(typed, ty).or_else(|got| {
+                            let msg = format!("this dict goes from {} to {}, so it can't take {}", key_type.name(), value_type.name(), got.a());
+                            err(part.line, part.col, msg).short(format!("{}, got {}", want.as_ref().unwrap().name(), got.name()))
+                        })?);
+                    }
+                }
+                return Ok(typed::Expr { ty: want.unwrap(), line: expr.line, kind: T::Dict(values), proof: Proof::default() });
+            }
+        }
+        if let A::Each(each) = &expr.kind {
+            return self.each(scope, each, want.as_ref(), expr.line, expr.col);
+        }
+        if let (A::Choose(cond, a, b), Some(_)) = (&expr.kind, &want) {
+            return self.choose(scope, cond, [a, b], want.as_ref(), expr.line, expr.col);
+        }
         if let (A::Group(given), Some(want @ (Type::Record(_) | Type::Group(_)))) = (&expr.kind, &want) {
             let fields = self.fields(want).unwrap().to_vec();
             let extra = given.iter().find(|(name, _)| !fields.iter().any(|(f, _)| f == name));
-            let missing = fields.iter().find(|(f, _)| !given.iter().any(|(name, _)| f == name));
+            let defaults = self.defaults_of(want);
+            let missing = fields
+                .iter()
+                .enumerate()
+                .find(|(i, (f, _))| !given.iter().any(|(name, _)| f == name) && !defaults.get(*i).is_some_and(Option::is_some))
+                .map(|(_, field)| field);
             if let Type::Record(called) = want {
                 if let Some((name, value)) = extra {
                     let has: Vec<&str> = fields.iter().map(|(f, _)| f.as_str()).collect();
@@ -947,8 +1142,11 @@ impl<'a> Checker<'a> {
             }
             if extra.is_none() && missing.is_none() {
                 let mut values = Vec::new();
-                for (field, ty) in &fields {
-                    let value = &given.iter().find(|(name, _)| name == field).unwrap().1;
+                for (i, (field, ty)) in fields.iter().enumerate() {
+                    let Some((_, value)) = given.iter().find(|(name, _)| name == field) else {
+                        values.push(self.default(defaults[i].as_ref().unwrap(), field, ty)?);
+                        continue;
+                    };
                     let typed = self.value_for(scope, value, Some(ty))?;
                     values.push(self.given(field, typed, ty, value.line, value.col)?);
                 }
@@ -992,9 +1190,15 @@ impl<'a> Checker<'a> {
                         return err(line, col, format!("\"{name}\" is an agent; ask it something with {name}.ask(\"...\")"))
                             .short(format!("{name} -> {name}.ask(...)"));
                     }
+                    if crate::library::MODULES.contains(&name.as_str()) {
+                        let has = crate::library::names(name);
+                        return err(line, col, format!("\"{name}\" is a set of functions; use one of them, like {name}.{}(...)", has[0]))
+                            .short(format!("{name} has {}", has.join(",")));
+                    }
                     let known = scope.names.keys().map(String::as_str).chain(self.source.agents.iter().map(|a| a.name.as_str()));
                     let meant = closest(name, known.chain(self.by_name.keys().copied()).chain(BUILT_IN.iter().copied()));
-                    let msg = if scope.func.is_some() && self.top_level_names.contains(name) {
+                    let hidden = scope.func.is_some_and(|index| self.funcs[index].name.starts_with('.'));
+                    let msg = if scope.func.is_some() && !hidden && self.top_level_names.contains(name) {
                         format!("\"{name}\" is outside this function; pass it in as an input")
                     } else if scope.ended_loops.contains(name) {
                         format!("\"{name}\" only exists inside its loop")
@@ -1036,6 +1240,37 @@ impl<'a> Checker<'a> {
                 let (a, b) = (Box::new(a), Box::new(b));
                 made(Type::Bool, if word == "and" { T::And(a, b) } else { T::Or(a, b) })
             }
+            A::Power(a, b) => {
+                let (a, b) = (self.value(scope, a)?, self.value(scope, b)?);
+                if !a.ty.is_number() || !b.ty.is_number() {
+                    return err(line, col, format!("\"**\" needs two numbers, not {} and {}", a.ty.name(), b.ty.name()))
+                        .short(format!("**: {}, {}", a.ty.name(), b.ty.name()));
+                }
+                if a.ty == Type::Int && b.ty == Type::Int {
+                    return made(Type::Int, T::Runtime("rt_int_power", vec![a, b], true));
+                }
+                let (a, b) = (widen(a, &Type::Float), widen(b, &Type::Float));
+                made(Type::Float, T::Runtime("rt_float_power", vec![a, b], true))
+            }
+            A::Mixed(parts) => {
+                let mut values = Vec::new();
+                for (part, look) in parts {
+                    let mut value = self.value(scope, part)?;
+                    let for_numbers = look.zeros || look.commas || look.decimals.is_some();
+                    if for_numbers && !value.ty.is_number() {
+                        return err(part.line, part.col, format!("only a number can be shown this way, not {}", value.ty.a()))
+                            .short(format!("number format on {}", value.ty.name()));
+                    }
+                    if look.decimals.is_some() {
+                        value = widen(value, &Type::Float);
+                    }
+                    values.push((value, look.clone()));
+                }
+                made(Type::Str, T::Mixed(values))
+            }
+            A::Choose(cond, a, b) => self.choose(scope, cond, [a, b], None, line, col),
+            A::Each(each) => self.each(scope, each, None, line, col),
+            A::Given(name, _) => err(line, col, format!("\"{name}\" can't be given by its name here; give the inputs in order")),
             A::Binary(op, a, b) => {
                 let op = *op;
                 let mut a = self.value(scope, a)?;
@@ -1043,15 +1278,39 @@ impl<'a> Checker<'a> {
                 let equality = matches!(op, BinOp::Eq | BinOp::Ne);
                 let order = matches!(op, BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge);
                 let text = a.ty == Type::Str && b.ty == Type::Str;
+                if let (BinOp::Add, Type::List(_), Type::List(_)) = (op, &a.ty, &b.ty) {
+                    let ty = if self.unify(&a.ty, &b.ty) { Some(self.resolve(&a.ty)) } else { self.agree(&a.ty, &b.ty) };
+                    let Some(ty) = ty else {
+                        let msg = format!("\"+\" joins two lists of the same kind, not {} and {}", a.ty.name(), b.ty.name());
+                        return err(line, col, msg).short(format!("+: {}, {}", a.ty.name(), b.ty.name()));
+                    };
+                    a.ty = ty.clone();
+                    b.ty = ty.clone();
+                    return made(ty, T::Binary(op, Box::new(a), Box::new(b)));
+                }
+                if op == BinOp::Mul && a.ty == Type::Int && matches!(b.ty, Type::Str | Type::List(_)) {
+                    std::mem::swap(&mut a, &mut b);
+                }
+                if let (BinOp::Mul, Type::Int) = (op, &b.ty) {
+                    let ty = a.ty.clone();
+                    match &ty {
+                        Type::Str => return made(ty, T::Runtime("rt_str_repeat", vec![a, b], true)),
+                        Type::List(of) => {
+                            let of = kind(of);
+                            return made(ty, T::Runtime("rt_list_repeat", vec![a, b, of], true));
+                        }
+                        _ => {}
+                    }
+                }
                 if op == BinOp::Add && !text && (a.ty == Type::Str || b.ty == Type::Str) {
                     let other = if a.ty == Type::Str { &b.ty } else { &a.ty };
                     let fix = if matches!(other, Type::Int | Type::Float | Type::Bool) {
-                        format!("turn the {} into text first, like (x -> str)", other.name())
+                        format!("put the {} inside the text, like f\"... {{x}}\"", other.name())
                     } else {
                         format!("it can't join {}", other.a())
                     };
                     return err(line, col, format!("\"+\" joins text to text; {fix}"))
-                        .short(format!("+: {}, {}; use (x -> str)", a.ty.name(), b.ty.name()));
+                        .short(format!("+: {}, {}; use f\"{{x}}\"", a.ty.name(), b.ty.name()));
                 }
                 let numbers = a.ty.is_number() && b.ty.is_number();
                 let fits = numbers || text && (op == BinOp::Add || order) || equality && (self.unify(&a.ty, &b.ty) || self.agree(&a.ty, &b.ty).is_some());
@@ -1099,7 +1358,8 @@ impl<'a> Checker<'a> {
                     return err(line, col, "\"by=\" only works in max, min and sort");
                 }
                 if let Some(fields) = self.records.get(name).cloned() {
-                    let values = self.inputs(scope, name, &fields, args, line, col)?;
+                    let defaults = self.defaults_of(&Type::Record(name.clone()));
+                    let values = self.inputs(scope, name, &fields, &defaults, args, line, col)?;
                     return made(Type::Record(name.clone()), T::Record(values));
                 }
                 let Some(&index) = self.by_name.get(name.as_str()) else {
@@ -1115,8 +1375,8 @@ impl<'a> Checker<'a> {
                     return err(line, col, format!("there is no function called \"{name}\"{}", did_you_mean(meant)))
                         .short(unknown("", name, meant));
                 };
-                let source = self.source;
-                let values = self.inputs(scope, name, &source.funcs[index].params, args, line, col)?;
+                let f = self.funcs[index].clone();
+                let values = self.inputs(scope, name, &f.params, &f.defaults, args, line, col)?;
                 if !self.started[index] {
                     self.func(index);
                 }
@@ -1135,27 +1395,32 @@ impl<'a> Checker<'a> {
                     values.push(self.value(scope, item)?);
                 }
                 if values.is_empty() {
-                    self.unknowns.push((None, line, col));
-                    return made(Type::list(Type::Unknown(self.unknowns.len() - 1)), T::List(values));
+                    let of = self.unknown(line, col, false);
+                    return made(Type::list(of), T::List(values));
                 }
-                let mut of = values[0].ty.clone();
-                for (value, item) in values.iter().zip(items).skip(1) {
-                    if self.unify(&of, &value.ty) {
-                        continue;
-                    }
-                    if let Some(both) = self.agree(&of, &value.ty) {
-                        of = both;
-                        continue;
-                    }
-                    if !(of.is_number() && value.ty.is_number()) {
-                        let (a, b) = (self.resolve(&of).name(), self.resolve(&value.ty).name());
-                        return err(item.line, item.col, format!("a list holds one kind of thing, not {a} and {b}"));
-                    }
-                    of = Type::Float;
-                }
-                let of = self.resolve(&of);
-                let values = values.into_iter().map(|v| typed::Expr { ty: of.clone(), ..widen(v, &of) }).collect();
+                let items: Vec<&ast::Expr> = items.iter().collect();
+                let (of, values) = self.same_kind(values, &items, "a list holds one kind of thing")?;
                 made(Type::list(of), T::List(values))
+            }
+            A::Dict(items) => {
+                if items.is_empty() {
+                    let (key, value) = (self.unknown(line, col, true), self.unknown(line, col, true));
+                    return made(Type::dict(key, value), T::Dict(Vec::new()));
+                }
+                let (mut keys, mut values) = (Vec::new(), Vec::new());
+                for (key, value) in items {
+                    let typed = self.value(scope, key)?;
+                    if !matches!(typed.ty, Type::Int | Type::Str) {
+                        return err(key.line, key.col, format!("a dict is looked up by an int or a str, not {}", typed.ty.a()));
+                    }
+                    keys.push(typed);
+                    values.push(self.value(scope, value)?);
+                }
+                let (key_exprs, value_exprs): (Vec<&ast::Expr>, Vec<&ast::Expr>) = items.iter().map(|(k, v)| (k, v)).unzip();
+                let (key, keys) = self.same_kind(keys, &key_exprs, "a dict has one kind of key")?;
+                let (value, values) = self.same_kind(values, &value_exprs, "a dict holds one kind of thing")?;
+                let both = keys.into_iter().zip(values).flat_map(|(k, v)| [k, v]).collect();
+                made(Type::dict(key, value), T::Dict(both))
             }
             A::Group(given) => {
                 let mut fields = Vec::new();
@@ -1168,20 +1433,55 @@ impl<'a> Checker<'a> {
                 made(Type::Group(fields), T::Record(values))
             }
             A::Field(base, field) => {
+                if let Some(module) = module(scope, base) {
+                    if let Some(value) = crate::library::constant(module, field) {
+                        return made(Type::Float, T::Float(value));
+                    }
+                    return self.not_in_library(module, field, line, col);
+                }
                 let base = self.value(scope, base)?;
-                if matches!(field.as_str(), "length" | "len" | "size") && matches!(base.ty, Type::Str | Type::List(_)) {
+                if matches!(field.as_str(), "length" | "len" | "size") && matches!(base.ty, Type::Str | Type::List(_) | Type::Dict(..)) {
                     return err(line, col, "use len(...) to count").short(format!(".{field} -> len(x)"));
                 }
                 let (index, ty) = self.field(&base.ty, field, line, col)?;
                 made(ty, T::Field(Box::new(base), index))
             }
+            A::Part(base, from, to) => {
+                let base = self.value(scope, base)?;
+                let mut parts = Vec::new();
+                for (part, other) in [(from, 0), (to, i64::MAX)] {
+                    let Some(part) = part else {
+                        parts.push(typed::Expr { ty: Type::Int, line, kind: T::Int(other), proof: Proof::default() });
+                        continue;
+                    };
+                    let value = self.value(scope, part)?;
+                    if value.ty != Type::Int {
+                        return err(part.line, part.col, format!("a position is an int, not {}", value.ty.a()));
+                    }
+                    parts.push(value);
+                }
+                let ty = base.ty.clone();
+                parts.insert(0, base);
+                match &ty {
+                    Type::Str => made(ty, T::Runtime("rt_str_part", parts, false)),
+                    Type::List(of) => {
+                        parts.push(kind(of));
+                        made(ty, T::Runtime("rt_list_part", parts, false))
+                    }
+                    other => err(line, col, format!("only a list or text has parts, not {}", other.a())),
+                }
+            }
             A::Index(base, index) => {
                 let base = self.value(scope, base)?;
+                if let Type::Dict(key, value) = base.ty.clone() {
+                    let at = self.key(scope, index, &key)?;
+                    return made(*value, T::Index(Box::new(base), Box::new(at)));
+                }
                 let at = self.value(scope, index)?;
                 let ty = match &base.ty {
                     Type::List(of) => (**of).clone(),
                     Type::Str => Type::Str,
-                    other => return err(line, col, format!("only a list or text has positions, not {}", other.a())),
+                    other => return err(line, col, format!("only a list, dict or text has things to look up, not {}", other.a())),
                 };
                 if at.ty != Type::Int {
                     return err(index.line, index.col, format!("a position is an int, not {}", at.ty.a()));
@@ -1208,12 +1508,20 @@ impl<'a> Checker<'a> {
                             }
                         }
                     }
-                    other => err(line, col, format!("\"in\" looks inside a list or text, not {}", other.a())),
+                    Type::Dict(key, _) => {
+                        let key = self.key(scope, item, &key)?;
+                        let kind = kind(&container.ty);
+                        made(Type::Bool, T::Runtime("rt_dict_has", vec![container, key, kind], false))
+                    }
+                    other => err(line, col, format!("\"in\" looks inside a list, dict or text, not {}", other.a())),
                 }
             }
             A::Method(base, name, args) => {
-                if matches!(&base.kind, A::Name(n) if n == "http" && !scope.names.contains_key("http")) {
-                    return self.web(scope, name, args, line, col);
+                if let Some(module) = module(scope, base) {
+                    if module == "http" {
+                        return self.web(scope, name, args, line, col);
+                    }
+                    return self.library(scope, module, name, args, line, col);
                 }
                 if let Some(agent) = self.agent(scope, base) {
                     return self.ask(scope, agent, name, args, None, line, col);
@@ -1245,22 +1553,59 @@ impl<'a> Checker<'a> {
     }
 
     /// Match what a call was given with what it needs.
+    #[allow(clippy::too_many_arguments)]
     fn inputs(
         &mut self,
         scope: &mut Scope,
         name: &str,
         params: &[(String, Type)],
+        defaults: &[Option<ast::Expr>],
         args: &[ast::Expr],
         line: usize,
         col: usize,
     ) -> Result<Vec<typed::Expr>> {
-        if args.len() != params.len() {
-            let inputs = if params.len() == 1 { "input" } else { "inputs" };
-            return err(line, col, format!("\"{name}\" takes {} {inputs}, not {}", params.len(), args.len()))
-                .short(format!("{name} takes {} {inputs}, got {}", params.len(), args.len()));
+        let optional = defaults.iter().flatten().count();
+        let mut given: Vec<Option<&ast::Expr>> = vec![None; params.len()];
+        let mut by_name = false;
+        for (i, arg) in args.iter().enumerate() {
+            let A::Given(input, value) = &arg.kind else {
+                if let Some(place) = given.get_mut(i) {
+                    *place = Some(arg);
+                }
+                continue;
+            };
+            by_name = true;
+            let Some(at) = params.iter().position(|(p, _)| p == input) else {
+                let meant = closest(input, params.iter().map(|(p, _)| p.as_str()));
+                let has: Vec<&str> = params.iter().map(|(p, _)| p.as_str()).collect();
+                let rest = if meant.is_some() || has.is_empty() { did_you_mean(meant) } else { format!("; it has {}", has.join(", ")) };
+                return err(arg.line, arg.col, format!("\"{name}\" has no input called \"{input}\"{rest}"))
+                    .short(format!("{name} has no {input}; has {}", has.join(",")));
+            };
+            if given[at].is_some() {
+                return err(arg.line, arg.col, format!("\"{input}\" is given twice")).short(format!("{input} twice"));
+            }
+            given[at] = Some(value);
+        }
+        let missing = |i: &usize| given[*i].is_none() && !defaults.get(*i).is_some_and(Option::is_some);
+        let first_missing = (0..params.len()).find(missing);
+        if let (Some(i), true) = (first_missing, by_name) {
+            return err(line, col, format!("\"{name}\" also needs \"{}\"", params[i].0)).short(format!("{name} needs {}", params[i].0));
+        }
+        if args.len() > params.len() || first_missing.is_some() {
+            let least = params.len() - optional;
+            let between = if optional == 1 { "or" } else { "to" };
+            let count = if optional > 0 { format!("{least} {between} {}", params.len()) } else { params.len().to_string() };
+            let inputs = if count == "1" { "input" } else { "inputs" };
+            return err(line, col, format!("\"{name}\" takes {count} {inputs}, not {}", args.len()))
+                .short(format!("{name} takes {count} {inputs}, got {}", args.len()));
         }
         let mut values = Vec::new();
-        for (arg, (param, want)) in args.iter().zip(params) {
+        for (i, (param, want)) in params.iter().enumerate() {
+            let Some(arg) = given[i] else {
+                values.push(self.default(defaults[i].as_ref().unwrap(), param, want)?);
+                continue;
+            };
             let value = self.value_for(scope, arg, Some(want))?;
             match self.fit(value, want) {
                 Ok(value) => values.push(value),
@@ -1291,11 +1636,25 @@ impl<'a> Checker<'a> {
         match name {
             "print" => return err(line, col, "\"print\" doesn't give back a value"),
             "range" => return err(line, col, "\"range\" only works in a loop: for i in range(10):"),
+            "fail" | "exit" => return err(line, col, format!("\"{name}\" ends things, so put it on its own line")),
             _ => {}
+        }
+        if let Some(found) = crate::library::find("", name) {
+            if by.is_some() {
+                return err(line, col, "\"by=\" only works in max, min and sort");
+            }
+            return self.from_library(scope, name, &found, args, line, col);
         }
         let mut values = Vec::new();
         for arg in args {
+            no_name(arg)?;
             values.push(self.value(scope, arg)?);
+        }
+        if let (Some(_), "len" | "reverse" | "env" | "abs" | "round" | "sum" | "any" | "all") = (by, name) {
+            return err(line, col, "\"by=\" only works in max, min and sort");
+        }
+        if matches!(name, "abs" | "round" | "sum" | "any" | "all") {
+            return self.numbers(name, values, line, col);
         }
         let max = name == "max";
         if matches!(name, "max" | "min") && values.len() == 2 && by.is_none() {
@@ -1321,8 +1680,11 @@ impl<'a> Checker<'a> {
         if name == "len" && value.ty == Type::Str {
             return made(Type::Int, T::Runtime("rt_str_len", vec![value], false));
         }
+        if let ("len", Type::Dict(..)) = (name, &value.ty) {
+            return made(Type::Int, T::Len(Box::new(value)));
+        }
         let Type::List(of) = value.ty.clone() else {
-            let what = if name == "len" { "a list or text" } else { "a list" };
+            let what = if name == "len" { "a list, dict or text" } else { "a list" };
             return err(line, col, format!("\"{name}\" needs {what}, not {}", value.ty.a()));
         };
         let list = Box::new(value);
@@ -1330,7 +1692,7 @@ impl<'a> Checker<'a> {
             return made(Type::Int, T::Len(list));
         }
         if name == "reverse" {
-            return made(list.ty.clone(), T::Reverse(list));
+            return made(list.ty.clone(), T::Rearrange(list, "rt_list_reverse"));
         }
         let (field, compared) = match by {
             Some(by) => {
@@ -1349,7 +1711,7 @@ impl<'a> Checker<'a> {
         if name == "sort" {
             return made(list.ty.clone(), T::Sort(list, field));
         }
-        made(*of, T::Best { list, field, max })
+        made(*of, T::Best { list, field, by: if max { typed::Best::Largest } else { typed::Best::Smallest } })
     }
 
     /// http.get, http.post and http.request
@@ -1371,6 +1733,7 @@ impl<'a> Checker<'a> {
                     .short(unknown("http.", name, meant));
             }
         };
+        args.iter().try_for_each(no_name)?;
         let mut rest = args.to_vec();
         let body = body_at.filter(|at| *at < rest.len()).map(|at| rest.remove(at));
         if body_at.is_some() && body.is_none() {
@@ -1381,12 +1744,12 @@ impl<'a> Checker<'a> {
         if name != "request" && rest.len() + 1 == params.len() {
             rest.push(ast::Expr { kind: A::List(Vec::new()), line, col });
         }
-        let mut values = self.inputs(scope, &format!("http.{name}"), &params, &rest, line, col)?;
+        let mut values = self.inputs(scope, &format!("http.{name}"), &params, &[], &rest, line, col)?;
         if let Some(body) = body {
             let value = self.value(scope, &body)?;
-            let json = matches!(value.ty, Type::List(_) | Type::Record(_) | Type::Group(_));
+            let json = matches!(value.ty, Type::List(_) | Type::Dict(..) | Type::Record(_) | Type::Group(_));
             if !json && value.ty != Type::Str {
-                return err(body.line, body.col, format!("a body is text, a group or a list, not {}", value.ty.a()));
+                return err(body.line, body.col, format!("a body is text, a group, a dict or a list, not {}", value.ty.a()));
             }
             let value = if json { typed::Expr { ty: Type::Str, line, kind: T::Convert(Box::new(value)), proof: Proof::default() } } else { value };
             values.insert(if name == "post" { 1 } else { 3 }, value);
@@ -1428,25 +1791,59 @@ impl<'a> Checker<'a> {
             "contains" | "includes" | "has" => {
                 return err(line, col, "write \"x in items\"").short(format!(".{name} -> x in {list}"));
             }
-            "insert" | "remove" | "index" | "extend" | "clear" => {
-                return err(line, col, format!("\"{name}\" is not supported yet; a list has add and pop")).short(format!("no {name}"));
+            "index" => return err(line, col, "use \"find\", which gives -1 if it is not there").short("index -> find"),
+            "extend" | "update" => {
+                return err(line, col, format!("write \"{list} += more\" to add another list")).short(format!(".{name} -> {list} += more"));
             }
+            "clear" => return err(line, col, format!("write \"{list} = []\"")).short(format!(".clear -> {list} = []")),
+            "remove" | "delete" => {
+                let msg = format!("use \"pop\", which takes out what is at a position or key: {list}.pop(0)");
+                return err(line, col, msg).short(format!(".{name} -> {list}.pop(...)"));
+            }
+            "items" if args.is_empty() => {
+                let msg = format!("leave out \"items()\"; two names give the key and the value: for key, value in {list}");
+                return err(line, col, msg).short(format!("no items(); for k, v in {list}"));
+            }
+            "format" => return err(line, col, "put values inside text like f\"Hi {name}\"").short(".format -> f\"{x}\""),
             _ => {}
         }
-        if name == "add" {
-            return err(line, col, "\"add\" doesn't give back a value; put it on its own line");
+        if matches!(name, "add" | "insert") {
+            return err(line, col, format!("\"{name}\" doesn't give back a value; put it on its own line"));
         }
+        args.iter().try_for_each(no_name)?;
         if name == "pop" {
             let list = self.place(scope, base)?;
-            let Type::List(of) = list.ty.clone() else {
-                return err(line, col, format!("{} has no \"pop\"", list.ty.a()));
+            return match (list.ty.clone(), args) {
+                (Type::List(of), []) => made(*of, T::Pop(Box::new(list), None)),
+                (Type::List(of), [at]) => {
+                    let value = self.value(scope, at)?;
+                    if value.ty != Type::Int {
+                        return err(at.line, at.col, format!("\"pop\" takes a position, which is an int, not {}", value.ty.a()));
+                    }
+                    made(*of, T::Pop(Box::new(list), Some(Box::new(value))))
+                }
+                (Type::Dict(key, value), [at]) => {
+                    let at = self.key(scope, at, &key)?;
+                    made(*value, T::Pop(Box::new(list), Some(Box::new(at))))
+                }
+                (Type::Dict(key, _), []) => err(line, col, format!("say which {} to take out, like .pop(key)", key.name())),
+                (Type::List(_) | Type::Dict(..), _) => err(line, col, format!("\"pop\" takes at most 1 input, not {}", args.len())),
+                (other, _) => err(line, col, format!("{} has no \"pop\"", other.a())),
             };
-            if !args.is_empty() {
-                return err(line, col, "\"pop\" takes the last item, so it has no inputs");
-            }
-            return made(*of, T::Pop(Box::new(list)));
         }
         let base = self.value(scope, base)?;
+        if let Type::Dict(key, value) = base.ty.clone() {
+            return self.dict_method(scope, base, (*key, *value), name, args, line, col);
+        }
+        if let ("find" | "count", Type::List(of), [item]) = (name, base.ty.clone(), args) {
+            let value = self.value_for(scope, item, Some(&of))?;
+            let value = self.fit(value, &of).or_else(|got| {
+                err(item.line, item.col, format!("this list holds {}, so {} is never in it", self.resolve(&of).name(), got.a()))
+            })?;
+            let function = if name == "find" { "rt_list_find" } else { "rt_list_count" };
+            let kind = kind(&of);
+            return made(Type::Int, T::Runtime(function, vec![base, value, kind], false));
+        }
         let texts = Type::list(Type::Str);
         // How many texts it takes, what it gives back, the runtime function, and whether it can fail.
         let (count, returns, function, line_needed) = match (&base.ty, name) {
@@ -1457,11 +1854,13 @@ impl<'a> Checker<'a> {
             (Type::Str, "replace") => (2, Type::Str, "rt_str_replace", false),
             (Type::Str, "starts_with") => (1, Type::Bool, "rt_str_starts_with", false),
             (Type::Str, "ends_with") => (1, Type::Bool, "rt_str_ends_with", false),
+            (Type::Str, "find") => (1, Type::Int, "rt_str_find", false),
+            (Type::Str, "count") => (1, Type::Int, "rt_str_count", false),
             (Type::List(of), "join") if **of == Type::Str => (1, Type::Str, "rt_list_join", false),
             (ty, _) => {
                 let has: &[&str] = match ty {
-                    Type::Str => &["upper", "lower", "trim", "split", "replace", "starts_with", "ends_with"],
-                    Type::List(_) => &["add", "pop", "join"],
+                    Type::Str => &["upper", "lower", "trim", "split", "replace", "starts_with", "ends_with", "find", "count"],
+                    Type::List(_) => &["add", "insert", "pop", "join", "find", "count"],
                     _ => &[],
                 };
                 let meant = closest(name, has.iter().copied());
@@ -1482,5 +1881,383 @@ impl<'a> Checker<'a> {
             parts.push(value);
         }
         made(returns, T::Runtime(function, parts, line_needed))
+    }
+}
+
+/// What only newer forms need.
+impl Checker<'_> {
+    fn unknown(&mut self, line: usize, col: usize, is_dict: bool) -> Type {
+        self.unknowns.push((None, line, col, is_dict));
+        Type::Unknown(self.unknowns.len() - 1)
+    }
+
+    /// Values that have to be of one kind. Gives that kind, and the values as it.
+    fn same_kind(&mut self, values: Vec<typed::Expr>, exprs: &[&ast::Expr], rule: &str) -> Result<(Type, Vec<typed::Expr>)> {
+        let mut of = values[0].ty.clone();
+        for (value, item) in values.iter().zip(exprs).skip(1) {
+            if self.unify(&of, &value.ty) {
+                continue;
+            }
+            if let Some(both) = self.agree(&of, &value.ty) {
+                of = both;
+                continue;
+            }
+            if !(of.is_number() && value.ty.is_number()) {
+                let (a, b) = (self.resolve(&of).name(), self.resolve(&value.ty).name());
+                return err(item.line, item.col, format!("{rule}, not {a} and {b}"));
+            }
+            of = Type::Float;
+        }
+        let of = self.resolve(&of);
+        let values = values.into_iter().map(|v| typed::Expr { ty: of.clone(), ..widen(v, &of) }).collect();
+        Ok((of, values))
+    }
+
+    /// What a dict is looked up by.
+    fn key(&mut self, scope: &mut Scope, key: &ast::Expr, want: &Type) -> Result<typed::Expr> {
+        let value = self.value(scope, key)?;
+        let known = matches!(value.ty, Type::Int | Type::Str);
+        if !known || !self.unify(want, &value.ty) {
+            let want = self.resolve(want);
+            let want = if let Type::Unknown(_) = want { "an int or a str".into() } else { want.a() };
+            return err(key.line, key.col, format!("this dict is looked up by {want}, not {}", value.ty.a()))
+                .short(format!("key is {want}, got {}", value.ty.name()));
+        }
+        Ok(value)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn dict_method(
+        &mut self,
+        scope: &mut Scope,
+        dict: typed::Expr,
+        (key_type, value_type): (Type, Type),
+        name: &str,
+        args: &[ast::Expr],
+        line: usize,
+        col: usize,
+    ) -> Result<typed::Expr> {
+        let made = |ty, kind| Ok(typed::Expr { ty, line, kind, proof: Proof::default() });
+        let of = kind(&dict.ty);
+        match (name, args) {
+            ("keys", []) => made(Type::list(key_type), T::Runtime("rt_dict_keys", vec![dict, of], false)),
+            ("values", []) => made(Type::list(value_type), T::Runtime("rt_dict_values", vec![dict, of], false)),
+            ("get", [key, other]) => {
+                let key = self.key(scope, key, &key_type)?;
+                let value = self.value_for(scope, other, Some(&value_type))?;
+                let value = self.fit(value, &value_type).or_else(|got| {
+                    let holds = self.resolve(&value_type).name();
+                    err(other.line, other.col, format!("this dict holds {holds}, so \"get\" can't fall back on {}", got.a()))
+                        .short(format!("get falls back on {holds}, got {}", got.name()))
+                })?;
+                made(self.resolve(&value_type), T::Get(Box::new(dict), Box::new(key), Box::new(value)))
+            }
+            ("get", [_]) => err(line, col, "say what \"get\" gives back if the key is not there, like .get(key, 0)").short(".get(key, default)"),
+            ("get", _) => err(line, col, format!("\"get\" takes a key and what to give back if it is not there, not {} inputs", args.len())),
+            ("keys" | "values", _) => err(line, col, format!("\"{name}\" takes no inputs")),
+            _ => {
+                let meant = closest(name, ["get", "keys", "values", "pop"]);
+                let rest = if meant.is_some() { did_you_mean(meant) } else { "; it has get, keys, values and pop".into() };
+                err(line, col, format!("a dict has no \"{name}\"{rest}")).short(unknown("dict.", name, meant))
+            }
+        }
+    }
+
+    /// a if cond else b
+    fn choose(
+        &mut self,
+        scope: &mut Scope,
+        cond: &ast::Expr,
+        [a, b]: [&ast::Expr; 2],
+        want: Option<&Type>,
+        line: usize,
+        _col: usize,
+    ) -> Result<typed::Expr> {
+        let cond = self.condition(scope, "if", cond)?;
+        let values = vec![self.value_for(scope, a, want)?, self.value_for(scope, b, want)?];
+        let (ty, mut values) = self.same_kind(values, &[a, b], "both sides of \"else\" have to be one kind of thing")?;
+        let b = values.pop().unwrap();
+        let parts = (Box::new(cond), Box::new(values.pop().unwrap()), Box::new(b));
+        Ok(typed::Expr { ty, line, kind: T::Choose(parts.0, parts.1, parts.2), proof: Proof::default() })
+    }
+
+    /// [item for x in items if cond] becomes a function that makes the list in
+    /// a loop. It is given the variables that are used inside.
+    fn each(&mut self, scope: &mut Scope, each: &ast::Each, want: Option<&Type>, line: usize, col: usize) -> Result<typed::Expr> {
+        for ast::Named { name, line, col } in &each.names {
+            if scope.names.contains_key(name) {
+                return err(*line, *col, format!("\"{name}\" is already in use; give this loop another name"));
+            }
+        }
+        let mut used = Vec::new();
+        names_in_each(each, &mut |name| used.push(name.clone()));
+        let (mut params, mut args): (Vec<(String, Type)>, Vec<typed::Expr>) = (Vec::new(), Vec::new());
+        for name in used {
+            let A::Name(called) = &name.kind else { continue };
+            if params.iter().any(|(p, _)| p == called) || !scope.names.contains_key(called) && !scope.broken.contains(called) {
+                continue;
+            }
+            let value = self.value(scope, &name)?;
+            params.push((called.clone(), value.ty.clone()));
+            args.push(value);
+        }
+        let expr = |kind| ast::Expr { kind, line, col };
+        let stmt = |kind| ast::Stmt { kind, line, col };
+        // No variable in the source can have this name.
+        let made = || expr(A::Name(".made".into()));
+        let (empty, put) = match &each.key {
+            Some(key) => {
+                let place = expr(A::Index(Box::new(made()), Box::new(key.clone())));
+                (expr(A::Dict(Vec::new())), S::Set(place, each.item.clone()))
+            }
+            None => {
+                let add = A::Method(Box::new(made()), "add".into(), vec![each.item.clone()]);
+                (expr(A::List(Vec::new())), S::Expr(ast::Expr { kind: add, line: each.item.line, col: each.item.col }))
+            }
+        };
+        let mut put = ast::Stmt { kind: put, line: each.item.line, col: each.item.col };
+        if let Some(only) = &each.only {
+            put = stmt(S::If(only.clone(), vec![put], Vec::new()));
+        }
+        let want = want.filter(|ty| unknown_in(ty).is_none() && matches!((ty, &each.key), (Type::List(_), None) | (Type::Dict(..), Some(_))));
+        let start = match want {
+            Some(want) => S::Declare(".made".into(), want.clone(), Some(empty)),
+            None => S::Assign(".made".into(), empty),
+        };
+        let body = vec![stmt(start), stmt(S::For(each.names.clone(), each.over.clone(), vec![put])), stmt(S::Return(Some(made())))];
+        let index = self.funcs.len();
+        let name = format!(".each{index}");
+        self.funcs.push(Rc::new(ast::Func { name, params, body, line, col, ..Default::default() }));
+        self.returns.push(None);
+        self.started.push(true);
+        self.failed.push(false);
+        self.done.push(None);
+        self.func(index);
+        if self.failed[index] {
+            return already_reported();
+        }
+        let ty = self.returns[index].clone().unwrap();
+        Ok(typed::Expr { ty, line, kind: T::Call(index, args), proof: Proof::default() })
+    }
+
+    /// What the values of a group are if they are left out.
+    fn defaults_of(&self, ty: &Type) -> Vec<Option<ast::Expr>> {
+        let Type::Record(name) = ty else { return Vec::new() };
+        self.source.records.iter().find(|r| r.name == *name).map_or(Vec::new(), |r| r.defaults.clone())
+    }
+
+    fn default(&mut self, value: &ast::Expr, name: &str, want: &Type) -> Result<typed::Expr> {
+        // A plain value, so there is nothing around it that it could use.
+        let typed = self.value_for(&mut Scope::new(None), value, Some(want))?;
+        self.given(name, typed, want, value.line, value.col)
+    }
+
+    /// What inputs are if they are left out, as JSON.
+    fn default_texts(&mut self, params: &[(String, Type)], defaults: &[Option<ast::Expr>]) -> Result<Vec<Option<String>>> {
+        let mut out = Vec::new();
+        for ((name, ty), default) in params.iter().zip(defaults) {
+            out.push(match default {
+                Some(value) => {
+                    let value = self.default(value, name, ty)?;
+                    Some(self.json(&value))
+                }
+                None => None,
+            });
+        }
+        Ok(out)
+    }
+
+    fn record_defaults(&mut self) -> HashMap<String, Vec<Option<String>>> {
+        let source = self.source;
+        let mut out = HashMap::new();
+        for r in &source.records {
+            let texts = self.default_texts(&r.fields, &r.defaults);
+            if let Some(texts) = self.note(texts) {
+                out.insert(r.name.clone(), texts);
+            }
+        }
+        out
+    }
+
+    /// A plain value as JSON.
+    fn json(&self, value: &typed::Expr) -> String {
+        let text = |text: &str| {
+            let mut out = String::from("\"");
+            for c in text.chars() {
+                match c {
+                    '"' | '\\' => out.extend(['\\', c]),
+                    c if c < ' ' => out += &format!("\\u{:04x}", c as u32),
+                    c => out.push(c),
+                }
+            }
+            out + "\""
+        };
+        match &value.kind {
+            T::Int(n) => n.to_string(),
+            T::Float(n) => format!("{n:?}"),
+            T::Bool(b) => b.to_string(),
+            T::Str(s) => text(s),
+            T::Neg(a) => format!("-{}", self.json(a)),
+            T::Convert(a) => self.json(a),
+            T::List(items) => format!("[{}]", items.iter().map(|i| self.json(i)).collect::<Vec<_>>().join(", ")),
+            T::Dict(items) => {
+                let pairs = items.chunks(2).map(|pair| {
+                    let key = self.json(&pair[0]);
+                    let key = if key.starts_with('"') { key } else { format!("\"{key}\"") };
+                    format!("{key}: {}", self.json(&pair[1]))
+                });
+                format!("{{{}}}", pairs.collect::<Vec<_>>().join(", "))
+            }
+            T::Record(items) => {
+                let fields = self.fields(&value.ty).unwrap();
+                let pairs = fields.iter().zip(items).map(|((name, _), item)| format!("{}: {}", text(name), self.json(item)));
+                format!("{{{}}}", pairs.collect::<Vec<_>>().join(", "))
+            }
+            _ => unreachable!("the parser allows only plain values here"),
+        }
+    }
+
+    // ---- the functions that come with the language
+
+    fn not_in_library<T>(&self, module: &str, name: &str, line: usize, col: usize) -> Result<T> {
+        let has = crate::library::names(module);
+        let meant = closest(name, has.iter().copied());
+        let rest = if meant.is_some() { did_you_mean(meant) } else { format!("; it has {}", has.join(", ")) };
+        err(line, col, format!("{module} has no \"{name}\"{rest}")).short(unknown(&format!("{module}."), name, meant))
+    }
+
+    fn library(&mut self, scope: &mut Scope, module: &str, name: &str, args: &[ast::Expr], line: usize, col: usize) -> Result<typed::Expr> {
+        if let ("random", "pick" | "shuffle", [list]) = (module, name, args) {
+            no_name(list)?;
+            let value = self.value(scope, list)?;
+            let Type::List(of) = value.ty.clone() else {
+                return err(list.line, list.col, format!("\"random.{name}\" needs a list, not {}", value.ty.a()));
+            };
+            let (ty, kind) = if name == "pick" {
+                (*of, T::Best { list: Box::new(value), field: None, by: typed::Best::Random })
+            } else {
+                (value.ty.clone(), T::Rearrange(Box::new(value), "rt_list_shuffle"))
+            };
+            return Ok(typed::Expr { ty, line, kind, proof: Proof::default() });
+        }
+        let Some(found) = crate::library::find(module, name) else {
+            if crate::library::constant(module, name).is_some() {
+                return err(line, col, format!("leave out the brackets: {module}.{name}"));
+            }
+            return self.not_in_library(module, name, line, col);
+        };
+        self.from_library(scope, &format!("{module}.{name}"), &found, args, line, col)
+    }
+
+    fn from_library(
+        &mut self,
+        scope: &mut Scope,
+        name: &str,
+        found: &crate::library::Function,
+        args: &[ast::Expr],
+        line: usize,
+        col: usize,
+    ) -> Result<typed::Expr> {
+        if name == "input" {
+            self.asks.get_or_insert((line, col));
+        }
+        let other = |default: &Option<A>| default.clone().map(|kind| ast::Expr { kind, line, col });
+        let defaults: Vec<Option<ast::Expr>> = found.defaults.iter().map(other).collect();
+        let values = self.inputs(scope, name, &found.params, &defaults, args, line, col)?;
+        Ok(typed::Expr { ty: found.returns.clone(), line, kind: T::Runtime(found.runtime, values, found.can_fail), proof: Proof::default() })
+    }
+
+    /// abs, round, sum, any and all
+    fn numbers(&mut self, name: &str, mut values: Vec<typed::Expr>, line: usize, col: usize) -> Result<typed::Expr> {
+        let made = |ty, function, values| Ok(typed::Expr { ty, line, kind: T::Runtime(function, values, true), proof: Proof::default() });
+        if let ("round", [x, places]) = (name, values.as_slice()) {
+            if !x.ty.is_number() || places.ty != Type::Int {
+                let msg = format!("\"round\" takes a number and how many digits to keep, not {} and {}", x.ty.name(), places.ty.name());
+                return err(line, col, msg);
+            }
+            let places = values.pop().unwrap();
+            let x = widen(values.pop().unwrap(), &Type::Float);
+            return made(Type::Float, "rt_round_to", vec![x, places]);
+        }
+        let [value] = values.as_slice() else {
+            return err(line, col, format!("\"{name}\" takes 1 input, not {}", values.len()));
+        };
+        let of = if let Type::List(of) = &value.ty { (**of).clone() } else { Type::Nothing };
+        match (name, &value.ty, &of) {
+            ("abs", Type::Int, _) => made(Type::Int, "rt_int_abs", values),
+            ("abs", Type::Float, _) => made(Type::Float, "rt_float_abs", values),
+            ("round", Type::Int, _) => Ok(values.pop().unwrap()),
+            ("round", Type::Float, _) => made(Type::Int, "rt_round", values),
+            ("sum", _, Type::Int) => made(Type::Int, "rt_sum_int", values),
+            ("sum", _, Type::Float) => made(Type::Float, "rt_sum_float", values),
+            ("any", _, Type::Bool) => made(Type::Bool, "rt_any", values),
+            ("all", _, Type::Bool) => made(Type::Bool, "rt_all", values),
+            _ => {
+                let needs = match name {
+                    "abs" | "round" => "a number",
+                    "sum" => "a list of numbers",
+                    _ => "a list of True and False",
+                };
+                err(line, col, format!("\"{name}\" needs {needs}, not {}", value.ty.a())).short(format!("{name} needs {needs}, got {}", value.ty.name()))
+            }
+        }
+    }
+}
+
+/// The description of a type, for a runtime function that needs it.
+fn kind(ty: &Type) -> typed::Expr {
+    typed::Expr { ty: Type::Int, line: 0, kind: T::Kind(ty.clone()), proof: Proof::default() }
+}
+
+/// An input that is only told apart by its place.
+fn no_name(arg: &ast::Expr) -> Result<()> {
+    if let A::Given(name, _) = &arg.kind {
+        return err(arg.line, arg.col, format!("this input has no name, so leave out \"{name} =\"")).short(format!("drop {name} ="));
+    }
+    Ok(())
+}
+
+/// The set of functions this names, like "math", unless a variable has the same name.
+fn module<'e>(scope: &Scope, base: &'e ast::Expr) -> Option<&'e str> {
+    let A::Name(name) = &base.kind else { return None };
+    (crate::library::MODULES.contains(&name.as_str()) && !scope.names.contains_key(name)).then_some(name)
+}
+
+/// Every use of a name in an expression, leaving out the names that belong to
+/// a loop inside it.
+pub fn names_in(expr: &ast::Expr, found: &mut dyn FnMut(&ast::Expr)) {
+    match &expr.kind {
+        A::Name(_) => found(expr),
+        A::Int(_) | A::Float(_) | A::Bool(_) | A::Str(_) => {}
+        A::Neg(a) | A::Not(a) | A::Field(a, _) | A::Convert(a, _) | A::Given(_, a) => names_in(a, found),
+        A::Binary(_, a, b) | A::And(a, b) | A::Or(a, b) | A::Power(a, b) | A::Index(a, b) | A::In(a, b) => {
+            names_in(a, found);
+            names_in(b, found);
+        }
+        A::Choose(a, b, c) => [a, b, c].into_iter().for_each(|e| names_in(e, found)),
+        A::Part(a, from, to) => {
+            names_in(a, found);
+            [from, to].into_iter().flatten().for_each(|e| names_in(e, found));
+        }
+        A::Method(a, _, args) => {
+            names_in(a, found);
+            args.iter().for_each(|e| names_in(e, found));
+        }
+        A::Call(_, items, _) | A::List(items) => items.iter().for_each(|e| names_in(e, found)),
+        A::Dict(items) => items.iter().for_each(|(k, v)| {
+            names_in(k, found);
+            names_in(v, found);
+        }),
+        A::Mixed(items) => items.iter().for_each(|(e, _)| names_in(e, found)),
+        A::Group(items) => items.iter().for_each(|(_, e)| names_in(e, found)),
+        A::Each(each) => names_in_each(each, found),
+    }
+}
+
+fn names_in_each(each: &ast::Each, found: &mut dyn FnMut(&ast::Expr)) {
+    names_in(&each.over, found);
+    let own = |e: &ast::Expr| matches!(&e.kind, A::Name(name) if each.names.iter().any(|n| n.name == *name));
+    for part in [each.key.as_ref(), Some(&each.item), each.only.as_ref()].into_iter().flatten() {
+        names_in(part, &mut |e| if !own(e) { found(e) });
     }
 }

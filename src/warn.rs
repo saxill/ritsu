@@ -44,7 +44,9 @@ pub fn warnings(program: &Program) -> Vec<Error> {
 
 /// Whether a runtime function does something that can be noticed outside the program.
 fn acts_outside(name: &str) -> bool {
-    name.starts_with("rt_http") || matches!(name, "rt_agent_ask" | "rt_serve")
+    name.starts_with("rt_http")
+        || matches!(name, "rt_agent_ask" | "rt_serve" | "rt_input" | "rt_run" | "rt_exit" | "rt_fail_with" | "rt_time_sleep" | "rt_random_seed")
+        || matches!(name, "rt_file_write" | "rt_file_append" | "rt_file_delete" | "rt_file_make_folder")
 }
 
 /// Which functions print something or use the web, themselves or through others.
@@ -54,7 +56,7 @@ fn effects(program: &Program) -> Vec<bool> {
         let before = out.clone();
         for (index, f) in program.funcs.iter().enumerate() {
             each_stmt(&f.body, &mut |stmt| {
-                out[index] |= matches!(stmt.kind, StmtKind::Print(_));
+                out[index] |= matches!(stmt.kind, StmtKind::Print(..));
                 for e in stmt.exprs() {
                     e.visit(&mut |e| {
                         match &e.kind {
@@ -86,8 +88,8 @@ fn changes(f: &Func, slot: usize) -> Vec<(usize, usize)> {
 /// The local that a statement does nothing but change.
 fn changed_by(stmt: &Stmt) -> Option<usize> {
     match &stmt.kind {
-        StmtKind::Set(place, _) | StmtKind::Add(place, _) => place.root(),
-        StmtKind::Expr(Expr { kind: ExprKind::Pop(list), .. }) => list.root(),
+        StmtKind::Set(place, _) | StmtKind::Add(place, _) | StmtKind::Insert(place, ..) => place.root(),
+        StmtKind::Expr(Expr { kind: ExprKind::Pop(list, _), .. }) => list.root(),
         _ => None,
     }
 }
@@ -121,6 +123,7 @@ impl Lost {
             // the new value or a position does.
             return match &stmt.kind {
                 StmtKind::Set(place, value) | StmtKind::Add(place, value) => after || reads(value) || positions(place, &reads),
+                StmtKind::Insert(place, at, value) => after || reads(value) || reads(at) || positions(place, &reads),
                 _ => after,
             };
         }
@@ -212,8 +215,12 @@ fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Erro
         )
     };
     match &value.kind {
-        ExprKind::Sort(list, _) | ExprKind::Reverse(list) => {
-            let func = if matches!(value.kind, ExprKind::Sort(..)) { "sort" } else { "reverse" };
+        ExprKind::Sort(list, _) | ExprKind::Rearrange(list, _) => {
+            let func = match &value.kind {
+                ExprKind::Rearrange(_, "rt_list_shuffle") => "random.shuffle",
+                ExprKind::Rearrange(..) => "reverse",
+                _ => "sort",
+            };
             let fix = assignment(func, local_name(f, list).unwrap_or("xs"), 0, 1);
             thrown_away(func, "a new list", fix)
         }
@@ -228,7 +235,7 @@ fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr) -> Option<Erro
             let mut acts = false;
             value.visit(&mut |e| {
                 acts |= match &e.kind {
-                    ExprKind::Call(..) | ExprKind::Pop(_) => true,
+                    ExprKind::Call(..) | ExprKind::Pop(..) => true,
                     ExprKind::Runtime(name, ..) => acts_outside(name),
                     _ => false,
                 }

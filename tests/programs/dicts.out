@@ -1,0 +1,31 @@
+{"ada": 37, "linus": 55, "grace": 85}
+37 3 True False True
+ada
+linus
+grace
+ada 37
+linus 55
+grace 85
+["ada", "linus", "grace"] [37, 55, 85]
+0 37
+55 {"ada": 37, "grace": 85}
+{"grace": 85} 1
+{} 0 False
+{"x": [1, 2, 3], "y": []} 3
+200 2646700 144 0
+{"b": 7, "c": 3, "a": 9} True False
+City(name="Oslo", temps={"mon": 3.5, "tue": -1.5, "wed": 4.0})
+100.0
+{"a": 3, "rose": 3, "is": 2}
+ada maths
+linus kernels
+{"x": {"y": 1, "z": 2}, "w": {}} 2
+5 {"home": (x=5, y=2)}
+{"x": {"y": 1, "z": 2}, "w": {}}
+True 1
+{"1": 1.5, "-2": 2.0} {1: 1.0, -2: 0.5}
+three
+{11: 1, 12: 2}
+temporary ones work
+1.0
+a
