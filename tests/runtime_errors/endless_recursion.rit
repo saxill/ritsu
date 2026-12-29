@@ -1,0 +1,3 @@
+func f(n is int) -> int:
+    return f(n + 1) + 1
+print(f(0))

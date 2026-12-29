@@ -1,0 +1,49 @@
+group City(name is str, temp is int)
+
+delhi = (name = "Delhi", temp = 31)
+print(delhi.name, delhi.temp)
+print(delhi)
+delhi.temp += 1
+print(delhi == (name = "Delhi", temp = 32), delhi == City("Delhi", 32))
+
+func stats(nums is list[int]):
+    return (low = min(nums), high = max(nums))
+
+s = stats([4, 9, 2])
+print(s.low, s.high)
+
+func is_hot(city is City):
+    return city.temp > 30
+
+print(is_hot(delhi), is_hot((name = "Leh", temp = 4)), is_hot((temp = 50, name = "Thar")))
+
+func hottest(cities is list[City]):
+    return max(cities, by=.temp)
+
+quick = [(name = "A", temp = 1), (name = "B", temp = 5)]
+quick.add(delhi)
+print(sort(quick, by=.name)[-1], hottest(quick))
+mixed = [City("C", 3), (name = "D", temp = 4)]
+print(mixed)
+
+func split(n is int) -> (half is float, rest is list[int]):
+    if n == 0:
+        return (half = 0, rest = [])
+    return (half = n / 2, rest = [n])
+print(split(0), split(3).rest)
+
+nested = (city = delhi, tags = ["x"], at = (x = 1, y = 2.5))
+other = nested
+other.city.name = "Agra"
+other.at.x = 9
+other.tags.add("y")
+print(nested)
+print(other.city.name, other.at.x, other.tags)
+bag = (items = [], size = 0)
+bag.items.add("a")
+print(bag)
+
+# neither word is taken
+group = 3
+define = 4
+print(group + define)

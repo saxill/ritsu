@@ -1,0 +1,70 @@
+a = [1, 2, 3]
+b = a
+b.add(4)
+print(a, b)
+
+func add_one(xs is list[int]):
+    xs.add(1)
+    return xs
+
+a = add_one(a)
+a = add_one(add_one(a))
+print(a)
+print(add_one(a), a)
+
+func pair(x is list[str], y is list[str]):
+    y.add("y")
+    return [x, y]
+
+names = ["n" + "m"]
+print(pair(names, names))
+names = ["n" + "m"]
+print([names[0], names.pop()], names)
+names = ["n" + "m", "o" + "p"]
+print(names, names.pop(), names)
+
+func maybe(flag is bool, text is str):
+    keep = text + "."
+    if flag:
+        return keep
+    return text
+
+print(maybe(True, "a" + "b"), maybe(False, "a" + "b"))
+
+i = 0
+last = "none"
+while i < 4:
+    item = "item " + (i -> str)
+    i += 1
+    if i == 2:
+        continue
+    last = item
+    if i == 3:
+        break
+print(last)
+
+rows = [["p" + "q"], ["r" + "s"]]
+for row in rows:
+    for cell in row:
+        if cell == "rs":
+            print(rows)
+            print(cell)
+            break
+    print(row)
+
+func same(x is str):
+    return x
+func eat(x is list[str]):
+    x.add("z")
+    return x[0]
+c = ["c" + "c"]
+print(same(c[0]) + eat(c))
+d = [["d" + "d"]]
+d[0] = d[0]
+d.add(d[0])
+print(d)
+e = "e" + "e"
+print(e + e, e == e and same(e) == "ee")
+f = e
+e = "new"
+print(e, f)

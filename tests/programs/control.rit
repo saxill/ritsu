@@ -1,0 +1,37 @@
+total = 0
+i = 0
+while i < 10:
+    i += 1
+    if i == 3:
+        continue
+    elif i == 8:
+        break
+    else:
+        total += i
+print(total, i)
+
+func noisy(x is bool):
+    print(99)
+    return x
+
+# the right side runs only when it can change the answer
+print(False and noisy(True))
+print(True or noisy(True))
+print(True and noisy(False))
+
+if total > 100:
+    size = 2
+else:
+    size = 1
+print(size)
+
+x = 10
+x -= 4
+x *= 3
+print(x)
+
+while True:
+    x -= 1
+    if x < 15:
+        break
+print(x)

@@ -1,0 +1,4 @@
+group City(name is str, temp is int)
+func f(c is City):
+    return c.temp
+print(f((name = "a")))

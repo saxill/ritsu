@@ -1,0 +1,232 @@
+/// The program after type checking: every value has a known type and every
+/// name has been turned into a slot number. This is what code is made from.
+use std::collections::HashMap;
+
+pub use crate::ast::{BinOp, Type};
+
+#[derive(Debug)]
+pub struct Expr {
+    pub ty: Type,
+    pub line: usize,
+    pub kind: ExprKind,
+}
+
+#[derive(Debug)]
+pub enum ExprKind {
+    Int(i64),
+    Float(f64),
+    Bool(bool),
+    Str(String),
+    /// `last` is filled in by own.rs: nothing reads this slot's value after this.
+    Local { slot: usize, last: bool },
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    /// Both sides already have the same type.
+    Binary(BinOp, Box<Expr>, Box<Expr>),
+    And(Box<Expr>, Box<Expr>),
+    Or(Box<Expr>, Box<Expr>),
+    Call(usize, Vec<Expr>),
+    Convert(Box<Expr>),
+    List(Vec<Expr>),
+    /// A value of the user's own type, one part per field.
+    Record(Vec<Expr>),
+    Field(Box<Expr>, usize),
+    /// An item of a list, or a letter of a text.
+    Index(Box<Expr>, Box<Expr>),
+    Len(Box<Expr>),
+    /// The largest or smallest item of a list, compared by a field if given.
+    Best { list: Box<Expr>, field: Option<usize>, max: bool },
+    /// The larger or smaller of two numbers.
+    Pick { max: bool, a: Box<Expr>, b: Box<Expr> },
+    Sort(Box<Expr>, Option<usize>),
+    Reverse(Box<Expr>),
+    Pop(Box<Expr>),
+    /// item, list
+    In(Box<Expr>, Box<Expr>),
+    /// A runtime function that only reads its inputs. The flag adds the line number.
+    Runtime(&'static str, Vec<Expr>, bool),
+}
+
+#[derive(Debug)]
+pub struct Stmt {
+    pub kind: StmtKind,
+    /// Filled in by own.rs: slots to free once this statement is done.
+    pub drops: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub enum StmtKind {
+    Assign(usize, Expr),
+    /// Change a field or an item: place, value.
+    Set(Expr, Expr),
+    /// Put a value at the end of a list: list, value.
+    Add(Expr, Expr),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    While(Expr, Vec<Stmt>),
+    For(For),
+    Range { slot: usize, start: Expr, end: Expr, body: Vec<Stmt> },
+    Break,
+    Continue,
+    Return(Option<Expr>),
+    Expr(Expr),
+    Print(Vec<Expr>),
+}
+
+#[derive(Debug)]
+pub struct For {
+    pub slot: usize,
+    pub over: Expr,
+    /// Holds the list when the loop needs one of its own.
+    pub holder: usize,
+    /// Filled in by own.rs: go through a list of its own, because the original
+    /// is changed inside the loop or belongs to nobody.
+    pub own_list: bool,
+    pub body: Vec<Stmt>,
+}
+
+#[derive(Debug, Default)]
+pub struct Func {
+    pub name: String,
+    /// The first `params` locals are the inputs.
+    pub params: usize,
+    pub locals: Vec<Type>,
+    /// Filled in by own.rs: whether each local owns its value or only looks at it.
+    pub owned: Vec<bool>,
+    pub returns: Option<Type>,
+    pub body: Vec<Stmt>,
+}
+
+pub type Records = HashMap<String, Vec<(String, Type)>>;
+
+pub struct Program {
+    pub records: Records,
+    pub funcs: Vec<Func>,
+    pub main: Func,
+}
+
+impl Expr {
+    /// The parts of this expression, in the order they are worked out.
+    pub fn parts(&self) -> Vec<&Expr> {
+        use ExprKind::*;
+        match &self.kind {
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } => vec![],
+            Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Reverse(a) | Pop(a) => vec![a],
+            Best { list, .. } => vec![list],
+            // Taking an item off first could free what "a" looks into.
+            Index(a, b) => if b.pops() { vec![b, a] } else { vec![a, b] },
+            Binary(_, a, b) | And(a, b) | Or(a, b) | In(a, b) | Pick { a, b, .. } => vec![a, b],
+            Call(_, items) | List(items) | Record(items) | Runtime(_, items, _) => items.iter().collect(),
+        }
+    }
+
+    pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
+        use ExprKind::*;
+        match &mut self.kind {
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } => vec![],
+            Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Reverse(a) | Pop(a) => vec![a],
+            Best { list, .. } => vec![list],
+            // Taking an item off first could free what "a" looks into.
+            Index(a, b) => if b.pops() { vec![b, a] } else { vec![a, b] },
+            Binary(_, a, b) | And(a, b) | Or(a, b) | In(a, b) | Pick { a, b, .. } => vec![a, b],
+            Call(_, items) | List(items) | Record(items) | Runtime(_, items, _) => items.iter_mut().collect(),
+        }
+    }
+
+    /// Takes an item off a list somewhere inside.
+    pub fn pops(&self) -> bool {
+        matches!(self.kind, ExprKind::Pop(_)) || self.parts().into_iter().any(Expr::pops)
+    }
+
+    /// The local this is a part of, if it is a part of one.
+    pub fn root(&self) -> Option<usize> {
+        match &self.kind {
+            ExprKind::Local { slot, .. } => Some(*slot),
+            ExprKind::Field(a, _) => a.root(),
+            // A letter of a text is a new text.
+            ExprKind::Index(a, _) if a.ty != Type::Str => a.root(),
+            ExprKind::Best { list, .. } => list.root(),
+            _ => None,
+        }
+    }
+
+    pub fn visit_mut(&mut self, f: &mut impl FnMut(&mut Expr)) {
+        for part in self.parts_mut() {
+            part.visit_mut(f);
+        }
+        f(self);
+    }
+
+    pub fn visit(&self, f: &mut impl FnMut(&Expr)) {
+        for part in self.parts() {
+            part.visit(f);
+        }
+        f(self);
+    }
+}
+
+impl Stmt {
+    pub fn new(kind: StmtKind) -> Stmt {
+        Stmt { kind, drops: Vec::new() }
+    }
+
+    pub fn exprs(&self) -> Vec<&Expr> {
+        match &self.kind {
+            StmtKind::Assign(_, a) | StmtKind::If(a, ..) | StmtKind::While(a, _) | StmtKind::Expr(a) => vec![a],
+            StmtKind::Set(a, b) | StmtKind::Add(a, b) => vec![a, b],
+            StmtKind::For(f) => vec![&f.over],
+            StmtKind::Range { start, end, .. } => vec![start, end],
+            StmtKind::Return(value) => value.iter().collect(),
+            StmtKind::Print(items) => items.iter().collect(),
+            StmtKind::Break | StmtKind::Continue => vec![],
+        }
+    }
+
+    pub fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        match &mut self.kind {
+            StmtKind::Assign(_, a) | StmtKind::If(a, ..) | StmtKind::While(a, _) | StmtKind::Expr(a) => vec![a],
+            StmtKind::Set(a, b) | StmtKind::Add(a, b) => vec![a, b],
+            StmtKind::For(f) => vec![&mut f.over],
+            StmtKind::Range { start, end, .. } => vec![start, end],
+            StmtKind::Return(value) => value.iter_mut().collect(),
+            StmtKind::Print(items) => items.iter_mut().collect(),
+            StmtKind::Break | StmtKind::Continue => vec![],
+        }
+    }
+
+    pub fn bodies(&self) -> Vec<&Vec<Stmt>> {
+        match &self.kind {
+            StmtKind::If(_, a, b) => vec![a, b],
+            StmtKind::While(_, a) | StmtKind::Range { body: a, .. } => vec![a],
+            StmtKind::For(f) => vec![&f.body],
+            _ => vec![],
+        }
+    }
+
+    pub fn bodies_mut(&mut self) -> Vec<&mut Vec<Stmt>> {
+        match &mut self.kind {
+            StmtKind::If(_, a, b) => vec![a, b],
+            StmtKind::While(_, a) | StmtKind::Range { body: a, .. } => vec![a],
+            StmtKind::For(f) => vec![&mut f.body],
+            _ => vec![],
+        }
+    }
+}
+
+/// Every statement, including those inside others.
+pub fn each_stmt(body: &[Stmt], f: &mut impl FnMut(&Stmt)) {
+    for stmt in body {
+        f(stmt);
+        for inner in stmt.bodies() {
+            each_stmt(inner, f);
+        }
+    }
+}
+
+pub fn each_stmt_mut(body: &mut [Stmt], f: &mut impl FnMut(&mut Stmt)) {
+    for stmt in body {
+        f(stmt);
+        for inner in stmt.bodies_mut() {
+            each_stmt_mut(inner, f);
+        }
+    }
+}

@@ -1,0 +1,2 @@
+c = (name = "a", temp = 1)
+print(c.tmep)

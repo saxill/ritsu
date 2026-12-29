@@ -1,0 +1,29 @@
+# Runs every test on real Linux, Windows and Mac machines.
+name: test
+on: [push, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+          - os: ubuntu-24.04-arm
+            targets: aarch64-unknown-linux-musl x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+          - os: windows-latest
+            targets: x86_64-pc-windows-gnu x86_64-unknown-linux-musl
+          - os: macos-latest
+            targets: x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: rustup target add ${{ matrix.targets }}
+      - run: cargo test --release --no-fail-fast
+      - name: random programs
+        if: runner.os != 'Windows'
+        run: python3 tests/fuzz/fuzz.py target/release/ritsu fuzz-out 60 1

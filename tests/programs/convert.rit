@@ -1,0 +1,10 @@
+price = 19.99
+print(price -> int)
+print(-price -> int)
+n = 7
+print(n -> float)
+print(((n / 2) -> int) + 1)
+print(n * 2.5 -> int)
+ratio = 1.5
+ratio = 2
+print(ratio)

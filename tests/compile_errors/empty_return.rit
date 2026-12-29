@@ -1,0 +1,5 @@
+func f(n is int):
+    if n > 0:
+        return
+    return 5
+print(f(0))

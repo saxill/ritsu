@@ -1,0 +1,1040 @@
+//! Turns the typed program into machine code, using Cranelift.
+
+use std::collections::HashMap;
+
+use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
+use cranelift_codegen::ir::{AbiParam, Block, MemFlagsData, FuncRef, InstBuilder, Signature, TrapCode, Value, types};
+use cranelift_codegen::settings::{self, Configurable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
+use cranelift_object::{ObjectBuilder, ObjectModule};
+
+use crate::typed::{BinOp, Expr, ExprKind, Func, Program, Records, Stmt, StmtKind, Type};
+
+type Failure = String;
+
+fn machine_type(ty: &Type) -> types::Type {
+    match ty {
+        Type::Int => types::I64,
+        Type::Float => types::F64,
+        Type::Bool => types::I8,
+        // An address.
+        Type::Str | Type::List(_) | Type::Record(_) | Type::Group(_) => types::I64,
+        Type::Unknown(_) | Type::Nothing => unreachable!("the checker leaves no such values"),
+    }
+}
+
+/// The functions in the runtime library: name, inputs, output.
+const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
+    ("rt_start", &[], None),
+    ("rt_print_int", &[types::I64], None),
+    ("rt_print_float", &[types::F64], None),
+    ("rt_print_bool", &[types::I8], None),
+    ("rt_print_space", &[], None),
+    ("rt_print_str", &[types::I64], None),
+    ("rt_str_eq", &[types::I64, types::I64], Some(types::I8)),
+    ("rt_print_line", &[], None),
+    ("rt_fail_divide", &[types::I64], None),
+    ("rt_fail_overflow", &[types::I64], None),
+    ("rt_float_to_int", &[types::F64, types::I64], Some(types::I64)),
+    ("rt_float_mod", &[types::F64, types::F64], Some(types::F64)),
+    ("rt_float_floor_div", &[types::F64, types::F64], Some(types::F64)),
+    ("rt_finish", &[], None),
+    ("rt_str_join", &[types::I64, types::I64, types::I8], Some(types::I64)),
+    ("rt_str_cmp", &[types::I64, types::I64], Some(types::I64)),
+    ("rt_str_len", &[types::I64], Some(types::I64)),
+    ("rt_str_at", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_str_chars", &[types::I64], Some(types::I64)),
+    ("rt_str_upper", &[types::I64], Some(types::I64)),
+    ("rt_str_lower", &[types::I64], Some(types::I64)),
+    ("rt_str_trim", &[types::I64], Some(types::I64)),
+    ("rt_str_split", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_str_replace", &[types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_str_starts_with", &[types::I64, types::I64], Some(types::I8)),
+    ("rt_str_ends_with", &[types::I64, types::I64], Some(types::I8)),
+    ("rt_str_contains", &[types::I64, types::I64], Some(types::I8)),
+    ("rt_int_to_str", &[types::I64], Some(types::I64)),
+    ("rt_float_to_str", &[types::F64], Some(types::I64)),
+    ("rt_bool_to_str", &[types::I8], Some(types::I64)),
+    ("rt_str_to_int", &[types::I64, types::I64], Some(types::I64)),
+    ("rt_str_to_float", &[types::I64, types::I64], Some(types::F64)),
+    ("rt_list_new", &[types::I64], Some(types::I64)),
+    ("rt_list_add", &[types::I64, types::I64], None),
+    ("rt_list_pop", &[types::I64, types::I64], Some(types::I64)),
+    ("rt_list_join", &[types::I64, types::I64], Some(types::I64)),
+    ("rt_list_best", &[types::I64, types::I64, types::I64, types::I64, types::I64], Some(types::I64)),
+    ("rt_list_sort", &[types::I64, types::I64, types::I64], None),
+    ("rt_list_reverse", &[types::I64], None),
+    ("rt_list_contains", &[types::I64, types::I64, types::I64], Some(types::I8)),
+    ("rt_fail_position", &[types::I64, types::I64, types::I64], None),
+    ("rt_record_new", &[types::I64], Some(types::I64)),
+    ("rt_copy", &[types::I64, types::I64], Some(types::I64)),
+    ("rt_free", &[types::I64, types::I64], None),
+    ("rt_same", &[types::I64, types::I64, types::I64], Some(types::I8)),
+    ("rt_print_value", &[types::I64, types::I64], None),
+];
+
+/// The offsets of a list's parts. Must match `List` in runtime/values.rs.
+const LIST_LEN: i32 = 0;
+const LIST_DATA: i32 = 8;
+
+/// A copy the compiler had to make: its line and what is copied.
+pub type Copied = (usize, String);
+
+/// What every function being made needs to know about the whole program.
+struct Shared<'a> {
+    module: ObjectModule,
+    runtime: Vec<(&'static str, FuncId)>,
+    funcs: Vec<FuncId>,
+    program: &'a Program,
+    /// The runtime's description of each type, made when first needed.
+    kinds: HashMap<Type, DataId>,
+    copies: Vec<Copied>,
+}
+
+/// Produce the bytes of an object file for one kind of computer, and the copies it makes.
+pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copied>), Failure> {
+    let mut flags = settings::builder();
+    flags.set("opt_level", "speed").map_err(|e| e.to_string())?;
+    // Windows moves programs in memory in its own way.
+    let is_pic = if triple.contains("windows") { "false" } else { "true" };
+    flags.set("is_pic", is_pic).map_err(|e| e.to_string())?;
+    // Only instructions that every such computer has, not just this one.
+    let isa = cranelift_codegen::isa::lookup_by_name(triple).map_err(|e| e.to_string())?;
+    let isa = isa.finish(settings::Flags::new(flags)).map_err(|e| e.to_string())?;
+    let builder = ObjectBuilder::new(isa, "ritsu", default_libcall_names()).map_err(|e| e.to_string())?;
+    let mut module = ObjectModule::new(builder);
+
+    let mut runtime = Vec::new();
+    for (name, inputs, output) in RUNTIME {
+        let sig = signature(&module, inputs, *output);
+        let id = module.declare_function(name, Linkage::Import, &sig).map_err(|e| e.to_string())?;
+        runtime.push((*name, id));
+    }
+
+    let mut funcs = Vec::new();
+    for f in &program.funcs {
+        let inputs: Vec<_> = f.locals[..f.params].iter().map(machine_type).collect();
+        let sig = signature(&module, &inputs, f.returns.as_ref().map(machine_type));
+        let symbol = format!("rit_{}", f.name);
+        let id = module.declare_function(&symbol, Linkage::Local, &sig).map_err(|e| e.to_string())?;
+        funcs.push((id, sig));
+    }
+    let main_sig = signature(&module, &[], Some(types::I32));
+    let main_id = module.declare_function("main", Linkage::Export, &main_sig).map_err(|e| e.to_string())?;
+
+    let ids = funcs.iter().map(|(id, _)| *id).collect();
+    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new() };
+    for (f, (id, sig)) in program.funcs.iter().zip(funcs) {
+        define(&mut shared, f, id, sig, false)?;
+    }
+    define(&mut shared, &program.main, main_id, main_sig, true)?;
+
+    let mut copies = shared.copies;
+    copies.sort();
+    let object = shared.module.finish().emit().map_err(|e| e.to_string())?;
+    Ok((object, copies))
+}
+
+impl Shared<'_> {
+    /// Put a text in the program's own data: its length, 0 for "never free
+    /// this", and its bytes. Must match `Str` in runtime/values.rs.
+    fn text(&mut self, text: &str) -> DataId {
+        let mut bytes = (text.len() as u64).to_le_bytes().to_vec();
+        bytes.extend_from_slice(&0u64.to_le_bytes());
+        bytes.extend_from_slice(text.as_bytes());
+        let mut data = DataDescription::new();
+        data.define(bytes.into_boxed_slice());
+        self.data(&mut data)
+    }
+
+    fn data(&mut self, data: &mut DataDescription) -> DataId {
+        let id = self.module.declare_anonymous_data(false, false).expect("a new data name");
+        data.set_align(8);
+        self.module.define_data(id, data).expect("new data");
+        id
+    }
+
+    /// Describe a type to the runtime. Must match `Kind` in runtime/values.rs.
+    fn kind(&mut self, ty: &Type) -> DataId {
+        if let Some(id) = self.kinds.get(ty) {
+            return *id;
+        }
+        // Known before it is filled in, because a type can hold a list of itself.
+        let id = self.module.declare_anonymous_data(false, false).expect("a new data name");
+        self.kinds.insert(ty.clone(), id);
+        let records: &Records = &self.program.records;
+        let (tag, fields) = match ty {
+            Type::Int => (0u64, &[][..]),
+            Type::Float => (1, &[][..]),
+            Type::Bool => (2, &[][..]),
+            Type::Str => (3, &[][..]),
+            Type::List(_) => (4, &[][..]),
+            Type::Record(name) => (5, records[name].as_slice()),
+            Type::Group(fields) => (5, fields.as_slice()),
+            Type::Unknown(_) | Type::Nothing => unreachable!("the checker leaves no such values"),
+        };
+        let mut addresses = Vec::new();
+        match ty {
+            Type::List(of) => addresses.push((8, self.kind(of))),
+            Type::Record(name) => addresses.push((8, self.text(name))),
+            // Without a name it is shown as just the brackets.
+            Type::Group(_) => addresses.push((8, self.text(""))),
+            _ => {}
+        }
+        for (i, (name, ty)) in fields.iter().enumerate() {
+            addresses.push((24 + 16 * i, self.text(name)));
+            addresses.push((32 + 16 * i, self.kind(ty)));
+        }
+        let mut bytes = vec![0u8; 24 + 16 * fields.len()];
+        bytes[..8].copy_from_slice(&tag.to_le_bytes());
+        bytes[16..24].copy_from_slice(&(fields.len() as u64).to_le_bytes());
+        let mut data = DataDescription::new();
+        data.define(bytes.into_boxed_slice());
+        data.set_align(8);
+        for (at, target) in addresses {
+            let target = self.module.declare_data_in_data(target, &mut data);
+            data.write_data_addr(at as u32, target, 0);
+        }
+        self.module.define_data(id, &data).expect("new data");
+        id
+    }
+}
+
+fn signature(module: &ObjectModule, inputs: &[types::Type], output: Option<types::Type>) -> Signature {
+    let mut sig = module.make_signature();
+    // The runtime expects a bool to fill its register; Cranelift leaves the
+    // rest of the register as it was unless told otherwise.
+    sig.params.extend(inputs.iter().map(|t| if *t == types::I8 { AbiParam::new(*t).uext() } else { AbiParam::new(*t) }));
+    sig.returns.extend(output.map(AbiParam::new));
+    sig
+}
+
+fn define(shared: &mut Shared, f: &Func, id: FuncId, sig: Signature, is_main: bool) -> Result<(), Failure> {
+    let mut context = shared.module.make_context();
+    context.func.signature = sig;
+    let mut reused = FunctionBuilderContext::new();
+    let mut builder = FunctionBuilder::new(&mut context.func, &mut reused);
+    let entry = builder.create_block();
+    builder.append_block_params_for_function_params(entry);
+    builder.switch_to_block(entry);
+
+    let vars: Vec<Variable> = f.locals.iter().map(|t| builder.declare_var(machine_type(t))).collect();
+    let inputs = builder.block_params(entry).to_vec();
+    for (slot, var) in vars.iter().enumerate() {
+        let start = match inputs.get(slot) {
+            Some(input) => *input,
+            None => match &f.locals[slot] {
+                Type::Float => builder.ins().f64const(0.0),
+                ty => builder.ins().iconst(machine_type(ty), 0),
+            },
+        };
+        builder.def_var(*var, start);
+    }
+
+    let mut body = Body { shared, builder, f, vars, loops: Vec::new(), looked_at: Vec::new(), is_main };
+    if is_main {
+        body.call_runtime("rt_start", &[]);
+    }
+    if !body.block(&f.body) {
+        if is_main || f.returns.is_none() {
+            body.leave(None);
+        } else {
+            // The checker has proved this point is never reached.
+            body.builder.ins().trap(TrapCode::user(1).unwrap());
+        }
+    }
+    let mut builder = body.builder;
+    builder.seal_all_blocks();
+    builder.finalize(shared.module.target_config());
+
+    shared.module.define_function(id, &mut context).map_err(|e| format!("{}: {e:?}", f.name))
+}
+
+struct Loop {
+    /// Where "continue" goes.
+    next: Block,
+    after: Block,
+    left_by_break: bool,
+}
+
+/// A value that has been worked out.
+#[derive(Clone, Copy)]
+struct Val {
+    word: Value,
+    /// This value belongs to nobody else, so it must be kept or freed.
+    owned: bool,
+}
+
+struct Body<'a, 'b, 'p> {
+    shared: &'a mut Shared<'p>,
+    builder: FunctionBuilder<'b>,
+    f: &'a Func,
+    vars: Vec<Variable>,
+    loops: Vec<Loop>,
+    /// Locals that a half-finished expression is still looking into. They
+    /// can't be handed over until it is done.
+    looked_at: Vec<usize>,
+    is_main: bool,
+}
+
+const TRUSTED: MemFlagsData = MemFlagsData::trusted();
+
+impl Body<'_, '_, '_> {
+    fn reference(&mut self, id: FuncId) -> FuncRef {
+        self.shared.module.declare_func_in_func(id, self.builder.func)
+    }
+
+    fn call_runtime(&mut self, name: &str, args: &[Value]) -> Option<Value> {
+        let id = self.shared.runtime.iter().find(|(n, _)| *n == name).unwrap().1;
+        let func = self.reference(id);
+        let call = self.builder.ins().call(func, args);
+        self.builder.inst_results(call).first().copied()
+    }
+
+    /// Stop the program, naming the line, if `bad` is true.
+    fn check(&mut self, bad: Value, failure: &str, line: usize) {
+        let stop = self.builder.create_block();
+        let fine = self.builder.create_block();
+        self.builder.set_cold_block(stop);
+        self.builder.ins().brif(bad, stop, &[], fine, &[]);
+        self.builder.switch_to_block(stop);
+        let line = self.builder.ins().iconst(types::I64, line as i64);
+        self.call_runtime(failure, &[line]);
+        self.builder.ins().trap(TrapCode::user(1).unwrap());
+        self.builder.switch_to_block(fine);
+    }
+
+    fn data(&mut self, id: DataId) -> Value {
+        let place = self.shared.module.declare_data_in_func(id, self.builder.func);
+        self.builder.ins().symbol_value(types::I64, place)
+    }
+
+    fn kind(&mut self, ty: &Type) -> Value {
+        let id = self.shared.kind(ty);
+        self.data(id)
+    }
+
+    fn number(&mut self, n: usize) -> Value {
+        self.builder.ins().iconst(types::I64, n as i64)
+    }
+
+    // ---- owning, copying and freeing
+
+    fn free(&mut self, word: Value, ty: &Type) {
+        let kind = self.kind(ty);
+        self.call_runtime("rt_free", &[word, kind]);
+    }
+
+    /// Done with a value that was only needed for a moment.
+    fn release(&mut self, val: Val, ty: &Type) {
+        if val.owned && ty.on_heap() {
+            self.free(val.word, ty);
+        }
+    }
+
+    fn copy(&mut self, word: Value, ty: &Type, line: usize) -> Value {
+        self.shared.copies.push((line, ty.a()));
+        let kind = self.kind(ty);
+        self.call_runtime("rt_copy", &[word, kind]).unwrap()
+    }
+
+    /// Free what a local holds, and mark it as holding nothing.
+    fn free_local(&mut self, slot: usize) {
+        let word = self.builder.use_var(self.vars[slot]);
+        self.free(word, &self.f.locals[slot]);
+        self.forget(slot);
+    }
+
+    fn forget(&mut self, slot: usize) {
+        let nothing = self.builder.ins().iconst(types::I64, 0);
+        self.builder.def_var(self.vars[slot], nothing);
+    }
+
+    /// Give a local a new value, freeing the old one.
+    fn assign(&mut self, slot: usize, word: Value) {
+        if self.f.owned[slot] && self.f.locals[slot].on_heap() {
+            let old = self.builder.use_var(self.vars[slot]);
+            self.free(old, &self.f.locals[slot]);
+        }
+        self.builder.def_var(self.vars[slot], word);
+    }
+
+    /// Return from the function, freeing everything it still owns.
+    fn leave(&mut self, value: Option<Value>) {
+        for slot in 0..self.f.locals.len() {
+            if self.f.owned[slot] && self.f.locals[slot].on_heap() {
+                let word = self.builder.use_var(self.vars[slot]);
+                self.free(word, &self.f.locals[slot]);
+            }
+        }
+        if self.is_main {
+            self.call_runtime("rt_finish", &[]);
+            let zero = self.builder.ins().iconst(types::I32, 0);
+            self.builder.ins().return_(&[zero]);
+        } else {
+            let value: Vec<Value> = value.into_iter().collect();
+            self.builder.ins().return_(&value);
+        }
+    }
+
+    /// Hand over a local's value, if this is the last time it is read.
+    fn take(&mut self, expr: &Expr) -> Option<Value> {
+        let ExprKind::Local { slot, last: true } = expr.kind else { return None };
+        if !self.f.owned[slot] || !expr.ty.on_heap() || self.looked_at.contains(&slot) {
+            return None;
+        }
+        let word = self.builder.use_var(self.vars[slot]);
+        self.forget(slot);
+        Some(word)
+    }
+
+    /// A value to keep: handed over if possible, copied if not.
+    fn own(&mut self, expr: &Expr) -> Value {
+        if let Some(word) = self.take(expr) {
+            return word;
+        }
+        let val = self.look(expr);
+        if val.owned || !expr.ty.on_heap() { val.word } else { self.copy(val.word, &expr.ty, expr.line) }
+    }
+
+    /// Work out several values that are needed at the same time. `keep` says
+    /// which of them will be kept. Finish with `done`.
+    fn several(&mut self, exprs: &[&Expr], keep: impl Fn(usize) -> bool) -> Vec<Val> {
+        let before = self.looked_at.len();
+        let mut vals = Vec::new();
+        for (i, expr) in exprs.iter().enumerate() {
+            // Taking an item off a list could free what this one looks into.
+            let disturbed = expr.ty.on_heap() && expr.root().is_some() && exprs[i + 1..].iter().any(|e| e.pops());
+            if keep(i) || disturbed {
+                vals.push(Val { word: self.own(expr), owned: true });
+            } else {
+                vals.push(self.look(expr));
+                if expr.ty.on_heap() {
+                    self.looked_at.extend(expr.root());
+                }
+            }
+        }
+        self.looked_at.truncate(before);
+        vals
+    }
+
+    fn done(&mut self, exprs: &[&Expr], vals: &[Val]) {
+        for (expr, val) in exprs.iter().zip(vals) {
+            self.release(*val, &expr.ty);
+        }
+    }
+
+    // ---- values in lists and records are always one 64-bit word
+
+    fn to_word(&mut self, value: Value, ty: &Type) -> Value {
+        match ty {
+            Type::Float => self.builder.ins().bitcast(types::I64, MemFlagsData::new(), value),
+            Type::Bool => self.builder.ins().uextend(types::I64, value),
+            _ => value,
+        }
+    }
+
+    fn load(&mut self, address: Value, offset: i32, ty: &Type) -> Value {
+        self.builder.ins().load(machine_type(ty), TRUSTED, address, offset)
+    }
+
+    fn store(&mut self, value: Value, ty: &Type, address: Value, offset: i32) {
+        let word = self.to_word(value, ty);
+        self.builder.ins().store(TRUSTED, word, address, offset);
+    }
+
+    /// Where an item of a list is. Stops the program if there is no such item.
+    fn item_address(&mut self, list: Value, index: Value, line: usize) -> Value {
+        let len = self.builder.ins().load(types::I64, TRUSTED, list, LIST_LEN);
+        let from_end = self.builder.ins().iadd(index, len);
+        let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, index, 0);
+        let at = self.builder.ins().select(negative, from_end, index);
+        let bad = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, at, len);
+        let stop = self.builder.create_block();
+        let fine = self.builder.create_block();
+        self.builder.set_cold_block(stop);
+        self.builder.ins().brif(bad, stop, &[], fine, &[]);
+        self.builder.switch_to_block(stop);
+        let line = self.number(line);
+        self.call_runtime("rt_fail_position", &[line, index, len]);
+        self.builder.ins().trap(TrapCode::user(1).unwrap());
+        self.builder.switch_to_block(fine);
+        self.address_at(list, at)
+    }
+
+    fn address_at(&mut self, list: Value, at: Value) -> Value {
+        let data = self.builder.ins().load(types::I64, TRUSTED, list, LIST_DATA);
+        let offset = self.builder.ins().ishl_imm_u(at, 3);
+        self.builder.ins().iadd(data, offset)
+    }
+
+    // ---- statements
+
+    /// Returns true if control never gets past these statements.
+    fn block(&mut self, body: &[Stmt]) -> bool {
+        body.iter().any(|s| {
+            let ends = self.stmt(s);
+            if !ends {
+                for slot in &s.drops {
+                    self.free_local(*slot);
+                }
+            }
+            ends
+        })
+    }
+
+    /// Work out a condition.
+    fn test(&mut self, cond: &Expr) -> Value {
+        self.look(cond).word
+    }
+
+    fn stmt(&mut self, stmt: &Stmt) -> bool {
+        match &stmt.kind {
+            StmtKind::Assign(slot, value) => {
+                let word = self.own(value);
+                self.assign(*slot, word);
+            }
+            StmtKind::Set(place, value) => {
+                let word = self.own(value);
+                let address = match &place.kind {
+                    ExprKind::Field(base, index) => {
+                        let base = self.look(base).word;
+                        self.builder.ins().iadd_imm_s(base, 8 * *index as i64)
+                    }
+                    ExprKind::Index(..) => {
+                        let (list, at) = self.list_and_position(place);
+                        self.item_address(list.word, at, place.line)
+                    }
+                    _ => unreachable!("only a field or an item can be set"),
+                };
+                if place.ty.on_heap() {
+                    let old = self.load(address, 0, &place.ty);
+                    self.store(word, &place.ty, address, 0);
+                    self.free(old, &place.ty);
+                } else {
+                    self.store(word, &place.ty, address, 0);
+                }
+            }
+            StmtKind::Add(list, value) => {
+                let item = self.own(value);
+                let item = self.to_word(item, &value.ty);
+                let list = self.look(list).word;
+                self.call_runtime("rt_list_add", &[list, item]);
+            }
+            StmtKind::Expr(expr) => {
+                if let Some(val) = self.expr(expr) {
+                    self.release(val, &expr.ty);
+                }
+            }
+            StmtKind::Print(args) => {
+                // Work out every value first, so that printing done by a
+                // function among them does not land in the middle of this line.
+                let args: Vec<&Expr> = args.iter().collect();
+                let vals = self.several(&args, |_| false);
+                for (i, (arg, val)) in args.iter().zip(&vals).enumerate() {
+                    if i > 0 {
+                        self.call_runtime("rt_print_space", &[]);
+                    }
+                    let name = match arg.ty {
+                        Type::Int => "rt_print_int",
+                        Type::Float => "rt_print_float",
+                        Type::Bool => "rt_print_bool",
+                        Type::Str => "rt_print_str",
+                        _ => {
+                            let kind = self.kind(&arg.ty);
+                            self.call_runtime("rt_print_value", &[val.word, kind]);
+                            continue;
+                        }
+                    };
+                    self.call_runtime(name, &[val.word]);
+                }
+                self.call_runtime("rt_print_line", &[]);
+                self.done(&args, &vals);
+            }
+            StmtKind::Return(value) => {
+                let value = value.as_ref().map(|v| self.own(v));
+                self.leave(value);
+                return true;
+            }
+            StmtKind::Break => {
+                let current = self.loops.last_mut().unwrap();
+                current.left_by_break = true;
+                let after = current.after;
+                self.builder.ins().jump(after, &[]);
+                return true;
+            }
+            StmtKind::Continue => {
+                let next = self.loops.last().unwrap().next;
+                self.builder.ins().jump(next, &[]);
+                return true;
+            }
+            StmtKind::If(cond, then, other) => {
+                let cond = self.test(cond);
+                let yes = self.builder.create_block();
+                let no = self.builder.create_block();
+                let after = self.builder.create_block();
+                self.builder.ins().brif(cond, yes, &[], no, &[]);
+                let mut reaches_after = false;
+                for (block, body) in [(yes, then), (no, other)] {
+                    self.builder.switch_to_block(block);
+                    if !self.block(body) {
+                        self.builder.ins().jump(after, &[]);
+                        reaches_after = true;
+                    }
+                }
+                if !reaches_after {
+                    return true;
+                }
+                self.builder.switch_to_block(after);
+            }
+            StmtKind::While(cond, body) => {
+                let top = self.builder.create_block();
+                let inside = self.builder.create_block();
+                let after = self.builder.create_block();
+                let forever = matches!(cond.kind, ExprKind::Bool(true));
+                self.builder.ins().jump(top, &[]);
+                self.builder.switch_to_block(top);
+                if forever {
+                    self.builder.ins().jump(inside, &[]);
+                } else {
+                    let cond = self.test(cond);
+                    self.builder.ins().brif(cond, inside, &[], after, &[]);
+                }
+                self.builder.switch_to_block(inside);
+                if !self.loop_body(body, top, after) && forever {
+                    return true;
+                }
+                self.builder.switch_to_block(after);
+            }
+            StmtKind::Range { slot, start, end, body } => {
+                let start = self.look(start).word;
+                let end = self.look(end).word;
+                self.count(start, |b, at| b.builder.ins().icmp(IntCC::SignedLessThan, at, end), |b, at, next, after| {
+                    b.builder.def_var(b.vars[*slot], at);
+                    b.loop_body(body, next, after);
+                });
+            }
+            StmtKind::For(l) => {
+                let list = if l.own_list {
+                    let word = self.own(&l.over);
+                    self.assign(l.holder, word);
+                    word
+                } else {
+                    self.look(&l.over).word
+                };
+                let item = &self.f.locals[l.slot];
+                let zero = self.number(0);
+                self.count(
+                    zero,
+                    |b, at| {
+                        let len = b.builder.ins().load(types::I64, TRUSTED, list, LIST_LEN);
+                        b.builder.ins().icmp(IntCC::SignedLessThan, at, len)
+                    },
+                    |b, at, next, after| {
+                        let address = b.address_at(list, at);
+                        let mut word = b.load(address, 0, item);
+                        if b.f.owned[l.slot] && item.on_heap() {
+                            word = b.copy(word, item, l.over.line);
+                        }
+                        b.assign(l.slot, word);
+                        b.loop_body(&l.body, next, after);
+                    },
+                );
+            }
+        }
+        false
+    }
+
+    /// Fill in the inside of a loop. Returns true if a "break" leaves it.
+    fn loop_body(&mut self, body: &[Stmt], next: Block, after: Block) -> bool {
+        self.loops.push(Loop { next, after, left_by_break: false });
+        if !self.block(body) {
+            self.builder.ins().jump(next, &[]);
+        }
+        self.loops.pop().unwrap().left_by_break
+    }
+
+    /// A loop that counts up from `start` while `more` says so.
+    fn count(
+        &mut self,
+        start: Value,
+        more: impl FnOnce(&mut Self, Value) -> Value,
+        inside: impl FnOnce(&mut Self, Value, Block, Block),
+    ) {
+        let top = self.builder.create_block();
+        let at = self.builder.append_block_param(top, types::I64);
+        let body = self.builder.create_block();
+        let next = self.builder.create_block();
+        let after = self.builder.create_block();
+        self.builder.ins().jump(top, &[start.into()]);
+        self.builder.switch_to_block(top);
+        let more = more(self, at);
+        self.builder.ins().brif(more, body, &[], after, &[]);
+        self.builder.switch_to_block(body);
+        inside(self, at, next, after);
+        self.builder.switch_to_block(next);
+        // Cannot overflow: there was still something above `at`.
+        let up = self.builder.ins().iadd_imm_s(at, 1);
+        self.builder.ins().jump(top, &[up.into()]);
+        self.builder.switch_to_block(after);
+    }
+
+    // ---- expressions
+
+    /// A list and the position in it, for list[position].
+    fn list_and_position(&mut self, expr: &Expr) -> (Val, Value) {
+        let ExprKind::Index(base, index) = &expr.kind else { unreachable!("not list[position]") };
+        // The same order as `Expr::parts`.
+        if index.pops() {
+            let at = self.look(index).word;
+            return (self.look(base), at);
+        }
+        let list = self.look(base);
+        let before = self.looked_at.len();
+        self.looked_at.extend(base.root());
+        let at = self.look(index).word;
+        self.looked_at.truncate(before);
+        (list, at)
+    }
+
+    /// Take one part out of a value that is thrown away afterwards, or look
+    /// at it where it is.
+    fn part(&mut self, whole: Val, whole_ty: &Type, address: Value, offset: i32, ty: &Type, line: usize) -> Val {
+        let word = self.load(address, offset, ty);
+        if !whole.owned {
+            return Val { word, owned: false };
+        }
+        let word = if ty.on_heap() { self.copy(word, ty, line) } else { word };
+        self.release(whole, whole_ty);
+        Val { word, owned: true }
+    }
+
+    fn look(&mut self, expr: &Expr) -> Val {
+        self.expr(expr).expect("the checker allows only values here")
+    }
+
+    fn expr(&mut self, expr: &Expr) -> Option<Val> {
+        let line = expr.line;
+        // Most expressions make something new, which belongs to nobody yet.
+        let mut owned = true;
+        let word = match &expr.kind {
+            ExprKind::Int(n) => self.builder.ins().iconst(types::I64, *n),
+            ExprKind::Float(n) => self.builder.ins().f64const(*n),
+            ExprKind::Bool(b) => self.builder.ins().iconst(types::I8, i64::from(*b)),
+            ExprKind::Str(text) => {
+                let id = self.shared.text(text);
+                self.data(id)
+            }
+            ExprKind::Local { slot, .. } => {
+                owned = false;
+                self.builder.use_var(self.vars[*slot])
+            }
+            ExprKind::Neg(inner) => {
+                let value = self.look(inner).word;
+                if expr.ty == Type::Float {
+                    self.builder.ins().fneg(value)
+                } else {
+                    let zero = self.builder.ins().iconst(types::I64, 0);
+                    let (result, over) = self.builder.ins().ssub_overflow(zero, value);
+                    self.check(over, "rt_fail_overflow", line);
+                    result
+                }
+            }
+            ExprKind::Not(inner) => {
+                let value = self.look(inner).word;
+                self.builder.ins().bxor_imm_u(value, 1)
+            }
+            ExprKind::And(a, b) | ExprKind::Or(a, b) => {
+                let is_and = matches!(expr.kind, ExprKind::And(..));
+                let left = self.look(a).word;
+                let right_side = self.builder.create_block();
+                let after = self.builder.create_block();
+                let result = self.builder.append_block_param(after, types::I8);
+                // The right side runs only if the left one has not decided it.
+                if is_and {
+                    self.builder.ins().brif(left, right_side, &[], after, &[left.into()]);
+                } else {
+                    self.builder.ins().brif(left, after, &[left.into()], right_side, &[]);
+                }
+                self.builder.switch_to_block(right_side);
+                let right = self.look(b).word;
+                self.builder.ins().jump(after, &[right.into()]);
+                self.builder.switch_to_block(after);
+                result
+            }
+            ExprKind::Binary(BinOp::Add, a, b) if expr.ty == Type::Str => {
+                // The left text is used up if it can be, so that adding to a
+                // text over and over does not copy it each time.
+                let left = match self.take(a) {
+                    Some(word) => Val { word, owned: true },
+                    None if b.pops() => Val { word: self.own(a), owned: true },
+                    None => self.look(a),
+                };
+                let before = self.looked_at.len();
+                if !left.owned {
+                    self.looked_at.extend(a.root());
+                }
+                let right = self.look(b);
+                self.looked_at.truncate(before);
+                let used_up = self.builder.ins().iconst(types::I8, i64::from(left.owned));
+                let joined = self.call_runtime("rt_str_join", &[left.word, right.word, used_up]).unwrap();
+                self.release(right, &b.ty);
+                joined
+            }
+            ExprKind::Binary(op, a, b) => {
+                let exprs: [&Expr; 2] = [a, b];
+                let vals = self.several(&exprs, |_| false);
+                let (left, right) = (vals[0].word, vals[1].word);
+                match &a.ty {
+                    Type::Float => self.float_op(*op, left, right, line),
+                    Type::Int | Type::Bool => self.int_op(*op, left, right, line),
+                    ty => {
+                        let result = if matches!(op, BinOp::Eq | BinOp::Ne) {
+                            let same = if *ty == Type::Str {
+                                self.call_runtime("rt_str_eq", &[left, right]).unwrap()
+                            } else {
+                                let kind = self.kind(ty);
+                                self.call_runtime("rt_same", &[left, right, kind]).unwrap()
+                            };
+                            if *op == BinOp::Eq { same } else { self.builder.ins().bxor_imm_u(same, 1) }
+                        } else {
+                            let order = self.call_runtime("rt_str_cmp", &[left, right]).unwrap();
+                            let zero = self.number(0);
+                            self.int_op(*op, order, zero, line)
+                        };
+                        self.done(&exprs, &vals);
+                        result
+                    }
+                }
+            }
+            ExprKind::Convert(inner) => {
+                let val = self.look(inner);
+                let line = self.number(line);
+                let value = val.word;
+                let result = match (&inner.ty, &expr.ty) {
+                    (Type::Int, Type::Float) => self.builder.ins().fcvt_from_sint(types::F64, value),
+                    (Type::Float, Type::Int) => self.call_runtime("rt_float_to_int", &[value, line]).unwrap(),
+                    (Type::Int, Type::Str) => self.call_runtime("rt_int_to_str", &[value]).unwrap(),
+                    (Type::Float, Type::Str) => self.call_runtime("rt_float_to_str", &[value]).unwrap(),
+                    (Type::Bool, Type::Str) => self.call_runtime("rt_bool_to_str", &[value]).unwrap(),
+                    (Type::Str, Type::Int) => self.call_runtime("rt_str_to_int", &[value, line]).unwrap(),
+                    (Type::Str, Type::Float) => self.call_runtime("rt_str_to_float", &[value, line]).unwrap(),
+                    (from, to) => unreachable!("{} to {}", from.name(), to.name()),
+                };
+                self.release(val, &inner.ty);
+                result
+            }
+            ExprKind::Call(index, args) => {
+                let index = *index;
+                let args: Vec<&Expr> = args.iter().collect();
+                let program = self.shared.program;
+                let modes = &program.funcs[index].owned;
+                let kept = |i: usize| modes[i] && args[i].ty.on_heap();
+                let vals = self.several(&args, kept);
+                let words: Vec<Value> = vals.iter().map(|v| v.word).collect();
+                let func = self.reference(self.shared.funcs[index]);
+                let call = self.builder.ins().call(func, &words);
+                let result = self.builder.inst_results(call).first().copied();
+                for (i, (arg, val)) in args.iter().zip(&vals).enumerate() {
+                    if !kept(i) {
+                        self.release(*val, &arg.ty);
+                    }
+                }
+                result?
+            }
+            ExprKind::List(items) => {
+                let exprs: Vec<&Expr> = items.iter().collect();
+                let vals = self.several(&exprs, |_| true);
+                let room = self.number(items.len());
+                let list = self.call_runtime("rt_list_new", &[room]).unwrap();
+                if !items.is_empty() {
+                    let data = self.builder.ins().load(types::I64, TRUSTED, list, LIST_DATA);
+                    for (i, (item, val)) in items.iter().zip(vals).enumerate() {
+                        self.store(val.word, &item.ty, data, 8 * i as i32);
+                    }
+                    self.builder.ins().store(TRUSTED, room, list, LIST_LEN);
+                }
+                list
+            }
+            ExprKind::Record(fields) => {
+                let exprs: Vec<&Expr> = fields.iter().collect();
+                let vals = self.several(&exprs, |_| true);
+                let count = self.number(fields.len());
+                let record = self.call_runtime("rt_record_new", &[count]).unwrap();
+                for (i, (field, val)) in fields.iter().zip(vals).enumerate() {
+                    self.store(val.word, &field.ty, record, 8 * i as i32);
+                }
+                record
+            }
+            ExprKind::Field(base, index) => {
+                let whole = self.look(base);
+                return Some(self.part(whole, &base.ty, whole.word, 8 * *index as i32, &expr.ty, line));
+            }
+            ExprKind::Index(base, _) => {
+                let (whole, at) = self.list_and_position(expr);
+                if base.ty == Type::Str {
+                    let line = self.number(line);
+                    let letter = self.call_runtime("rt_str_at", &[whole.word, at, line]).unwrap();
+                    self.release(whole, &base.ty);
+                    letter
+                } else {
+                    let address = self.item_address(whole.word, at, line);
+                    return Some(self.part(whole, &base.ty, address, 0, &expr.ty, line));
+                }
+            }
+            ExprKind::Best { list, field, max } => {
+                let whole = self.look(list);
+                let kind = self.kind(&expr.ty);
+                let field = self.field_number(*field);
+                let max = self.number(usize::from(*max));
+                let line_number = self.number(line);
+                let at = self.call_runtime("rt_list_best", &[whole.word, kind, field, max, line_number]).unwrap();
+                let address = self.address_at(whole.word, at);
+                return Some(self.part(whole, &list.ty, address, 0, &expr.ty, line));
+            }
+            ExprKind::Len(list) => {
+                let val = self.look(list);
+                let len = self.builder.ins().load(types::I64, TRUSTED, val.word, LIST_LEN);
+                self.release(val, &list.ty);
+                len
+            }
+            ExprKind::Pick { max, a, b } => {
+                let a = self.look(a).word;
+                let b = self.look(b).word;
+                // The first one wins a tie.
+                let second = match (expr.ty == Type::Float, max) {
+                    (true, true) => self.builder.ins().fcmp(FloatCC::GreaterThan, b, a),
+                    (true, false) => self.builder.ins().fcmp(FloatCC::LessThan, b, a),
+                    (false, true) => self.builder.ins().icmp(IntCC::SignedGreaterThan, b, a),
+                    (false, false) => self.builder.ins().icmp(IntCC::SignedLessThan, b, a),
+                };
+                self.builder.ins().select(second, b, a)
+            }
+            ExprKind::Sort(list, field) => {
+                let word = self.own(list);
+                let Type::List(of) = &list.ty else { unreachable!("only lists are sorted") };
+                let kind = self.kind(of);
+                let field = self.field_number(*field);
+                self.call_runtime("rt_list_sort", &[word, kind, field]);
+                word
+            }
+            ExprKind::Reverse(list) => {
+                let word = self.own(list);
+                self.call_runtime("rt_list_reverse", &[word]);
+                word
+            }
+            ExprKind::Pop(list) => {
+                let list = self.look(list).word;
+                let line = self.number(line);
+                let word = self.call_runtime("rt_list_pop", &[list, line]).unwrap();
+                match expr.ty {
+                    Type::Float => self.builder.ins().bitcast(types::F64, MemFlagsData::new(), word),
+                    Type::Bool => self.builder.ins().ireduce(types::I8, word),
+                    _ => word,
+                }
+            }
+            ExprKind::In(item, list) => {
+                let exprs: [&Expr; 2] = [item, list];
+                let vals = self.several(&exprs, |_| false);
+                let word = self.to_word(vals[0].word, &item.ty);
+                let kind = self.kind(&item.ty);
+                let found = self.call_runtime("rt_list_contains", &[vals[1].word, word, kind]).unwrap();
+                self.done(&exprs, &vals);
+                found
+            }
+            ExprKind::Runtime(name, args, with_line) => {
+                let exprs: Vec<&Expr> = args.iter().collect();
+                let vals = self.several(&exprs, |_| false);
+                let mut words: Vec<Value> = vals.iter().map(|v| v.word).collect();
+                if *with_line {
+                    words.push(self.number(line));
+                }
+                let result = self.call_runtime(name, &words).unwrap();
+                self.done(&exprs, &vals);
+                result
+            }
+        };
+        Some(Val { word, owned })
+    }
+
+    /// The field to compare by, or -1 for the whole item.
+    fn field_number(&mut self, field: Option<usize>) -> Value {
+        self.builder.ins().iconst(types::I64, field.map_or(-1, |f| f as i64))
+    }
+
+    fn float_op(&mut self, op: BinOp, a: Value, b: Value, line: usize) -> Value {
+        if matches!(op, BinOp::Div | BinOp::FloorDiv | BinOp::Mod) {
+            let zero = self.builder.ins().f64const(0.0);
+            let bad = self.builder.ins().fcmp(FloatCC::Equal, b, zero);
+            self.check(bad, "rt_fail_divide", line);
+        }
+        match op {
+            BinOp::Add => self.builder.ins().fadd(a, b),
+            BinOp::Sub => self.builder.ins().fsub(a, b),
+            BinOp::Mul => self.builder.ins().fmul(a, b),
+            BinOp::Div => self.builder.ins().fdiv(a, b),
+            BinOp::FloorDiv => self.call_runtime("rt_float_floor_div", &[a, b]).unwrap(),
+            BinOp::Mod => self.call_runtime("rt_float_mod", &[a, b]).unwrap(),
+            BinOp::Eq => self.builder.ins().fcmp(FloatCC::Equal, a, b),
+            BinOp::Ne => self.builder.ins().fcmp(FloatCC::NotEqual, a, b),
+            BinOp::Lt => self.builder.ins().fcmp(FloatCC::LessThan, a, b),
+            BinOp::Le => self.builder.ins().fcmp(FloatCC::LessThanOrEqual, a, b),
+            BinOp::Gt => self.builder.ins().fcmp(FloatCC::GreaterThan, a, b),
+            BinOp::Ge => self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, a, b),
+        }
+    }
+
+    /// Works on ints and on bools (for "==" and "!=").
+    fn int_op(&mut self, op: BinOp, a: Value, b: Value, line: usize) -> Value {
+        let compare = |cc| Some(cc);
+        let cc = match op {
+            BinOp::Eq => compare(IntCC::Equal),
+            BinOp::Ne => compare(IntCC::NotEqual),
+            BinOp::Lt => compare(IntCC::SignedLessThan),
+            BinOp::Le => compare(IntCC::SignedLessThanOrEqual),
+            BinOp::Gt => compare(IntCC::SignedGreaterThan),
+            BinOp::Ge => compare(IntCC::SignedGreaterThanOrEqual),
+            _ => None,
+        };
+        if let Some(cc) = cc {
+            return self.builder.ins().icmp(cc, a, b);
+        }
+        match op {
+            BinOp::Add | BinOp::Sub | BinOp::Mul => {
+                let (result, over) = match op {
+                    BinOp::Add => self.builder.ins().sadd_overflow(a, b),
+                    BinOp::Sub => self.builder.ins().ssub_overflow(a, b),
+                    _ => self.builder.ins().smul_overflow(a, b),
+                };
+                self.check(over, "rt_fail_overflow", line);
+                result
+            }
+            BinOp::FloorDiv | BinOp::Mod => {
+                let by_zero = self.builder.ins().icmp_imm_s(IntCC::Equal, b, 0);
+                self.check(by_zero, "rt_fail_divide", line);
+                // The one division whose answer does not fit: MIN // -1.
+                let is_min = self.builder.ins().icmp_imm_s(IntCC::Equal, a, i64::MIN);
+                let by_minus_one = self.builder.ins().icmp_imm_s(IntCC::Equal, b, -1);
+                let too_big = self.builder.ins().band(is_min, by_minus_one);
+                self.check(too_big, "rt_fail_overflow", line);
+
+                // The machine rounds toward zero; Python rounds down.
+                let quotient = self.builder.ins().sdiv(a, b);
+                let rest = self.builder.ins().srem(a, b);
+                let has_rest = self.builder.ins().icmp_imm_s(IntCC::NotEqual, rest, 0);
+                let signs = self.builder.ins().bxor(rest, b);
+                let differ = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, signs, 0);
+                let adjust = self.builder.ins().band(has_rest, differ);
+                if op == BinOp::FloorDiv {
+                    let lower = self.builder.ins().iadd_imm_s(quotient, -1);
+                    self.builder.ins().select(adjust, lower, quotient)
+                } else {
+                    let shifted = self.builder.ins().iadd(rest, b);
+                    self.builder.ins().select(adjust, shifted, rest)
+                }
+            }
+            _ => unreachable!("\"/\" always works on floats"),
+        }
+    }
+}

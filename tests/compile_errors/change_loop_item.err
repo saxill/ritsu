@@ -1,0 +1,1 @@
+line 4: "c" is a copy, so changing it would not change the list; use the position, like items[i]

@@ -1,0 +1,36 @@
+group City(name is str, temp is int)
+
+func make(n is int):
+    cities = []
+    seed = 7
+    for i in range(n):
+        seed = (seed * 1103515 + 12345) % 2147483648
+        cities.add(City("city " + (i -> str), seed % 1000))
+    return cities
+
+func total(cities is list[City]):
+    sum = 0
+    for city in cities:
+        if city.temp > 500:
+            sum += city.temp + len(city.name)
+    return sum
+
+cities = make(1000000)
+sum = 0
+for round in range(20):
+    sum += total(cities)
+print(sum)
+cities = sort(cities, by=.temp)
+print(cities[0].name, cities[-1].name)
+nums = []
+for i in range(5000000):
+    nums.add(i * 3 % 1000)
+seen = 0
+for round in range(20):
+    for n in nums:
+        seen += n
+print(seen)
+text = ""
+for i in range(2000000):
+    text += "ab"
+print(len(text))

@@ -1,0 +1,17 @@
+func is_prime(n is int):
+    if n < 2:
+        return False
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return False
+        d += 1
+    return True
+
+count = 0
+n = 0
+while n < 10000:
+    if is_prime(n):
+        count += 1
+    n += 1
+print(count)

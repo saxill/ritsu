@@ -1,0 +1,9 @@
+r is int
+r=1212
+print(r)
+names is list[str]
+if r > 5:
+    names = ["a"]
+else:
+    names = []
+print(names)

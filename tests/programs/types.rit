@@ -1,0 +1,26 @@
+group City(name is str, temp is int)
+group Trip(title is str, stops is list[City])
+
+func hottest(cities is list[City]):
+    return max(cities, by=.temp)
+
+func warmer(city is City, by is int):
+    city.temp += by
+    return city
+
+cities = [City("Delhi", 31), City("Leh", 4), City("Pune", 28)]
+print(hottest(cities).name)
+print(min(cities, by=.temp))
+print(sort(cities, by=.name)[0].name, sort(cities, by=.temp)[0].name)
+leh = cities[1]
+leh.temp = 10
+print(leh.temp, cities[1].temp)
+print(warmer(leh, 5), leh.temp)
+cities[1].name = "Ladakh"
+cities[1].temp += 1
+trip = Trip("North", cities)
+trip.stops.add(City("Goa", 30))
+trip.stops[0].name = "New Delhi"
+print(len(trip.stops), len(cities), cities[0].name, trip.stops[0].name)
+print(City("a", 1) == City("a", 1), City("a", 1) == City("a", 2))
+print(City("a", 1) in [City("a", 1)])

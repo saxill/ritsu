@@ -1,0 +1,3 @@
+group City(name is str)
+c = City("a")
+print(c.nam)

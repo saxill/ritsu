@@ -1,0 +1,2 @@
+xs is list[int] = []
+print(max(xs))

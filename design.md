@@ -1,0 +1,108 @@
+# Design: Ritsu, our own language for writing AI agents
+
+The language is **Ritsu** (律: rule, rhythm). The command is `ritsu` and files end in `.rit`.
+
+## Why
+
+A language that reads like Python, compiles to fast native programs, builds quickly, and makes writing AI agents short.
+
+## Goals
+
+- Indentation-based syntax that a Python user can read without a guide.
+- Native executables from our own compiler. No translating into another language.
+- Small programs build in under 1 second.
+- Compute-heavy loops within about 2x of Rust. This is a target to measure, not a promise.
+- Tools and agents are part of the language. The first thing it should be best at: a tool server for AI apps in a few lines, shipped as one program.
+- Errors point at the exact spot and suggest a fix.
+
+## Not in the first version
+
+Classes and inheritance, generics of your own, a package manager, an editor plugin, a compiler written in itself.
+
+## Approaches considered
+
+| Approach | Trade-off | Decision |
+|---|---|---|
+| Translate to Go | Quickest to useful, but the compiler and runtime are Go's | Rejected: you want your own |
+| Translate to Rust | Fast programs, slow builds, Rust's errors show through | Rejected |
+| Our own compiler with Cranelift for machine code | We write parser, types, memory and runtime; Cranelift turns our output into CPU instructions | **Chosen** |
+| Also write the machine code generator | Fully ours, much more work, likely slower programs | Not for now; can replace Cranelift later |
+
+## How it works
+
+`ritsu build app.rit` runs: read text → parse → check types → our intermediate form → Cranelift → object file → link with our runtime → executable. `ritsu run app.rit` builds and runs.
+
+The compiler and runtime are written in Rust. Your Mac already has Rust and Apple's linker.
+
+Programs can be built for other computers: `ritsu build app.rit --for linux`. Each program is one file that needs nothing installed.
+
+## The language
+
+```
+group City(name is str, temp is int)
+
+func hottest(cities is list[City]):
+    return max(cities, by=.temp)
+
+tool weather(city is str) -> str:
+    "Current weather for a city."
+    return http.get("https://wttr.in/" + city + "?format=3")
+
+agent helper:
+    model: "claude-opus-5-6"
+    tools: [weather]
+
+print(helper.ask("Do I need an umbrella in Delhi?"))
+
+serve [weather]   # the same tool, offered to other AI apps over MCP
+```
+
+Decisions I made (change any of them):
+
+- **Types:** written on function inputs; the return type and everything inside are worked out automatically. A function that calls itself must state its return type. Knowing types before running is what makes it fast.
+- **Short forms:** `group` makes your own bundle of named values on one line. A quick one needs no setup: `(name = "Delhi", temp = 31)`. It can be used where a named group with the same values is wanted. A name and its type are joined with `is`, so `is` is not used to compare two values; that is `==`. Functions start with `func`; writing `def` or `name: str` gets an error that shows the right form. `max`, `min` and `sort` take a field, written `by=.temp`, so no loop or lambda is needed.
+- **Changing type:** `->` means "turns into". In a signature it is what the function gives back; inside a function it converts a value, as in `amount = price -> int`. A value that can't be converted stops the program with the line number.
+- **Numbers:** `int` is 64-bit and `float` is a decimal number. An int that grows too big stops the program instead of wrapping round. `/` gives a float; `//` and `%` round down, as in Python. `->` applies to everything on its left, so use brackets to convert only part.
+- **Memory:** every value has one owner and is freed right after its last use, as in Blood. There is no garbage collector and no counting. Unlike Blood, you never write `mut`, `move` or `.clone()`; the compiler decides:
+  - Passing a value to a function lends it, without copying.
+  - `b = a` hands the value over if `a` is not used again. If both are still used, `b` gets its own copy.
+  - So changing `b` never changes `a`. This is different from Python, where both names share one list.
+  - A function can't change the caller's list behind its back. It returns the new one: `cities = add(cities)`, which does not copy.
+  - Data can't point back at itself, so nothing leaks.
+  - The cost is that some copies are not visible in the code. `ritsu build --copies` lists every line that makes one.
+- **Errors at runtime:** the program stops with a message and line number. Catching errors comes later.
+- **Tools:** the compiler builds the description the model needs from the function's name, types and docstring.
+- **Agents:** Claude first. The API key is read from an environment variable and never stored in the program.
+- **Running things at once:** a `parallel:` block, each line on its own thread.
+- **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
+- **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
+- **One syntax, two error styles:** there is one way to write code. Errors read in full for people, and `--agent` prints a short form that costs a model fewer tokens. Both come from the same error, so they cannot disagree.
+
+```
+line 4: "totl" doesn't exist. Did you mean "total"?
+  total = totl + 1
+          ^^^^
+
+4:11 unknown totl -> total        (--agent)
+```
+
+## Build order
+
+Each step ends with something you can run.
+
+1. Numbers, functions, `if`, `while`, `print`, compiled to a native program. **Done.**
+2. Text, lists, your own types, `for`, and memory freeing. **Done.**
+3. Clear error messages, including a warning when a function changes its input but never returns it.
+4. HTTP and JSON.
+5. `tool`, `serve` and `agent`, with `ritsu guide`.
+6. `parallel`, then speed measurements against Rust and Python.
+
+## Learned from Rattle and Blood
+
+- **Taken:** the offline guide and agent skill file, tests written in the language (both from Blood's approach, the skill file from Rattle's too).
+- **Taken from Blood's memory design:** one owner per value, freed after its last use, with no counting. See [the notes](blood-notes.md).
+- **Left:** Rattle's machine-checked proofs, and the ownership words and effect declarations you have to write in Blood. They add power but make the language harder to learn, which works against "easy like Python".
+
+## How we know it works
+
+Every step has example programs with expected output, run as tests. Agent features are tested against a fake model server, so tests need no key and cost nothing. A real model call is a manual check with your key.

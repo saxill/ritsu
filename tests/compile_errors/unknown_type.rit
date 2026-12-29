@@ -1,0 +1,2 @@
+func f(c is Citty):
+    return 1

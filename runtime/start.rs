@@ -1,0 +1,171 @@
+//! Getting a program going on each system, and noticing when its stack is full.
+//!
+//! Without this, endless recursion would end in a bare "segmentation fault".
+
+const MESSAGE: &[u8] = b"the program ran out of stack: a function probably calls itself forever\n";
+
+#[cfg(unix)]
+mod system {
+    use super::MESSAGE;
+
+    #[cfg(target_os = "macos")]
+    mod layout {
+        #[repr(C)]
+        pub struct SigAction {
+            pub handler: extern "C" fn(i32),
+            pub mask: u32,
+            pub flags: i32,
+        }
+
+        #[repr(C)]
+        pub struct SignalStack {
+            pub base: *mut u8,
+            pub size: usize,
+            pub flags: i32,
+        }
+
+        pub const SIGBUS: i32 = 10;
+        pub const ON_SIGNAL_STACK: i32 = 1;
+        pub const NO_MASK: u32 = 0;
+
+        pub fn action(handler: extern "C" fn(i32)) -> SigAction {
+            SigAction { handler, mask: NO_MASK, flags: ON_SIGNAL_STACK }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    mod layout {
+        #[repr(C)]
+        pub struct SigAction {
+            pub handler: extern "C" fn(i32),
+            pub mask: [u64; 16],
+            pub flags: i32,
+            pub restorer: usize,
+        }
+
+        #[repr(C)]
+        pub struct SignalStack {
+            pub base: *mut u8,
+            pub flags: i32,
+            pub size: usize,
+        }
+
+        pub const SIGBUS: i32 = 7;
+        pub const ON_SIGNAL_STACK: i32 = 0x0800_0000;
+
+        pub fn action(handler: extern "C" fn(i32)) -> SigAction {
+            SigAction { handler, mask: [0; 16], flags: ON_SIGNAL_STACK, restorer: 0 }
+        }
+    }
+
+    use layout::*;
+
+    const SIGSEGV: i32 = 11;
+
+    unsafe extern "C" {
+        fn sigaction(signal: i32, new: *const SigAction, old: *mut SigAction) -> i32;
+        fn sigaltstack(new: *const SignalStack, old: *mut SignalStack) -> i32;
+        fn write(fd: i32, buffer: *const u8, length: usize) -> isize;
+        fn _exit(status: i32) -> !;
+    }
+
+    extern "C" fn out_of_stack(_signal: i32) {
+        unsafe {
+            write(2, MESSAGE.as_ptr(), MESSAGE.len());
+            _exit(1);
+        }
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rt_start() {
+        let spare = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
+        let stack = SignalStack { base: spare.as_mut_ptr(), size: spare.len(), flags: 0 };
+        let action = action(out_of_stack);
+        unsafe {
+            sigaltstack(&stack, std::ptr::null_mut());
+            sigaction(SIGSEGV, &action, std::ptr::null_mut());
+            sigaction(SIGBUS, &action, std::ptr::null_mut());
+        }
+    }
+}
+
+#[cfg(windows)]
+mod system {
+    use super::MESSAGE;
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct Exception {
+        code: u32,
+    }
+
+    #[repr(C)]
+    struct ExceptionPointers {
+        exception: *const Exception,
+        context: *const c_void,
+    }
+
+    const STACK_OVERFLOW: u32 = 0xC000_00FD;
+    const STANDARD_ERROR: u32 = -12i32 as u32;
+
+    unsafe extern "system" {
+        fn AddVectoredExceptionHandler(first: u32, handler: extern "system" fn(*const ExceptionPointers) -> i32) -> *mut c_void;
+        fn SetThreadStackGuarantee(size: *mut u32) -> i32;
+        fn GetStdHandle(which: u32) -> *mut c_void;
+        fn WriteFile(file: *mut c_void, buffer: *const u8, length: u32, written: *mut u32, overlapped: *mut c_void) -> i32;
+        fn ExitProcess(status: u32) -> !;
+    }
+
+    unsafe extern "C" {
+        fn main() -> i32;
+    }
+
+    extern "system" fn out_of_stack(info: *const ExceptionPointers) -> i32 {
+        unsafe {
+            if (*(*info).exception).code == STACK_OVERFLOW {
+                let mut written = 0;
+                let error = GetStdHandle(STANDARD_ERROR);
+                WriteFile(error, MESSAGE.as_ptr(), MESSAGE.len() as u32, &mut written, std::ptr::null_mut());
+                ExitProcess(1);
+            }
+        }
+        0 // not ours: let Windows deal with it
+    }
+
+    #[unsafe(no_mangle)]
+    pub extern "C" fn rt_start() {
+        unsafe {
+            // Keep some stack back so that the message can still be printed.
+            let mut size = 64 * 1024;
+            SetThreadStackGuarantee(&mut size);
+            AddVectoredExceptionHandler(1, out_of_stack);
+        }
+    }
+
+    /// Where Windows starts the program.
+    #[unsafe(no_mangle)]
+    pub extern "system" fn rt_windows_start() -> ! {
+        unsafe { ExitProcess(main() as u32) }
+    }
+
+    /// Rust's library asks to be told when the program ends, to tidy up memory
+    /// that Windows takes back anyway.
+    #[unsafe(no_mangle)]
+    extern "C" fn atexit(_run: extern "C" fn()) -> i32 {
+        0
+    }
+
+    /// Rust's library mentions these for unwinding after a panic. The runtime
+    /// is built to stop at once instead, so they are never called.
+    macro_rules! never_called {
+        ($($name:ident)*) => {
+            $(#[unsafe(no_mangle)]
+            extern "C" fn $name() -> ! {
+                unsafe { ExitProcess(3) }
+            })*
+        };
+    }
+    never_called!(_GCC_specific_handler _Unwind_GetDataRelBase _Unwind_GetIPInfo _Unwind_GetLanguageSpecificData
+        _Unwind_GetRegionStart _Unwind_GetTextRelBase _Unwind_Resume _Unwind_SetGR _Unwind_SetIP _Unwind_RaiseException
+        _Unwind_DeleteException _Unwind_Backtrace _Unwind_GetIP _Unwind_GetCFA _Unwind_FindEnclosingFunction);
+}

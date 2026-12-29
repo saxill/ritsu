@@ -1,0 +1,2 @@
+group City(name is str, temp is int)
+print(max([City("a", 1)]))

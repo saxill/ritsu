@@ -1,0 +1,5 @@
+group City(name is str)
+group Town(name is str)
+func f(c is City):
+    return c.name
+print(f(Town("a")))

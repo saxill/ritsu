@@ -1,0 +1,12 @@
+Delhi 31
+(name="Delhi", temp=31)
+True True
+2 9
+True False True
+(name="Delhi", temp=32) City(name="Delhi", temp=32)
+[City(name="C", temp=3), City(name="D", temp=4)]
+(half=0.0, rest=[]) [3]
+(city=(name="Delhi", temp=32), tags=["x"], at=(x=1, y=2.5))
+Agra 9 ["x", "y"]
+(items=["a"], size=0)
+7

@@ -1,0 +1,12 @@
+# numbers follow Python's rules
+print(1 + 2 * 3)
+print((1 + 2) * 3)
+print(7 / 2)
+print(7 // 2, 7 % 2)
+print(-7 // 2, -7 % 2)
+print(7 // -2, 7 % -2)
+print(-7.5 // 2, -7.5 % 2)
+print(2 + 0.5)
+print(10 - 4 - 3)
+print(-(3 - 8))
+print(1_000_000 * 3)

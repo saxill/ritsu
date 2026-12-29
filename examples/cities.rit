@@ -1,0 +1,21 @@
+# text, lists, your own types and loops
+group City(name is str, temp is int)
+
+func warm(cities is list[City], above is int):
+    found = []
+    for city in cities:
+        if city.temp > above:
+            found.add(city.name)
+    return found
+
+cities = [City("Delhi", 31), City("Leh", 4)]
+cities.add(City("Pune", 28))
+
+print("hottest:", max(cities, by=.temp).name)
+print("coldest first:", sort(cities, by=.temp))
+print("warm: " + warm(cities, 20).join(", "))
+
+# changing a copy never changes the original
+trip = cities
+trip[0].name = "New Delhi"
+print(cities[0].name, "and", trip[0].name)

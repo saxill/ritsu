@@ -1,0 +1,8 @@
+Delhi
+City(name="Leh", temp=4)
+Delhi Leh
+10 4
+City(name="Leh", temp=15) 10
+4 3 Delhi New Delhi
+True False
+True

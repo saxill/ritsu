@@ -1,0 +1,4 @@
+group City(name is str, temp is int)
+cities = [City("a", 1)]
+for c in cities:
+    c.temp = 5

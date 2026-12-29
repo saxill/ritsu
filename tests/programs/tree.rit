@@ -1,0 +1,20 @@
+group Node(value is int, children is list[Node])
+
+func total(node is Node) -> int:
+    sum = node.value
+    for child in node.children:
+        sum += total(child)
+    return sum
+
+func grow(depth is int) -> Node:
+    node = Node(depth, [])
+    if depth > 0:
+        node.children.add(grow(depth - 1))
+        node.children.add(grow(depth - 1))
+    return node
+
+tree = grow(4)
+print(total(tree))
+tree.children.add(tree)
+print(total(tree), len(tree.children))
+print(grow(1))

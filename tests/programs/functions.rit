@@ -1,0 +1,33 @@
+print(double(add(2, 3)))
+
+func add(a is int, b is int):
+    return a + b
+
+func double(x is int):
+    return x * 2
+
+func half(x is float):
+    return x / 2
+
+func fact(n is int) -> int:
+    if n <= 1:
+        return 1
+    return n * fact(n - 1)
+
+func is_even(n is int) -> bool:
+    if n == 0:
+        return True
+    return is_odd(n - 1)
+
+func is_odd(n is int) -> bool:
+    if n == 0:
+        return False
+    return is_even(n - 1)
+
+func show(a is int, b is float, c is bool):
+    print(a, b, c)
+
+print(half(9))
+print(fact(10))
+print(is_even(10), is_odd(10))
+show(1, 2, not True)

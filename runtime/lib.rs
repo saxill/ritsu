@@ -1,0 +1,76 @@
+//! The small library every Ritsu program is linked with.
+//!
+//! Functions taking pointers are only ever called by code the compiler made.
+#![allow(clippy::missing_safety_doc)]
+
+mod start;
+mod values;
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_print_int(value: i64) {
+    print!("{value}");
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_print_float(value: f64) {
+    print!("{value:?}");
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_print_bool(value: u8) {
+    print!("{}", if value != 0 { "True" } else { "False" });
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_print_space() {
+    print!(" ");
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_print_line() {
+    println!();
+}
+
+fn fail(line: i64, what: &str) -> ! {
+    eprintln!("line {line}: {what}");
+    std::process::exit(1);
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_fail_divide(line: i64) -> ! {
+    fail(line, "division by zero")
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_fail_overflow(line: i64) -> ! {
+    fail(line, "the number is too big for an int")
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_float_to_int(value: f64, line: i64) -> i64 {
+    // i64::MIN is exactly representable; i64::MAX rounds up to 2^63.
+    if value >= i64::MIN as f64 && value < i64::MAX as f64 {
+        value as i64
+    } else {
+        fail(line, "this float does not fit in an int")
+    }
+}
+
+/// Remainder with the sign of the divisor, as in Python.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_float_mod(a: f64, b: f64) -> f64 {
+    let rest = a % b;
+    if rest == 0.0 {
+        0.0f64.copysign(b)
+    } else if (rest < 0.0) != (b < 0.0) {
+        rest + b
+    } else {
+        rest
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_float_floor_div(a: f64, b: f64) -> f64 {
+    // Already a whole number, give or take rounding.
+    ((a - rt_float_mod(a, b)) / b + 0.5).floor()
+}

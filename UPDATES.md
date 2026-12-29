@@ -1,0 +1,79 @@
+# Ritsu updates
+
+Newest first. Every change to the language gets a line here.
+
+## 2026-12-29: Programs for other computers
+
+- `ritsu build app.rit --for linux` and `--for windows` make programs for those systems from this Mac, in about 0.1s. Each is one file that needs nothing else installed.
+- Names: `mac`, `mac-arm` (Apple Silicon), `linux`, `linux-arm`, `windows`. The two `arm` ones need extra Rust parts that are not installed here yet.
+- Programs no longer depend on this Mac's own processor or macOS version. Until now they only ran on macOS 26 or newer; now they are marked for macOS 10.13 and up, on any Intel Mac.
+- **Not tested yet:** no Linux or Windows program has been run, because there is no such computer here. Tests check only that the files are complete and need nothing unusual. `.github/workflows/test.yml` is ready to run everything on real machines.
+
+## 2026-12-29: `define` became `group`, and quick groups
+
+- `group City(name is str, temp is int)` replaces `define`. Writing `define` or `class` gets an error that shows `group`.
+- Quick groups need no setup: `city = (name = "Delhi", temp = 31)`, then `city.temp`. They print, compare, sort and copy like named ones.
+- A quick group works where a named one is wanted, if it has the same values. The order does not matter when you write it on the spot.
+- A function can give back several values: `return (low = 1, high = 9)`.
+- `group` and `define` can still be used as ordinary names.
+- Checked with 2,160 more random programs against Python, with quick groups included.
+
+## 2026-12-29: Milestone 2, text, lists, your own types, `for` and memory
+
+**New in the language**
+
+- Text: join with `+`, `len`, letters by position, `in`, `<`, `upper`, `lower`, `trim`, `split`, `replace`, `starts_with`, `ends_with`. `(5 -> str)` and `("5" -> int)` convert.
+- Lists: `[1, 2]`, `add`, `pop`, `xs[0]`, `xs[-1]`, `xs[0] = 5`, `in`, `len`, `join`, `sort`, `reverse`, `max`, `min`, with `by=.field` for your own types.
+- Your own types: `define City(name is str, temp is int)` (now `group`), then `City("Delhi", 31)`, `city.temp`, `city.temp += 1`. A type can hold a list of itself, for trees.
+- Loops: `for x in list`, `for letter in text`, `for i in range(10)`.
+- `xs is list[int] = []` says what an empty list holds. `r is int` on its own line also works, with the value given later (added because Sahil wrote it that way).
+
+**Memory**
+
+- Every value has one owner and is freed after its last use. Nothing to write in your code, no garbage collector, no counting.
+- `ritsu build --copies file.rit` lists the lines that copy a value.
+
+**Fixed**
+
+- `False` could print as `True` in some programs. This was there since milestone 1.
+
+**Checked**
+
+- More than 3,000 random programs gave the same output in Ritsu and Python, and freed every piece of memory they made. The test is in `tests/fuzz/fuzz.py`. Breaking the compiler on purpose makes it fail, as it should.
+
+**Speed on this Mac**
+
+| Program | Ritsu | Rust | Python |
+|---|---|---|---|
+| Lists, text and records (`bench/records`) | 1.60s | 1.04s | 8.91s |
+| Primes and Fibonacci (`bench/primes`) | 2.80s | 1.43s | not run again |
+
+Building the first one takes 0.12s.
+
+**Not there yet**
+
+- Taking part of a list (`xs[1:3]`), dictionaries, joining lists with `+`, removing an item from the middle.
+- A function that changes its input without returning it changes only its own copy, and nothing warns about that yet. Planned for milestone 3.
+- Short text is not yet stored without allocating, as Blood does.
+
+## 2026-12-29: Studied Blood, changed the memory design
+
+- Read Blood's docs and the video about it. Findings are in [blood-notes.md](blood-notes.md).
+- Memory design changed from reference counting to one owner per value, freed after its last use. The compiler decides when to hand over and when to copy; you write nothing.
+
+## 2026-12-29: Fixed text
+
+- `print("hello")` works. Text can be stored in variables, passed to functions and compared with `==` and `!=`.
+
+## 2026-12-29: Milestone 1, the first working compiler
+
+- `ritsu build` and `ritsu run` turn a `.rit` file into a real Mac program.
+- Works: `int`, `float`, `bool`, `func`, `if`/`elif`/`else`, `while`, `break`, `continue`, `return`, `print`, and `->` to convert numbers.
+- Mistakes are reported with the line and a mark under the spot. Dividing by zero, a too-big number and endless recursion stop the program with a message.
+- Fixed while testing: `ritsu build` could overwrite its own source file, and an empty `return` in a function that gives back a value broke the compiler.
+- Speed on one small program: builds in 0.10s, runs about 10x faster than Python and takes 2x as long as Rust.
+
+## 2026-12-29: The syntax was settled
+
+- Named Ritsu (律), files end in `.rit`.
+- `func` instead of `def`, `define` for your own types, `is` to say what type something is, `->` for "turns into".

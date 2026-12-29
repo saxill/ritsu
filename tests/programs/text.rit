@@ -1,0 +1,14 @@
+name = "Ritsu"
+print("hello", name)
+print('single "quoted"  # not a comment')
+print("a\tb\\c")
+print("two\nlines")
+print(name == "Ritsu", name != "Ritsu", "a" == "b")
+print("")
+
+func pick(first is bool, a is str, b is str):
+    if first:
+        return a
+    return b
+
+print(pick(False, "no", "世界"))
