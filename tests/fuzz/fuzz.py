@@ -222,6 +222,7 @@ def quick(seed):
 def run(seeds):
     rit, py = whole(seeds)
     base = os.path.join(folder, f's{seeds[0]}_{len(seeds)}')
+    exe = base + ('.exe' if os.name == 'nt' else '')
     open(base + '.rit', 'w').write(rit); open(base + '.py', 'w').write(py)
     try:
         want = subprocess.run([sys.executable, '-I', base + '.py'], capture_output=True, text=True, timeout=60)
@@ -229,11 +230,11 @@ def run(seeds):
         want = None
     result = 'skipped'
     if want and want.returncode == 0 and len(want.stdout) < 20_000_000:
-        built = subprocess.run([ritsu, 'build', base + '.rit', '-o', base], capture_output=True, text=True)
+        built = subprocess.run([ritsu, 'build', base + '.rit', '-o', exe], capture_output=True, text=True)
         if built.returncode: result = 'build: ' + built.stderr[:400]
         else:
-            env = {'RITSU_MEMORY': '1', 'MallocScribble': '1'}
-            try: got = subprocess.run([base], capture_output=True, text=True, timeout=60, env=env)
+            env = {**os.environ, 'RITSU_MEMORY': '1', 'MallocScribble': '1'}
+            try: got = subprocess.run([exe], capture_output=True, text=True, timeout=60, env=env)
             except subprocess.TimeoutExpired: got = None
             m = got.stderr.split() if got else []
             if got is None: result = 'too slow'
@@ -241,8 +242,8 @@ def run(seeds):
             elif got.stdout != want.stdout: result = 'different output'
             elif len(m) != 5 or m[1] != m[3]: result = 'leak: ' + got.stderr.strip()
             else: result = 'ok'
-    for end in ['', '.rit', '.py']:
-        if (result in ('ok', 'skipped') or end == '') and os.path.exists(base + end): os.remove(base + end)
+    for end in ['', '.exe', '.rit', '.py']:
+        if (result in ('ok', 'skipped') or end in ('', '.exe')) and os.path.exists(base + end): os.remove(base + end)
     return result
 
 

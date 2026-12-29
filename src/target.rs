@@ -71,7 +71,8 @@ impl Target {
             command.args(["-flavor", "gnu", "-m", "i386pep", "--gc-sections", "-s", "--subsystem", "console"]);
             command.args(["--entry", "rt_windows_start", "--stack", "67108864"]);
             command.arg(at("program.o")).arg(at("libritsu_rt.a"));
-            command.args(["kernel32.lib", "ntdll.lib", "msvcrt.lib"].map(at));
+            // What it uses of Windows itself.
+            command.args(self.parts.iter().filter(|(name, _)| name.ends_with(".lib")).map(|(name, _)| at(name)));
         } else {
             // One file with everything in it, so it runs on any Linux.
             command.args(["-flavor", "gnu", "-static", "--gc-sections", "-s"]);

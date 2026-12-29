@@ -148,6 +148,48 @@ mod system {
         unsafe { ExitProcess(main() as u32) }
     }
 
+    /// How Windows is told about variables that each thread has its own copy
+    /// of. A C toolchain normally brings this. The linker sorts the pieces of
+    /// a section by the letters after "$", so these mark its start and end.
+    mod thread_variables {
+        #[repr(C)]
+        pub struct Directory {
+            start: *const u8,
+            end: *const u8,
+            index: *const u32,
+            callbacks: *const usize,
+            zero_fill: u32,
+            flags: u32,
+        }
+
+        unsafe impl Sync for Directory {}
+
+        #[unsafe(link_section = ".tls")]
+        static START: u8 = 0;
+        #[unsafe(link_section = ".tls$ZZZ")]
+        static END: u8 = 0;
+        #[unsafe(link_section = ".CRT$XLA")]
+        static FIRST_CALLBACK: usize = 0;
+        #[unsafe(link_section = ".CRT$XLZ")]
+        #[used]
+        static LAST_CALLBACK: usize = 0;
+
+        /// Windows writes this program's number here when it loads it.
+        #[unsafe(no_mangle)]
+        pub static mut _tls_index: u32 = 0;
+
+        #[unsafe(no_mangle)]
+        #[used]
+        pub static _tls_used: Directory = Directory {
+            start: &raw const START,
+            end: &raw const END,
+            index: &raw const _tls_index,
+            callbacks: (&raw const FIRST_CALLBACK).wrapping_add(1),
+            zero_fill: 0,
+            flags: 0,
+        };
+    }
+
     /// Rust's library asks to be told when the program ends, to tidy up memory
     /// that Windows takes back anyway.
     #[unsafe(no_mangle)]

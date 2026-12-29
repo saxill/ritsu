@@ -35,10 +35,11 @@ const WINDOWS: &[(&str, &[&str])] = &[
     (
         "ntdll",
         &[
-            "NtCreateFile", "NtReadFile", "NtWriteFile", "RtlCaptureContext", "RtlLookupFunctionEntry", "RtlNtStatusToDosError",
+            "NtCreateFile", "NtQueryVolumeInformationFile", "NtReadFile", "NtWriteFile", "RtlCaptureContext", "RtlLookupFunctionEntry", "RtlNtStatusToDosError",
             "RtlVirtualUnwind", "__C_specific_handler",
         ],
     ),
+    ("api-ms-win-core-synch-l1-2-0", &["WaitOnAddress", "WakeByAddressAll", "WakeByAddressSingle"]),
     ("msvcrt", &["floor", "fmod", "memcmp", "memcpy", "memmove", "memset", "strlen"]),
 ];
 

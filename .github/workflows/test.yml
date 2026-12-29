@@ -25,5 +25,9 @@ jobs:
       - run: rustup target add ${{ matrix.targets }}
       - run: cargo test --release --no-fail-fast
       - name: random programs
-        if: runner.os != 'Windows'
-        run: python3 tests/fuzz/fuzz.py target/release/ritsu fuzz-out 60 1
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: |
+          exe=target/release/ritsu
+          if [ "$RUNNER_OS" = Windows ]; then exe=$exe.exe; fi
+          python3 tests/fuzz/fuzz.py "$exe" fuzz-out 60 1
