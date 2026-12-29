@@ -31,3 +31,53 @@ jobs:
           exe=target/release/ritsu
           if [ "$RUNNER_OS" = Windows ]; then exe=$exe.exe; fi
           python3 tests/fuzz/fuzz.py "$exe" fuzz-out 60 1
+
+  # Programs built on a Mac with "--for" have to run on the other systems.
+  build-on-mac:
+    runs-on: macos-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup update stable && rustup default stable
+      - run: rustup target add x86_64-unknown-linux-musl x86_64-pc-windows-gnu
+      - run: cargo build --release
+      - run: |
+          mkdir -p made
+          for source in tests/programs/*.rit; do
+            name=$(basename "$source" .rit)
+            cp "tests/programs/$name.out" made/
+            target/release/ritsu build "$source" --for linux -o "made/$name-linux"
+            target/release/ritsu build "$source" --for windows -o "made/$name.exe"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: made
+          path: made
+          retention-days: 1
+
+  run-elsewhere:
+    needs: build-on-mac
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: made
+          path: made
+      - shell: bash
+        run: |
+          cd made
+          chmod +x *-linux
+          count=0
+          for want in *.out; do
+            name=${want%.out}
+            if [ "$RUNNER_OS" = Windows ]; then program=./$name.exe; else program=./$name-linux; fi
+            "$program" > got.txt
+            cmp got.txt "$want"
+            count=$((count + 1))
+          done
+          echo "$count programs built on a Mac ran correctly"

@@ -7,7 +7,9 @@ Newest first. Every change to the language gets a line here.
 - `ritsu build app.rit --for linux` and `--for windows` make programs for those systems from this Mac, in about 0.1s. Each is one file that needs nothing else installed.
 - Names: `mac`, `mac-arm` (Apple Silicon), `linux`, `linux-arm`, `windows`. The two `arm` ones need extra Rust parts that are not installed here yet.
 - Programs no longer depend on this Mac's own processor or macOS version. Until now they only ran on macOS 26 or newer; now they are marked for macOS 10.13 and up, on any Intel Mac.
-- **Not tested yet:** no Linux or Windows program has been run, because there is no such computer here. Tests check only that the files are complete and need nothing unusual. `.github/workflows/test.yml` is ready to run everything on real machines.
+- Tested on real machines through GitHub: Linux (Intel and ARM), Windows, and an Apple Silicon Mac. Every test passes on all of them, and thousands of random programs matched Python on each.
+- Fixed on the way: Windows programs did not link with newer versions of Rust.
+- The code is in a private repository, github.com/saxill/ritsu. The tests run there on every upload.
 
 ## 2026-12-29: `define` became `group`, and quick groups
 
