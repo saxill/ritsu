@@ -25,6 +25,12 @@ def at(xs, i):
 def put(xs, i, v):
     if not -len(xs) <= i < len(xs): raise Stop
     xs[i] = v
+def shift(a, b, left):
+    if b < 0: raise Stop
+    return a >> b if not left else k(a << b if a else 0) if b < 200 or not a else k(2 ** 99)
+def steps_of(a, b, c):
+    if c == 0: raise Stop
+    return range(a, b, c)
 def pop(xs):
     if not xs: raise Stop
     return xs.pop()
@@ -56,7 +62,9 @@ class Gen:
         if ls and k < 0.76:
             x, i = r.choice(ls), self.num(s, d + 1); return f'{x}[{i[0]}]', f'at({x}, {i[1]})'
         if ls and k < 0.78: x = r.choice(ls); return f'{x}.pop()', f'pop({x})'
-        a, b = self.num(s, d + 1), self.num(s, d + 1); op = r.choice(['+', '+', '-', '-', '-', '*', '//', '%', '%', 'max', 'min', 'neg'])
+        a, b = self.num(s, d + 1), self.num(s, d + 1); op = r.choice(['+', '+', '-', '-', '-', '*', '//', '%', '%', 'max', 'min', 'neg', '&', '&', '|', '^', '<<', '>>', '>>', 'max3'])
+        if op in ('<<', '>>'): return f'({a[0]} {op} {b[0]})', f'shift({a[1]}, {b[1]}, {op == "<<"})'
+        if op == 'max3': c = self.num(s, d + 1); f = r.choice(['max', 'min']); return f'{f}({a[0]}, {b[0]}, {c[0]})', f'{f}({a[1]}, {b[1]}, {c[1]})'
         if op == 'neg': return f'(-{a[0]})', f'k(-{a[1]})'
         if op in ('max', 'min'): return f'{op}({a[0]}, {b[0]})', f'{op}({a[1]}, {b[1]})'
         if op == '//': return f'({a[0]} // {b[0]})', f'fd({a[1]}, {b[1]})'
@@ -124,7 +132,13 @@ class Gen:
             if r.random() < 0.5: self.put(ind, 'else:'); self.block(dict(s), ind + 1, r.randrange(1, 3), loop); self.put(ind + 1, 'print(2)', 'out(2)')
         elif k < 21 and ind < 5:
             v = self.name('i'); a = self.near(s) if r.random() < 0.4 else ('0', '0'); b = self.near(s)
-            self.put(ind, f'for {v} in range({a[0]}, {b[0]}):', f'for {v} in range({a[1]}, {b[1]}):')
+            c = self.near(s) if r.random() < 0.3 else (r.choice(['1', '2', '3', '-1', '-1', '-2']),) * 2
+            if not re.search('[a-z]', c[0]) and c[0] not in ('2', '3', '-1', '-2'): c = ('1', '1')
+            if r.random() < 0.5: self.put(ind, f'for {v} in range({a[0]}, {b[0]}):', f'for {v} in range({a[1]}, {b[1]}):')
+            elif c[0][0] == '-' and ls and r.random() < 0.7:
+                x = r.choice(ls); lo = r.choice(['-1', '-1', '0', '-2']); self.put(ind, f'for {v} in range(len({x}) - 1, {lo}, {c[0]}):')
+                self.put(ind + 1, f'if len(steps) % 3 > 0: print({x}[{v}])', f'if len(steps) % 3 > 0: out(at({x}, {v}))')
+            else: self.put(ind, f'for {v} in range({b[0]}, {a[0]}, {c[0]}):' if c[0][0] == '-' else f'for {v} in range({a[0]}, {b[0]}, {c[0]}):', f'for {v} in steps_of({b[1]}, {a[1]}, {c[1]}):' if c[0][0] == '-' else f'for {v} in steps_of({a[1]}, {b[1]}, {c[1]}):')
             self.put(ind + 1, 'steps.add(1)', 'steps.append(1)'); self.put(ind + 1, f'if len(steps) > {STEPS}:'); self.put(ind + 2, 'break')
             t = dict(s); t[v] = 'loop'; self.block(t, ind + 1, r.randrange(1, 5), True)
         elif k == 21 and r.random() < 0.6 and ind < 5:

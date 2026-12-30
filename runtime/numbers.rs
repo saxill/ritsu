@@ -20,6 +20,27 @@ pub extern "C" fn rt_int_power(a: i64, power: i64, line: i64) -> i64 {
     made.unwrap_or_else(|| rt_fail_overflow(line))
 }
 
+/// How many numbers range(start, end, step) gives.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_range_len(start: i64, end: i64, step: i64, line: i64) -> i64 {
+    if step == 0 {
+        fail(line, "\"range\" never ends with a step of 0");
+    }
+    let away = if step > 0 { i128::from(end) - i128::from(start) } else { i128::from(start) - i128::from(end) };
+    let step = i128::from(step).abs();
+    ((away.max(0) + step - 1) / step).min(i64::MAX.into()) as i64
+}
+
+/// a, b = xs: gives the position of the first one, if there are as many as names.
+#[unsafe(no_mangle)]
+pub extern "C" fn rt_unpack(len: i64, names: i64, line: i64) -> i64 {
+    if len != names {
+        let values = if len == 1 { "value" } else { "values" };
+        fail(line, format!("there are {names} names here, but the list has {len} {values}"));
+    }
+    0
+}
+
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_float_power(a: f64, power: f64, line: i64) -> f64 {
     if a == 0.0 && power < 0.0 {

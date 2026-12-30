@@ -71,16 +71,24 @@ class Gen:
             # To JSON and back.
             a = self.expr(scope, ty, d + 1); return f'(({a[0]} -> str) -> {ty})', f'c({a[1]})'
         if ty == 'int':
-            k = r.randrange(4) if d < 3 else 0
+            k = r.randrange(7) if d < 3 else 0
             if k == 1:
                 a = self.expr(scope, r.choice(['list[str]', 'str', 'list[P]']), d + 1); return f'len({a[0]})', f'len({a[1]})'
             if k == 2:
                 a = self.expr(scope, 'P', d + 1); return f'{self.wrap(a[0])}.n', f'{a[1]}.n'
             if k == 3:
                 a, b = self.expr(scope, 'int', d + 1), self.expr(scope, 'int', d + 1); return f'({a[0]} + {b[0]})', f'({a[1]} + {b[1]})'
+            if k == 4:
+                a, b = self.expr(scope, 'int', d + 1), self.expr(scope, 'int', d + 1); o = r.choice('&|^'); return f'({a[0]} {o} {b[0]})', f'({a[1]} {o} {b[1]})'
+            if k == 5:
+                a, n = self.expr(scope, 'int', d + 1), r.randrange(70); o = f'>> {n}' if r.random() < 0.5 else f'& 255) << {n % 9}'
+                return (f'(({a[0]} {o})', f'(({a[1]} {o})') if '&' in o else (f'({a[0]} {o})', f'({a[1]} {o})')
+            if k == 6:
+                three = [self.expr(scope, 'int', d + 1) for _ in range(3)]; f = r.choice(['max', 'min'])
+                return tuple(f'{f}({", ".join(t[i] for t in three)})' for i in (0, 1))
             n = str(r.randrange(9)); return n, n
         if ty == 'str':
-            k = r.randrange(6) if d < 3 else 0
+            k = r.randrange(7) if d < 3 else 0
             if k in (1, 2):
                 a, b = self.expr(scope, 'str', d + 1), self.expr(scope, 'str', d + 1); return f'({a[0]} + {b[0]})', f'({a[1]} + {b[1]})'
             if k == 3:
@@ -89,6 +97,8 @@ class Gen:
                 a = self.expr(scope, 'int', d + 1); return f'({a[0]} -> str)', f'str({a[1]})'
             if k == 5:
                 a = self.expr(scope, 'list[str]', d + 1); return f'{a[0]}.join("-")', f'"-".join({a[1]})'
+            if k == 6:
+                a = self.expr(scope, 'str', d + 1); return f'reverse({a[0]})', f'({a[1]})[::-1]'
             s = r.choice(['"a"', '"bc"', '""', '"xyz"']); return s, s
         if ty == 'P':
             if d < 3 and self.funcs is not None and r.random() < 0.35:
@@ -124,6 +134,9 @@ class Gen:
         if self.r.random() < 0.3:
             x, xs = self.expr(scope, 'str', 2), self.expr(scope, 'list[str]', 2)
             return f'{x[0]} in {xs[0]} or {a[0]} == {b[0]}', f'{x[1]} in {xs[1]} or {a[1]} == {b[1]}'
+        if self.r.random() < 0.2:
+            x, y, z = [self.expr(scope, 'int', 3) for _ in range(3)]; o, u = [self.r.choice(['<', '<=', '==', '>']) for _ in range(2)]
+            if '(' not in y[0]: return f'{x[0]} {o} {y[0]} {u} {z[0]}', f'{x[1]} {o} {y[1]} {u} {z[1]}'
         return f'{a[0]} == {b[0]}', f'{a[1]} == {b[1]}'
 
     def put(self, ind, a, b):
@@ -135,7 +148,7 @@ class Gen:
             self.stmt(scope, ind, loop, ret, fixed)
 
     def stmt(self, scope, ind, loop, ret, fixed):
-        r, k = self.r, self.r.randrange(24)
+        r, k = self.r, self.r.randrange(28)
         own = {n: t for n, t in scope.items() if n not in self.frozen}
         free = {n: t for n, t in own.items() if n not in fixed}
         if k < 3:
@@ -216,6 +229,33 @@ class Gen:
             self.put(ind, 'parallel:', 'if True:')
             for v, ty, a in lines: self.put(ind + 1, f'{v} = {a[0]}', f'{v} = c({a[1]})')
             scope.update((v, ty) for v, ty, _ in lines)
+
+        elif k == 24 and own:
+            names = r.sample(list(own), min(len(own), r.randrange(1, 4))); values = [self.expr(scope, scope[n]) for n in names]
+            if len(names) > 1: self.put(ind, f'{", ".join(names)} = {", ".join(a for a, _ in values)}', f'{", ".join(names)} = {", ".join(f"c({b})" for _, b in values)}')
+        elif k == 25:
+            ty = r.choice(['list[str]', 'list[P]', 'list[list[str]]']); v = self.pick(free, ty)
+            if v and r.random() < 0.6: self.put(ind, f'if len({v}) > 1: {v}[0], {v}[1] = {v}[1], {v}[0]', f'if len({v}) > 1: {v}[0], {v}[1] = {v}[1], {v}[0]')
+            elif v:
+                a, b = self.name(), self.name(); scope[a] = scope[b] = ty[5:-1]; x, y = [self.expr(scope, ty[5:-1], 2) for _ in range(2)]
+                del scope[a], scope[b]
+                if a in x[0] + y[0] or b in x[0] + y[0]: return
+                self.put(ind, f'{a}, {b} = [{x[0]}, {y[0]}]', f'{a}, {b} = c({x[1]}), c({y[1]})'); scope[a] = scope[b] = ty[5:-1]
+        elif k in (26, 27) and ind < 3:
+            i, v, inner = self.name(), self.pick(scope, r.choice(['list[str]', 'list[P]', 'list[list[str]]'])), dict(scope)
+            down = v and r.random() < 0.6
+            step = r.choice([-1, -1, -2, 3]) if down else r.choice([-3, -2, -1, 1, 2, 5])
+            over = f'range(len({v}) - 1, -1, {step})' if down else f'range({r.randrange(-9, 10)}, {r.randrange(-9, 10)}, {step})'
+            word = r.choice(['', 'parallel ']) if self.inside < 2 and not loop else ''
+            self.put(ind, f'{word}for {i} in {over}:', f'for {i} in {over}:'); inner[i] = 'int'
+            outside = self.frozen
+            if down: self.frozen = outside | {v}
+            if word: self.frozen = set(scope); self.inside += 1
+            if down: self.put(ind + 1, f'print({i}, {v}[{i}])', f'out({i}, {v}[{i}])')
+            else: self.put(ind + 1, f'print({i})', f'out({i})')
+            # Changing the list here could make a later position wrong.
+            self.block(inner, ind + 1, r.randrange(3), 'round' if word else True, None if word else ret, fixed)
+            self.frozen = outside; self.inside -= bool(word)
 
     def rounds(self, scope, ind, own):
         """A "parallel for". What its rounds add to only gets that once all are done."""

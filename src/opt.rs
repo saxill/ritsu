@@ -204,6 +204,16 @@ impl Known {
                 }
                 fact
             }
+            BinOp::BitAnd if a.low >= 0 || b.low >= 0 => {
+                // It has no bits that the one without a minus doesn't have.
+                let (mut fact, other) = if a.low >= 0 { (a.clone(), b) } else { (b.clone(), a) };
+                if other.low >= 0 {
+                    fact.and(other);
+                }
+                Fact { low: 0, ..fact }
+            }
+            // Shifting by less than 0 stops the program.
+            BinOp::Right if a.low >= 0 => Fact { low: 0, ..a.clone() },
             BinOp::FloorDiv if b.low >= 0 && a.low >= 0 => Fact { low: 0, high: a.high / b.low.max(1), below: a.below.clone() },
             _ => Fact::any(),
         }
@@ -475,12 +485,23 @@ impl Optimizer<'_> {
                 }
                 return Some(top);
             }
-            StmtKind::Range { slot, start, end, body } => {
+            StmtKind::Range { slot, start, end, step, body } => {
                 self.expr(start, &mut known);
                 self.expr(end, &mut known);
-                let either_pops = start.pops() || end.pops();
-                let (first, last) = if either_pops { (Fact::any(), Fact::any()) } else { (known.fact(start), known.fact(end)) };
-                known.0.insert(*slot, Fact { low: first.low, ..last.plus(-1) }.fitted());
+                step.iter_mut().for_each(|step| self.expr(step, &mut known));
+                let any_pops = start.pops() || end.pops() || step.as_ref().is_some_and(Expr::pops);
+                let of = |e: &Expr| if any_pops { Fact::any() } else { known.fact(e) };
+                let (first, last) = (of(start), of(end));
+                let step = step.as_ref().map_or(Fact::between(1, 1), of);
+                // A step of 0 stops the program before the first time round.
+                let inside = if step.low >= 0 {
+                    Fact { low: first.low, ..last.plus(-1) }
+                } else if step.high <= 0 {
+                    Fact { low: last.low + 1, ..first }
+                } else {
+                    Fact::any()
+                };
+                known.0.insert(*slot, inside.fitted());
                 // The loop sets the counter itself each time, so what the body
                 // does to it does not matter, but what it does to lists does.
                 let counter = known.0[slot].clone();

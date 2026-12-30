@@ -227,7 +227,7 @@ print(time)
 ---
 from os import path
 => 1
-!! line 1: write "import os", and use what is in it as os.name
+!! line 1: there is no "os" to import; file, env, args, run and exit are built in
 ---
 x = {"a": {"b": [1, 2]}}
 x["a"]["b"].add(3)

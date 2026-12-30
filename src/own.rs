@@ -304,10 +304,11 @@ impl Flow<'_> {
                 live = self.around(&mut l.body, after, top, |_, live| live.retain(|slot| !slots.contains(slot)));
                 self.expr(&mut l.over, &mut live);
             }
-            StmtKind::Range { slot, start, end, body } => {
+            StmtKind::Range { slot, start, end, step, body } => {
                 live = self.around(body, after, after.clone(), |_, live| {
                     live.remove(slot);
                 });
+                step.iter_mut().for_each(|step| self.expr(step, &mut live));
                 self.expr(end, &mut live);
                 self.expr(start, &mut live);
             }

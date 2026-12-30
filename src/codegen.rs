@@ -45,6 +45,17 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_print_line", &[], None),
     ("rt_fail_divide", &[I], None),
     ("rt_fail_overflow", &[I], None),
+    ("rt_fail_shift", &[I], None),
+    ("rt_range_len", &[I, I, I, I], Some(I)),
+    ("rt_unpack", &[I, I, I], Some(I)),
+    ("rt_ord", &[I, I], Some(I)),
+    ("rt_chr", &[I, I], Some(I)),
+    ("rt_str_reverse", &[I], Some(I)),
+    ("rt_str_words", &[I], Some(I)),
+    ("rt_str_lines", &[I], Some(I)),
+    ("rt_str_is_digit", &[I], Some(B)),
+    ("rt_str_is_letter", &[I], Some(B)),
+    ("rt_str_is_space", &[I], Some(B)),
     ("rt_float_to_int", &[F, I], Some(I)),
     ("rt_float_mod", &[F, F], Some(F)),
     ("rt_float_floor_div", &[F, F], Some(F)),
@@ -1105,7 +1116,23 @@ impl Body<'_, '_, '_> {
                 }
                 self.builder.switch_to_block(after);
             }
-            StmtKind::Range { slot, start, end, body } => {
+            StmtKind::Range { slot, start, end, step: Some(step), body } => {
+                let [first, last, by] = [start, end, step].map(|part| self.look(part).word);
+                let line = self.number(step.line);
+                let rounds = self.call_runtime("rt_range_len", &[first, last, by, line]).unwrap();
+                let zero = self.number(0);
+                self.count(zero, rounds, is_small(body), |b, at, next, after| {
+                    // What goes over the edge here comes back when added.
+                    let far = match step.kind {
+                        ExprKind::Int(step) => b.builder.ins().imul_imm_s(at, step),
+                        _ => b.builder.ins().imul(at, by),
+                    };
+                    let value = b.builder.ins().iadd(first, far);
+                    b.put(*slot, value);
+                    b.loop_body(body, next, after);
+                });
+            }
+            StmtKind::Range { slot, start, end, step: None, body } => {
                 let start = self.look(start).word;
                 let end = self.look(end).word;
                 self.count(start, end, is_small(body), |b, at, next, after| {
@@ -1954,6 +1981,7 @@ impl Body<'_, '_, '_> {
             BinOp::Le => self.builder.ins().fcmp(FloatCC::LessThanOrEqual, a, b),
             BinOp::Gt => self.builder.ins().fcmp(FloatCC::GreaterThan, a, b),
             BinOp::Ge => self.builder.ins().fcmp(FloatCC::GreaterThanOrEqual, a, b),
+            _ => unreachable!("bits are only for ints"),
         }
     }
 
@@ -2001,6 +2029,26 @@ impl Body<'_, '_, '_> {
         }
     }
 
+    /// The machine only looks at the lowest 6 bits of `by`.
+    fn shift(&mut self, left: bool, a: Value, by: Value, line: usize) -> Value {
+        let negative = self.builder.ins().icmp_imm_s(IntCC::SignedLessThan, by, 0);
+        self.check(negative, "rt_fail_shift", line);
+        let most = self.number(63);
+        let near = self.builder.ins().umin(by, most);
+        if !left {
+            return self.builder.ins().sshr(a, near);
+        }
+        let result = self.builder.ins().ishl(a, near);
+        let back = self.builder.ins().sshr(result, near);
+        let lost = self.builder.ins().icmp(IntCC::NotEqual, back, a);
+        let far = self.builder.ins().icmp_imm_s(IntCC::SignedGreaterThan, by, 63);
+        let any = self.builder.ins().icmp_imm_s(IntCC::NotEqual, a, 0);
+        let gone = self.builder.ins().band(far, any);
+        let over = self.builder.ins().bor(lost, gone);
+        self.check(over, "rt_fail_overflow", line);
+        result
+    }
+
     /// Works on ints and on bools (for "==" and "!=").
     fn int_op(&mut self, op: BinOp, a: Value, b: Value, line: usize) -> Value {
         let compare = |cc| Some(cc);
@@ -2044,6 +2092,10 @@ impl Body<'_, '_, '_> {
                 let rest = self.builder.ins().isub(a, back);
                 self.round_down(b, Some(quotient), rest)
             }
+            BinOp::BitAnd => self.builder.ins().band(a, b),
+            BinOp::BitOr => self.builder.ins().bor(a, b),
+            BinOp::BitXor => self.builder.ins().bxor(a, b),
+            BinOp::Left | BinOp::Right => self.shift(op == BinOp::Left, a, b, line),
             _ => unreachable!("\"/\" always works on floats"),
         }
     }

@@ -149,6 +149,9 @@ fn find(import: &Named, folder: &Path, nearby: &[String], files: &Files) -> Resu
         return Ok(None);
     }
     if !nearby.contains(name) {
+        if let Some(instead) = instead(name) {
+            return err(*line, *col, format!("there is no \"{name}\" to import; {instead}")).short(format!("no {name}; {instead}"));
+        }
         let meant = closest(name, nearby.iter().map(String::as_str));
         return err(*line, *col, format!("there is no {name}.rit in this folder{}", did_you_mean(meant)))
             .short(format!("no {name}.rit{}", meant.map_or(String::new(), |meant| format!("; {meant}?"))));
@@ -157,6 +160,20 @@ fn find(import: &Named, folder: &Path, nearby: &[String], files: &Files) -> Resu
         Ok(text) => Ok(Some(File { name: name.clone(), text })),
         Err(e) => err(*line, *col, format!("could not read {name}.rit: {e}")),
     }
+}
+
+/// What does the work of something that Python programs import.
+pub fn instead(module: &str) -> Option<&'static str> {
+    Some(match module {
+        "os" | "sys" | "shutil" | "pathlib" | "subprocess" => "file, env, args, run and exit are built in",
+        "json" => "write (value -> str) to make JSON and (text -> type) to read it",
+        "requests" | "urllib" | "httpx" | "aiohttp" => "http.get and http.post are built in",
+        "datetime" => "time.now and time.text are built in",
+        "asyncio" | "threading" | "multiprocessing" | "concurrent" => "lines under \"parallel:\" run at the same time",
+        "typing" | "dataclasses" | "collections" | "enum" => "lists, dicts and groups are built in",
+        "anthropic" | "openai" => "agents are built in, like agent helper:",
+        _ => return None,
+    })
 }
 
 fn names_of(program: &Program) -> Names {

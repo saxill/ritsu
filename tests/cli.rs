@@ -110,7 +110,7 @@ const HABITS: &[(&str, &str)] = &[
     ("x = true\n", "write \"True\" instead of \"true\""),
     ("x = None\n", "there is no \"None\" in Ritsu"),
     ("x = 1;\n", "start a new line instead of using \";\""),
-    ("from os import path\n", "write \"import os\", and use what is in it as os.name"),
+    ("from os import path\n", "there is no \"os\" to import; file, env, args, run and exit are built in"),
     ("x = [1]\ndel x[0]\n", "use pop to take something out, like x.pop(1)"),
     ("raise ValueError\n", "use fail(\"what went wrong\") instead of \"raise\""),
     ("with open(\"a\") as f:\n    print(f)\n", "there is no \"with\"; file.read and file.write open and close files themselves"),
@@ -124,7 +124,6 @@ const HABITS: &[(&str, &str)] = &[
     ("xs = [1]\nprint(xs.len())\n", "use len(...) to count"),
     ("xs = [2, 1]\nxs.sort()\n", "write \"xs = sort(xs)\""),
     ("xs = [1]\nprint(xs.contains(1))\n", "write \"x in items\""),
-    ("func f():\n    pass\n", "there is no \"pass\"; a block needs a line that does something"),
     ("try:\n    x = 1\n", "a \"try\" needs an \"except why:\" below it, saying what to do then"),
     ("x = lambda y: y\n", "there is no \"lambda\"; write a func"),
     ("print(5.upper())\n", "an int has no \"upper\""),
@@ -133,7 +132,7 @@ const HABITS: &[(&str, &str)] = &[
     ("func f(c is strr):\n    return c\n", "there is no type called \"strr\". Did you mean \"str\"?"),
     ("x = \"a\nprint(x)\n", "this text is missing its closing quote"),
     ("func f(x is int) -> int\n    return x\n", "this line needs \":\" at the end"),
-    ("x = \"\"\"a\"\"\"\n", "put one quote on each side of text; for more lines, use \"\\n\" or put each line in its own quotes"),
+    ("x = \"\"\"a\n", "this text is missing its closing \"\"\""),
     ("serve weather\n", "write the tools in square brackets, like: serve [weather]"),
 ];
 

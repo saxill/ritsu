@@ -221,6 +221,60 @@ pub unsafe extern "C" fn rt_str_split(a: *const Str, by: *const Str, line: i64) 
     list_of(a.split(by).map(|part| new_text(part) as u64).collect())
 }
 
+/// split() without a text to split by: the words, whatever is between them.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_words(a: *const Str) -> *mut List {
+    list_of(unsafe { text(a) }.split_whitespace().map(|word| new_text(word) as u64).collect())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_lines(a: *const Str) -> *mut List {
+    list_of(unsafe { text(a) }.lines().map(|line| new_text(line) as u64).collect())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_reverse(a: *const Str) -> *mut Str {
+    new_text(&unsafe { text(a) }.chars().rev().collect::<String>())
+}
+
+/// Whether there is something, and all of it is like this.
+fn all_letters(text: &str, is: fn(char) -> bool) -> u8 {
+    u8::from(!text.is_empty() && text.chars().all(is))
+}
+
+/// Only 0 to 9, which are the digits that can be turned into an int.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_is_digit(a: *const Str) -> u8 {
+    all_letters(unsafe { text(a) }, |c| c.is_ascii_digit())
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_is_letter(a: *const Str) -> u8 {
+    all_letters(unsafe { text(a) }, char::is_alphabetic)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_is_space(a: *const Str) -> u8 {
+    all_letters(unsafe { text(a) }, char::is_whitespace)
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_ord(a: *const Str, line: i64) -> i64 {
+    let mut letters = unsafe { text(a) }.chars();
+    match (letters.next(), letters.next()) {
+        (Some(letter), None) => i64::from(u32::from(letter)),
+        _ => fail(line, format!("\"ord\" needs one letter, not a text of {}", unsafe { rt_str_len(a) })),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_chr(number: i64, line: i64) -> *mut Str {
+    match u32::try_from(number).ok().and_then(char::from_u32) {
+        Some(letter) => new_text(letter.encode_utf8(&mut [0; 4])),
+        None => fail(line, format!("there is no letter with the number {number}")),
+    }
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_str_replace(a: *const Str, from: *const Str, to: *const Str) -> *mut Str {
     unsafe { new_text(&text(a).replace(text(from), text(to))) }

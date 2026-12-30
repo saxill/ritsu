@@ -46,6 +46,8 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
     let path = ("path", Str);
     let mut found = match (module, name) {
         ("", "input") => made(&[("prompt", Str)], Str, "rt_input", true),
+        ("", "ord") => made(&[("letter", Str)], Int, "rt_ord", true),
+        ("", "chr") => made(&[("number", Int)], Str, "rt_chr", true),
         ("", "args") => made(&[], texts(), "rt_args", false),
         ("", "run") => {
             let done = Type::Group(vec![("status".into(), Int), ("out".into(), Str), ("err".into(), Str)]);

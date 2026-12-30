@@ -154,7 +154,27 @@ impl Checker<'_> {
             Some(_) if names.len() > 1 => {
                 return err(names[1].line, names[1].col, "\"range\" gives one number at a time, so this loop has one name");
             }
-            Some((start, end)) => {
+            Some((start, end, Some(step))) => {
+                // The rounds are counted, and each works out its own number.
+                let mut keep = |checker: &mut Self, called: &str, value: typed::Expr| {
+                    let slot = scope.add(&format!("range {}", scope.locals.len()), Type::Int);
+                    checker.before.push(typed::Stmt::new(TS::Assign(slot, value)));
+                    extra.push((called.into(), local(Type::Int, line, slot)));
+                    local(Type::Int, line, slot)
+                };
+                let step_line = step.line;
+                let [start, end, step] = [(".first", start), (".last", end), (".step", step)].map(|(called, value)| keep(self, called, value));
+                let made = |kind| typed::Expr { ty: Type::Int, line: step_line, kind, proof: Proof::default() };
+                let count = made(T::Runtime("rt_range_len", vec![start, end, step], true));
+                let far = expr(A::Binary(ast::BinOp::Mul, Box::new(name(".round")), Box::new(name(".step"))));
+                let number = expr(A::Binary(ast::BinOp::Add, Box::new(name(".first")), Box::new(far)));
+                inside.insert(0, stmt(S::Assign(names[0].name.clone(), number)));
+                let rounds = vec![ast::Named { name: ".round".into(), line, col }];
+                let numbers = expr(A::Call("range".into(), vec![name(".from"), name(".to")], None));
+                let given = vec![(".from".to_string(), Type::Int), (".to".to_string(), Type::Int)];
+                (typed::Over::Range(made(T::Int(0)), count), given, S::For(rounds, numbers, inside))
+            }
+            Some((start, end, None)) => {
                 let numbers = expr(A::Call("range".into(), vec![name(".from"), name(".to")], None));
                 let given = vec![(".from".to_string(), Type::Int), (".to".to_string(), Type::Int)];
                 (typed::Over::Range(start, end), given, S::For(first_name, numbers, inside))

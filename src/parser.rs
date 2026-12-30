@@ -7,8 +7,10 @@ use crate::lexer::{Piece, Tok, Token};
 /// Read the whole program. A line that can't be read is noted and skipped, so
 /// that all such lines are reported at once.
 pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
-    let mut p = Parser { tokens, at: 0, named_types: Vec::new(), errors: Vec::new() };
+    let mut p = Parser { tokens, at: 0, named_types: Vec::new(), before: Vec::new(), errors: Vec::new() };
     let mut program = Program::default();
+    // A text at the top says what the file is for.
+    p.about();
     while p.peek() != &Tok::End {
         if p.peek() == &Tok::Dedent {
             // Left over from a block that was skipped.
@@ -28,7 +30,7 @@ pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
         } else if p.peek() == &Tok::Sym("import") {
             p.import().map(|found| program.imports.extend(found))
         } else {
-            p.stmt().map(|s| program.main.push(s))
+            p.stmt_into(&mut program.main)
         };
         p.note(read);
     }
@@ -40,6 +42,8 @@ struct Parser {
     tokens: Vec<Token>,
     at: usize,
     named_types: Vec<(String, usize, usize)>,
+    /// Statements that come before the one being read.
+    before: Vec<Stmt>,
     errors: Vec<Error>,
 }
 
@@ -181,9 +185,7 @@ impl Parser {
         let name = self.name("a function name")?;
         let (params, defaults) = self.params()?;
         let returns = if self.eat("->") { Some(self.type_name()?) } else { None };
-        self.open_block()?;
-        let about = self.about();
-        let body = self.lines();
+        let (about, body) = if self.open_block()? { (self.about(), self.lines()) } else { (String::new(), self.one_line()?) };
         Ok(Func { name, is_tool, about, params, defaults, returns, body, line, col })
     }
 
@@ -241,7 +243,9 @@ impl Parser {
         let (line, col) = self.here();
         self.next();
         let name = self.name("a name for the agent")?;
-        self.open_block()?;
+        if !self.open_block()? {
+            return self.fail("start a new line after \":\"");
+        }
         let mut agent = Agent { name, about: self.about(), model: String::new(), tools: Vec::new(), line, col };
         let before = self.errors.len();
         let mut seen = Vec::new();
@@ -359,6 +363,10 @@ impl Parser {
             ("function" | "fn" | "fun", Some(Tok::Name(_))) => {
                 self.fail(format!("use \"func\" to start a function, not \"{word}\"")).short(format!("{word} -> func"))
             }
+            ("from", Some(Tok::Name(file))) if crate::files::instead(file).is_some() => {
+                let instead = crate::files::instead(file).unwrap();
+                self.fail(format!("there is no \"{file}\" to import; {instead}")).short(format!("no {file}; {instead}"))
+            }
             ("from", Some(Tok::Name(file))) => self
                 .fail(format!("write \"import {file}\", and use what is in it as {file}.name"))
                 .short(format!("from -> import {file}")),
@@ -368,11 +376,21 @@ impl Parser {
             ("serve", Some(Tok::Name(name))) => {
                 self.fail(format!("write the tools in square brackets, like: serve [{name}]")).short(format!("serve [{name}]"))
             }
-            ("print", Some(Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::Name(_))) => {
+            ("print", Some(Tok::Str(_) | Tok::Mixed(_) | Tok::Int(_) | Tok::Float(_) | Tok::Name(_))) => {
                 self.fail("put brackets around it, like print(\"a\")").short("print needs brackets")
             }
-            ("pass", Some(Tok::Newline)) => {
-                self.fail("there is no \"pass\"; a block needs a line that does something").short("no pass")
+            ("global" | "nonlocal", Some(Tok::Name(name))) => self
+                .fail(format!("a function can't change \"{name}\" outside it; take it as an input and return the new value"))
+                .short(format!("no {word}; return the new value")),
+            ("match" | "switch", Some(Tok::Name(_) | Tok::Str(_) | Tok::Int(_))) => {
+                self.fail(format!("use \"if\" and \"elif\" instead of \"{word}\"")).short(format!("{word} -> if, elif"))
+            }
+            ("async", Some(Tok::Sym(_) | Tok::Name(_))) => {
+                self.fail("leave out \"async\"; lines under \"parallel:\" run at the same time").short("no async; use parallel:")
+            }
+            ("await", Some(Tok::Name(_))) => self.fail("leave out \"await\"").short("drop await"),
+            ("yield", Some(Tok::Name(_) | Tok::Str(_) | Tok::Int(_) | Tok::Sym("(" | "[" | "{"))) => {
+                self.fail("there is no \"yield\"; put the values in a list and return that").short("no yield; return a list")
             }
             ("raise" | "throw", Some(Tok::Name(_) | Tok::Str(_) | Tok::Newline)) => {
                 self.fail(format!("use fail(\"what went wrong\") instead of \"{word}\"")).short(format!("{word} -> fail(\"...\")"))
@@ -447,33 +465,46 @@ impl Parser {
 
     /// A ":" followed by indented lines.
     fn block(&mut self) -> Result<Vec<Stmt>> {
-        self.open_block()?;
-        Ok(self.lines())
+        if self.open_block()? { Ok(self.lines()) } else { self.one_line() }
     }
 
-    /// The ":" and the step to the right after it.
-    fn open_block(&mut self) -> Result<()> {
+    /// What follows the ":" on the same line.
+    fn one_line(&mut self) -> Result<Vec<Stmt>> {
+        if matches!(self.peek(), Tok::Sym("if" | "for" | "while" | "try")) {
+            return self.fail("start a new line after \":\"");
+        }
+        let mut body = Vec::new();
+        self.stmt_into(&mut body)?;
+        Ok(body)
+    }
+
+    /// The ":" and the step to the right after it. False if the block is on the
+    /// same line.
+    fn open_block(&mut self) -> Result<bool> {
         match self.peek() {
+            Tok::Sym("{") => {
+                return self.fail("use \":\" and indented lines instead of \"{\"").short("{ -> : and indent");
+            }
             Tok::Newline => return self.fail("this line needs \":\" at the end").short("missing :"),
             Tok::Sym("=") => return self.fail("use \"==\" to compare").short("= -> =="),
             _ => self.expect(":")?,
         }
         if self.peek() != &Tok::Newline {
-            return self.fail("start a new line after \":\"");
+            return Ok(false);
         }
         self.next();
         if self.peek() != &Tok::Indent {
             return self.fail("expected an indented line after \":\"");
         }
         self.next();
-        Ok(())
+        Ok(true)
     }
 
     /// The lines of a block, up to where it ends.
     fn lines(&mut self) -> Vec<Stmt> {
         let mut body = Vec::new();
         while !matches!(self.peek(), Tok::Dedent | Tok::End) {
-            let read = self.stmt().map(|s| body.push(s));
+            let read = self.stmt_into(&mut body);
             self.note(read);
         }
         if self.peek() == &Tok::Dedent {
@@ -491,6 +522,22 @@ impl Parser {
             Tok::End | Tok::Dedent => Ok(()),
             _ => self.fail("expected the line to end here"),
         }
+    }
+
+    /// Read a statement and put it at the end of `body`.
+    fn stmt_into(&mut self, body: &mut Vec<Stmt>) -> Result<()> {
+        let next = self.tokens.get(self.at + 1).map(|t| &t.tok);
+        if let (Tok::Name(word), Some(Tok::Newline)) = (self.peek(), next) {
+            if word == "pass" {
+                self.next();
+                return self.end_line();
+            }
+        }
+        self.before.clear();
+        let stmt = self.stmt()?;
+        body.append(&mut self.before);
+        body.push(stmt);
+        Ok(())
     }
 
     fn stmt(&mut self) -> Result<Stmt> {
@@ -581,30 +628,95 @@ impl Parser {
         }
         let target = self.expr()?;
         let (line, col) = self.here();
-        let math = match self.peek() {
+        type Join = fn(Box<Expr>, Box<Expr>) -> ExprKind;
+        let math: Option<Join> = match self.peek() {
             Tok::Sym("=") => None,
-            Tok::Sym("+=") => Some(BinOp::Add),
-            Tok::Sym("-=") => Some(BinOp::Sub),
-            Tok::Sym("*=") => Some(BinOp::Mul),
-            Tok::Sym("/=") => Some(BinOp::Div),
-            Tok::Sym("%=") => Some(BinOp::Mod),
+            Tok::Sym("+=") => Some(|a, b| ExprKind::Binary(BinOp::Add, a, b)),
+            Tok::Sym("-=") => Some(|a, b| ExprKind::Binary(BinOp::Sub, a, b)),
+            Tok::Sym("*=") => Some(|a, b| ExprKind::Binary(BinOp::Mul, a, b)),
+            Tok::Sym("/=") => Some(|a, b| ExprKind::Binary(BinOp::Div, a, b)),
+            Tok::Sym("//=") => Some(|a, b| ExprKind::Binary(BinOp::FloorDiv, a, b)),
+            Tok::Sym("%=") => Some(|a, b| ExprKind::Binary(BinOp::Mod, a, b)),
+            Tok::Sym("**=") => Some(ExprKind::Power),
+            Tok::Sym("&=") => Some(|a, b| ExprKind::Binary(BinOp::BitAnd, a, b)),
+            Tok::Sym("|=") => Some(|a, b| ExprKind::Binary(BinOp::BitOr, a, b)),
+            Tok::Sym("^=") => Some(|a, b| ExprKind::Binary(BinOp::BitXor, a, b)),
+            Tok::Sym("<<=") => Some(|a, b| ExprKind::Binary(BinOp::Left, a, b)),
+            Tok::Sym(">>=") => Some(|a, b| ExprKind::Binary(BinOp::Right, a, b)),
+            Tok::Sym(",") => return self.together(target),
+            Tok::Sym(":") => {
+                let after = self.tokens.get(self.at + 2).map(|t| &t.tok);
+                let is_type = matches!(after, Some(Tok::Newline | Tok::Sym("=" | "[")));
+                if let (ExprKind::Name(name), Some(Tok::Name(ty)), true) = (&target.kind, self.tokens.get(self.at + 1).map(|t| &t.tok), is_type) {
+                    return self.fail(format!("write {name} is {ty}, not {name}: {ty}")).short(format!("{name}: {ty} -> {name} is {ty}"));
+                }
+                return Ok(StmtKind::Expr(target));
+            }
             _ => return Ok(StmtKind::Expr(target)),
         };
-        if !matches!(target.kind, ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..)) {
+        if !can_be_set(&target) {
             return self.fail("only a name, a field or an item can be given a value");
         }
         self.next();
         let mut value = self.expr()?;
-        if let Some(math) = math {
+        if let Some(join) = math {
             if has_call(&target) {
                 return err(line, col, "work out the place on its own line first, then change it");
             }
-            value = Expr { kind: ExprKind::Binary(math, Box::new(target.clone()), Box::new(value)), line, col };
+            value = Expr { kind: join(Box::new(target.clone()), Box::new(value)), line, col };
         }
-        Ok(match target.kind {
-            ExprKind::Name(name) => StmtKind::Assign(name, value),
-            _ => StmtKind::Set(target, value),
-        })
+        if self.peek() == &Tok::Sym("=") {
+            return self.fail("give one name a value at a time").short("one = per line");
+        }
+        Ok(set(target, value))
+    }
+
+    /// a, b = b, a or a, b = pair. All values are worked out before any name
+    /// gets one.
+    fn together(&mut self, first: Expr) -> Result<StmtKind> {
+        let (line, col) = self.here();
+        let mut targets = vec![first];
+        while self.eat(",") {
+            if self.peek() != &Tok::Sym("=") {
+                targets.push(self.expr()?);
+            }
+        }
+        if self.peek() != &Tok::Sym("=") {
+            return err(line, col, "expected the line to end here");
+        }
+        for target in &targets {
+            if !can_be_set(target) {
+                return err(target.line, target.col, "only a name, a field or an item can be given a value");
+            }
+            if has_call(target) {
+                return err(target.line, target.col, "work out the place on its own line first, then change it");
+            }
+        }
+        self.next();
+        let mut values = vec![self.expr()?];
+        while self.eat(",") {
+            values.push(self.expr()?);
+        }
+        let hidden = |i: usize| format!(".{line}.{col}.{i}");
+        let named = |i: usize| Expr { kind: ExprKind::Name(hidden(i)), line, col };
+        let made = |kind| Stmt { kind, line, col };
+        let count = targets.len();
+        if values.len() == 1 && count > 1 {
+            // The checker knows what ".0/2" is: the first of two.
+            self.before.push(made(StmtKind::Assign(hidden(0), values.pop().unwrap())));
+            values = (0..count).map(|i| Expr { kind: ExprKind::Field(Box::new(named(0)), format!(".{i}/{count}")), line, col }).collect();
+        } else if values.len() != count {
+            return err(line, col, format!("there are {count} names here, but {} values", values.len())).short(format!("{count} names, {} values", values.len()));
+        } else if !is_in_order(&targets, &values) {
+            for (i, value) in values.iter_mut().enumerate() {
+                let value = std::mem::replace(value, named(i));
+                self.before.push(made(StmtKind::Assign(hidden(i), value)));
+            }
+        }
+        let mut sets: Vec<Stmt> = targets.into_iter().zip(values).map(|(target, value)| made(set(target, value))).collect();
+        let last = sets.pop().unwrap();
+        self.before.append(&mut sets);
+        Ok(last.kind)
     }
 
     /// name in values, or two names: the position and the item, or a dict's key and value
@@ -701,7 +813,7 @@ impl Parser {
             converted = Some(to);
         }
         if let (Some(to), Tok::Sym(op)) = (converted, self.peek()) {
-            if !matches!(*op, ":" | ")" | "," | "]" | "}" | "=" | "+=" | "-=" | "*=" | "/=" | "%=" | "for" | "if" | "else") {
+            if !matches!(*op, ":" | ")" | "," | "]" | "}" | "=" | "+=" | "-=" | "*=" | "/=" | "//=" | "%=" | "**=" | "&=" | "|=" | "^=" | "<<=" | ">>=" | "for" | "if" | "else") {
                 let msg = format!("put brackets around the conversion, like (x -> {}) {op} 1", to.name());
                 return self.fail(msg);
             }
@@ -770,7 +882,7 @@ impl Parser {
     }
 
     fn comparison(&mut self) -> Result<Expr> {
-        let left = self.sum()?;
+        let left = self.bits(0)?;
         if self.peek() == &Tok::Sym("is") {
             return self.fail("to compare two values, use \"==\"").short("is -> ==");
         }
@@ -780,18 +892,47 @@ impl Parser {
             self.next();
         }
         if self.eat("in") {
-            let container = self.sum()?;
+            let container = self.bits(0)?;
             let found = Expr { kind: ExprKind::In(Box::new(left), Box::new(container)), line, col };
             return Ok(if negated { Expr { kind: ExprKind::Not(Box::new(found)), line, col } } else { found });
         }
-        let Some(op) = self.comparison_op() else { return Ok(left) };
-        let (line, col) = self.here();
-        self.next();
-        let right = self.sum()?;
-        if self.comparison_op().is_some() {
-            return self.fail("compare two things at a time, joined with \"and\"");
+        let mut left = left;
+        let mut all: Option<Expr> = None;
+        while let Some(op) = self.comparison_op() {
+            let (line, col) = self.here();
+            self.next();
+            let right = self.bits(0)?;
+            // 0 < x < 10 is 0 < x and x < 10.
+            if self.comparison_op().is_some() && has_call(&right) {
+                return self.fail("compare two things at a time, joined with \"and\"");
+            }
+            let one = Expr { kind: ExprKind::Binary(op, Box::new(left), Box::new(right.clone())), line, col };
+            all = Some(match all {
+                Some(before) => Expr { kind: ExprKind::And(Box::new(before), Box::new(one)), line, col },
+                None => one,
+            });
+            left = right;
         }
-        Ok(Expr { kind: ExprKind::Binary(op, Box::new(left), Box::new(right)), line, col })
+        Ok(all.unwrap_or(left))
+    }
+
+    /// a | b, a ^ b, a & b, and a << b with a >> b, from loose to tight.
+    fn bits(&mut self, level: usize) -> Result<Expr> {
+        const LEVELS: [&[(&str, BinOp)]; 4] = [
+            &[("|", BinOp::BitOr)],
+            &[("^", BinOp::BitXor)],
+            &[("&", BinOp::BitAnd)],
+            &[("<<", BinOp::Left), (">>", BinOp::Right)],
+        ];
+        let Some(signs) = LEVELS.get(level) else { return self.sum() };
+        let mut left = self.bits(level + 1)?;
+        loop {
+            let (line, col) = self.here();
+            let Some((_, op)) = signs.iter().find(|(sign, _)| self.peek() == &Tok::Sym(sign)) else { return Ok(left) };
+            self.next();
+            let right = self.bits(level + 1)?;
+            left = Expr { kind: ExprKind::Binary(*op, Box::new(left), Box::new(right)), line, col };
+        }
     }
 
     fn sum(&mut self) -> Result<Expr> {
@@ -836,6 +977,11 @@ impl Parser {
             let inner = self.unary()?;
             return Ok(Expr { kind: ExprKind::Neg(Box::new(inner)), line, col });
         }
+        if self.eat("~") {
+            let inner = Box::new(self.unary()?);
+            let ones = Box::new(Expr { kind: ExprKind::Int(-1), line, col });
+            return Ok(Expr { kind: ExprKind::Binary(BinOp::BitXor, inner, ones), line, col });
+        }
         let base = self.postfix()?;
         let (line, col) = self.here();
         if !self.eat("**") {
@@ -869,10 +1015,16 @@ impl Parser {
                 let from = if self.peek() == &Tok::Sym(":") { None } else { Some(Box::new(self.expr()?)) };
                 let kind = if self.eat(":") {
                     let to = if matches!(self.peek(), Tok::Sym("]" | ":")) { None } else { Some(Box::new(self.expr()?)) };
-                    if self.peek() == &Tok::Sym(":") {
+                    let backwards = [":", "-"].map(Tok::Sym).into_iter().chain([Tok::Int(1), Tok::Sym("]")]);
+                    if from.is_none() && to.is_none() && self.tokens[self.at..].iter().map(|t| &t.tok).take(4).eq(&backwards.collect::<Vec<_>>()) {
+                        // xs[::-1]
+                        self.at += 3;
+                        ExprKind::Call("reverse".into(), vec![value], None)
+                    } else if self.peek() == &Tok::Sym(":") {
                         return self.fail("a part has a start and an end, like [1:3], and no step").short("no step in [a:b]");
+                    } else {
+                        ExprKind::Part(Box::new(value), from, to)
                     }
-                    ExprKind::Part(Box::new(value), from, to)
                 } else {
                     ExprKind::Index(Box::new(value), from.unwrap())
                 };
@@ -953,6 +1105,7 @@ impl Parser {
             }
             Tok::Str(text) => {
                 self.next();
+                self.one_text()?;
                 made(ExprKind::Str(text))
             }
             Tok::Sym("True") => {
@@ -1022,7 +1175,7 @@ impl Parser {
                         Piece::Code(tokens, look) => {
                             let end = tokens.last().map_or(col, |t| t.col);
                             let look = look.map_or(Ok(Look::default()), |look| read_look(&look, line, end + 1))?;
-                            let mut inner = Parser { tokens, at: 0, named_types: Vec::new(), errors: Vec::new() };
+                            let mut inner = Parser { tokens, at: 0, named_types: Vec::new(), before: Vec::new(), errors: Vec::new() };
                             let value = inner.expr()?;
                             if inner.peek() != &Tok::End {
                                 return inner.fail("expected \"}\" here");
@@ -1032,6 +1185,7 @@ impl Parser {
                         }
                     }
                 }
+                self.one_text()?;
                 made(ExprKind::Mixed(parts))
             }
             Tok::Name(name) if name == "lambda" && !matches!(self.tokens[self.at + 1].tok, Tok::Sym("=" | ")" | ",") | Tok::Newline) => {
@@ -1051,6 +1205,14 @@ impl Parser {
 }
 
 impl Parser {
+    /// Two texts next to each other are most often a forgotten comma.
+    fn one_text(&self) -> Result<()> {
+        if matches!(self.peek(), Tok::Str(_) | Tok::Mixed(_)) {
+            return self.fail("there are two texts in a row; put \",\" or \"+\" between them").short("two texts; add , or +");
+        }
+        Ok(())
+    }
+
     /// The rest of [item for x in items if cond], after the item.
     fn each(&mut self, key: Option<Expr>, item: Expr, end: &'static str) -> Result<ExprKind> {
         self.expect("for")?;
@@ -1133,4 +1295,27 @@ fn has_call(expr: &Expr) -> bool {
         ExprKind::Group(items) => items.iter().any(|(_, value)| has_call(value)),
         _ => false,
     }
+}
+
+fn can_be_set(expr: &Expr) -> bool {
+    matches!(expr.kind, ExprKind::Name(_) | ExprKind::Field(..) | ExprKind::Index(..))
+}
+
+fn set(target: Expr, value: Expr) -> StmtKind {
+    match target.kind {
+        ExprKind::Name(name) => StmtKind::Assign(name, value),
+        _ => StmtKind::Set(target, value),
+    }
+}
+
+/// Whether giving each name its value one after the other does the same as
+/// working out all values first. A value that can fail has to come before any
+/// name is changed, because an "except" can still read them.
+fn is_in_order(targets: &[Expr], values: &[Expr]) -> bool {
+    fn reads(expr: &Expr, targets: &[Expr]) -> bool {
+        let is_target = |name: &String| targets.iter().any(|t| matches!(&t.kind, ExprKind::Name(target) if target == name));
+        matches!(&expr.kind, ExprKind::Name(name) if is_target(name)) || expr.parts().into_iter().any(|part| reads(part, targets))
+    }
+    let only_names = targets.iter().all(|t| matches!(t.kind, ExprKind::Name(_)));
+    only_names && values.iter().enumerate().skip(1).all(|(i, value)| is_plain(value) && !reads(value, &targets[..i]))
 }

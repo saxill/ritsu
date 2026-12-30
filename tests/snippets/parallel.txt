@@ -459,8 +459,7 @@ print(1)
 xs = [1, 2, 3]
 parallel for x in xs:
     pass
-=> 1
-!! line 3: there is no "pass"; a block needs a line that does something
+=> 0
 ---
 parallel for i in range(3):
     x = i

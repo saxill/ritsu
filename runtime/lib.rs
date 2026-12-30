@@ -150,6 +150,11 @@ pub extern "C" fn rt_fail_overflow(line: i64) -> ! {
 }
 
 #[unsafe(no_mangle)]
+pub extern "C" fn rt_fail_shift(line: i64) -> ! {
+    fail(line, "bits can't be moved by less than 0 places")
+}
+
+#[unsafe(no_mangle)]
 pub extern "C" fn rt_float_to_int(value: f64, line: i64) -> i64 {
     // i64::MIN is exactly representable; i64::MAX rounds up to 2^63.
     if value >= i64::MIN as f64 && value < i64::MAX as f64 {

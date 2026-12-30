@@ -1,0 +1,263 @@
+text = """
+    Hello
+      there
+
+    you
+    """
+print(text, end="|\n")
+name = "Ada"
+print(f"""Dear {name},
+    {1 + 2} things
+  end""")
+print("""one line""", '''it's "fine"''', """a\tb \
+c""")
+x = [
+    """a
+    b""",
+    "c",
+]
+print(x)
+=> 0
+Hello
+  there
+
+you
+|
+Dear Ada,
+  3 things
+end
+one line it's "fine" a	b c
+["a\nb", "c"]
+---
+func f():
+    """
+    Says hello.
+    """
+    print("hi")
+f()
+=> 0
+hi
+---
+x = """never closed
+print(1)
+=> 1
+!! line 1: this text is missing its closing """
+---
+x = f"""a
+  {1 +}
+"""
+=> 1
+!! line 2: expected a value here
+---
+x = """a
+  \q
+"""
+=> 1
+!! line 2: "\q" means nothing inside text; to show a "\", write "\\"
+---
+x = f"""a
+  {y}
+b"""
+=> 1
+!! line 2: "y" doesn't exist
+---
+if True:
+    x = """a
+b
+  c"""
+    print(x)
+print("done")
+=> 0
+a
+b
+  c
+done
+---
+print("\u00e9\x41\U0001F600\r\0".is_letter(), len("\0a\r"), "\u00e9\x41\U0001F600")
+=> 0
+False 3 éA😀
+---
+print("\u00g9")
+=> 1
+!! line 1: "\u" needs the 4 digits of a letter's number, like "\u00e9"
+---
+print("\ud800")
+=> 1
+!! line 1: "\u" needs the 4 digits of a letter's number, like "\u00e9"
+---
+print("\x4")
+=> 1
+!! line 1: "\x" needs the 2 digits of a letter's number, like "\x41"
+---
+print("C:\dir")
+=> 1
+!! line 1: "\d" means nothing inside text; to show a "\", write "\\"
+---
+print(r"\d")
+=> 1
+!! line 1: leave out the "r", and write "\\" for each "\"
+---
+print(b"abc")
+=> 1
+!! line 1: leave out the "b"
+---
+if (n := 3) > 2:
+    print(n)
+=> 1
+!! line 1: give the name its value on a line of its own first
+---
+x = 3
+if x === 3: print("a")
+=> 1
+!! line 2: write "==" instead of "==="
+---
+if 3 <> 2: print("a")
+=> 1
+!! line 1: write "!=" instead of "<>"
+---
+f = x => x + 1
+=> 1
+!! line 1: there is no "=>"; write a func
+---
+@tool
+func f(): print(1)
+=> 1
+!! line 1: write "tool name(...)" instead of "@tool"
+---
+if 3 > 2 {
+    print(1)
+}
+=> 1
+!! line 1: use ":" and indented lines instead of "{"
+---
+x: int = 3
+=> 1
+!! line 1: write x is int, not x: int
+---
+global x
+=> 1
+!! line 1: a function can't change "x" outside it; take it as an input and return the new value
+---
+match 3:
+    1: print(1)
+=> 1
+!! line 1: use "if" and "elif" instead of "match"
+---
+async func f():
+    return
+=> 1
+!! line 1: leave out "async"; lines under "parallel:" run at the same time
+---
+func f() -> list[int]:
+    yield 3
+=> 1
+!! line 2: there is no "yield"; put the values in a list and return that
+---
+// note
+=> 1
+!! line 1: a note starts with "#"
+---
+/* note */
+=> 1
+!! line 1: a note starts with "#"
+---
+import os
+=> 1
+!! line 1: there is no "os" to import; file, env, args, run and exit are built in
+---
+import json
+=> 1
+!! line 1: there is no "json" to import; write (value -> str) to make JSON and (text -> type) to read it
+---
+import requests, sys
+=> 1
+!! line 1: there is no "requests" to import; http.get and http.post are built in
+---
+print(isinstance(3, int))
+=> 1
+!! line 1: the type of each value is known before the program runs, so there is nothing to ask
+---
+for a, b in zip([1], [2]): print(a, b)
+=> 1
+!! line 1: go through one with positions: for i, x in xs, and use ys[i] for the other
+---
+print(sorted([2, 1]))
+=> 1
+!! line 1: use "sort" instead of "sorted"
+---
+print(sqrt(2.0))
+=> 1
+!! line 1: use "math.sqrt" instead of "sqrt"
+---
+print("abc".isdigit())
+=> 1
+!! line 1: use "is_digit" instead of "isdigit"
+---
+print(" a ".rstrip())
+=> 1
+!! line 1: use "trim" instead of "rstrip"
+---
+xs = [1]
+ys = xs.copy()
+=> 1
+!! line 2: leave out "copy()"; b = a already gives b a value of its own
+---
+print(type(3))
+=> 1
+!! line 1: the type of each value is known before the program runs, so there is nothing to ask
+---
+func add(x is int): 
+    total += x
+=> 1
+!! line 2: "total" doesn't exist
+---
+print f"hi"
+=> 1
+!! line 1: put brackets around it, like print("a")
+---
+xs = [1, 2, 3]
+for i in range(0, 10, 2, 3): print(i)
+=> 1
+!! line 2: "range" takes an end, or a start and an end, and then a step
+---
+x = 5
+x: print(3)
+=> 1
+!! line 2: expected the line to end here
+---
+s = "a,b\n"
+if s.trim() == "a,b": s = "z"
+elif s == "q": s = "y"
+else: s = "w"
+print(s)
+=> 0
+z
+---
+try: x = [1][5]
+except why: print("no:", why)
+test "a": assert 1 == 1
+group A(x is int)
+=> 0
+no: position 5 is outside a list of 1
+---
+parallel: print(1)
+=> 0
+1
+---
+parallel for i in range(0, 10, 4): print(i)
+xs = [0] * 0
+parallel for i in range(10, 0, -3):
+    xs.add(i * i)
+print(xs)
+=> 0
+0
+4
+8
+[100, 49, 16, 1]
+---
+"""
+A program that says hello.
+"""
+print("hello")
+=> 0
+hello

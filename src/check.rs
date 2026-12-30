@@ -9,7 +9,7 @@ use crate::typed::{self, ExprKind as T, Proof, StmtKind as TS};
 
 pub const BUILT_IN: &[&str] = &[
     "print", "len", "max", "min", "sort", "reverse", "range", "env", "abs", "round", "sum", "any", "all", "input", "args", "run", "exit",
-    "fail",
+    "fail", "ord", "chr",
 ];
 
 /// Slots that certainly hold a value here. `None` means this point is never reached.
@@ -194,6 +194,11 @@ fn folded(mut value: typed::Expr) -> typed::Expr {
             (BinOp::Add, T::Int(a), T::Int(b)) => a.checked_add(*b).map(T::Int),
             (BinOp::Sub, T::Int(a), T::Int(b)) => a.checked_sub(*b).map(T::Int),
             (BinOp::Mul, T::Int(a), T::Int(b)) => a.checked_mul(*b).map(T::Int),
+            (BinOp::BitAnd, T::Int(a), T::Int(b)) => Some(T::Int(a & b)),
+            (BinOp::BitOr, T::Int(a), T::Int(b)) => Some(T::Int(a | b)),
+            (BinOp::BitXor, T::Int(a), T::Int(b)) => Some(T::Int(a ^ b)),
+            (BinOp::Left, T::Int(a), T::Int(b @ 0..63)) => Some(a << b).filter(|made| made >> b == *a).map(T::Int),
+            (BinOp::Right, T::Int(a), T::Int(b @ 0..)) => Some(T::Int(a >> b.min(&63))),
             (BinOp::Add, T::Float(a), T::Float(b)) => Some(T::Float(a + b)),
             (BinOp::Sub, T::Float(a), T::Float(b)) => Some(T::Float(a - b)),
             (BinOp::Mul, T::Float(a), T::Float(b)) => Some(T::Float(a * b)),
@@ -1224,26 +1229,27 @@ impl<'a> Checker<'a> {
             scope.ended.insert(name.clone(), "loop");
         }
         Ok(typed::Stmt::new(match (range, over, holder) {
-            (Some((start, end)), ..) => TS::Range { slot: slots[0].0, start, end, body },
+            (Some((start, end, step)), ..) => TS::Range { slot: slots[0].0, start, end, step, body },
             (_, Some(over), Some(holder)) => TS::For(typed::For { slots, over, holder, own_list: false, body }),
             _ => unreachable!("a loop goes through a range or a list"),
         }))
     }
 
-    /// range(end) or range(start, end)
-    fn range(&mut self, scope: &mut Scope, over: &ast::Expr) -> Result<Option<(typed::Expr, typed::Expr)>> {
+    /// range(end), range(start, end) or range(start, end, step)
+    #[allow(clippy::type_complexity)]
+    fn range(&mut self, scope: &mut Scope, over: &ast::Expr) -> Result<Option<(typed::Expr, typed::Expr, Option<typed::Expr>)>> {
         let A::Call(called, args, None) = &over.kind else { return Ok(None) };
         if called != "range" {
             return Ok(None);
         }
         let zero = ast::Expr { kind: A::Int(0), line: over.line, col: over.col };
-        let (start, end) = match args.as_slice() {
-            [end] => (&zero, end),
-            [start, end] => (start, end),
-            _ => return err(over.line, over.col, "\"range\" takes an end, or a start and an end"),
+        let parts = match args.as_slice() {
+            [end] => vec![&zero, end],
+            [_, _] | [_, _, _] => args.iter().collect(),
+            _ => return err(over.line, over.col, "\"range\" takes an end, or a start and an end, and then a step"),
         };
         let mut ends = Vec::new();
-        for part in [start, end] {
+        for part in parts {
             no_name(part)?;
             let value = self.value(scope, part)?;
             if value.ty != Type::Int {
@@ -1251,8 +1257,12 @@ impl<'a> Checker<'a> {
             }
             ends.push(value);
         }
+        let step = if ends.len() == 3 { ends.pop().map(folded) } else { None };
+        if let Some(typed::Expr { kind: T::Int(0), .. }) = step {
+            return err(args[2].line, args[2].col, "\"range\" never ends with a step of 0").short("step 0");
+        }
         let end = ends.pop().unwrap();
-        Ok(Some((ends.pop().unwrap(), end)))
+        Ok(Some((ends.pop().unwrap(), end, step)))
     }
 
     /// What a loop with this many names gives each time, and what it goes through.
@@ -1609,6 +1619,19 @@ impl<'a> Checker<'a> {
                     return err(line, col, format!("\"+\" joins text to text; {fix}"))
                         .short(format!("+: {}, {}; use f\"{{x}}\"", a.ty.name(), b.ty.name()));
                 }
+                if matches!(op, BinOp::BitAnd | BinOp::BitOr | BinOp::BitXor | BinOp::Left | BinOp::Right) {
+                    if a.ty != Type::Int || b.ty != Type::Int {
+                        let hint = match op {
+                            BinOp::BitAnd if a.ty == Type::Bool => "; write \"and\"",
+                            BinOp::BitOr if a.ty == Type::Bool => "; write \"or\"",
+                            BinOp::BitXor if a.ty == Type::Bool => "; write \"!=\"",
+                            _ => "",
+                        };
+                        return err(line, col, format!("\"{}\" needs two ints, not {} and {}{hint}", op.text(), a.ty.name(), b.ty.name()))
+                            .short(format!("{}: {}, {}{hint}", op.text(), a.ty.name(), b.ty.name()));
+                    }
+                    return made(Type::Int, T::Binary(op, Box::new(a), Box::new(b)));
+                }
                 let numbers = a.ty.is_number() && b.ty.is_number();
                 let fits = numbers || text && (op == BinOp::Add || order) || equality && (self.unify(&a.ty, &b.ty) || self.agree(&a.ty, &b.ty).is_some());
                 if !fits {
@@ -1666,6 +1689,9 @@ impl<'a> Checker<'a> {
                     }
                     if scope.broken.contains(name) {
                         return already_reported();
+                    }
+                    if let Some((msg, short)) = elsewhere(name) {
+                        return err(line, col, msg).short(short);
                     }
                     let known = self.by_name.keys().copied().chain(BUILT_IN.iter().copied());
                     let meant = closest(name, known.chain(self.records.keys().map(String::as_str)));
@@ -1739,6 +1765,9 @@ impl<'a> Checker<'a> {
                 let base = self.value(scope, base)?;
                 if matches!(field.as_str(), "length" | "len" | "size") && matches!(base.ty, Type::Str | Type::List(_) | Type::Dict(..)) {
                     return err(line, col, "use len(...) to count").short(format!(".{field} -> len(x)"));
+                }
+                if let Some((at, count)) = field.strip_prefix('.').and_then(|field| field.split_once('/')) {
+                    return self.nth(base, at.parse().unwrap(), count.parse().unwrap(), line, col);
                 }
                 let (index, ty) = self.field(&base.ty, field, line, col)?;
                 made(ty, T::Field(Box::new(base), index))
@@ -1849,6 +1878,36 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// One of the values in a, b = pair, where `count` names get one.
+    fn nth(&mut self, base: typed::Expr, at: usize, count: usize, line: usize, col: usize) -> Result<typed::Expr> {
+        let made = |ty, kind| typed::Expr { ty, line, kind, proof: Proof::default() };
+        let ty = self.resolve(&base.ty);
+        if let Type::List(of) = &ty {
+            let number = |n: usize| made(Type::Int, T::Int(n as i64));
+            // The first one makes sure that there are as many as names.
+            let place = match at {
+                0 => {
+                    // The parser put the list in a local.
+                    let T::Local { slot, .. } = base.kind else { unreachable!("values come from a local") };
+                    let len = made(Type::Int, T::Len(Box::new(local(ty.clone(), line, slot))));
+                    made(Type::Int, T::Runtime("rt_unpack", vec![len, number(count)], true))
+                }
+                _ => number(at),
+            };
+            return Ok(made((**of).clone(), T::Index(Box::new(base), Box::new(place))));
+        }
+        let Some(fields) = self.fields(&ty) else {
+            return err(line, col, format!("{count} names need a group or a list to take values from, not {}", ty.a()))
+                .short(format!("{count} names, got {}", ty.name()));
+        };
+        if fields.len() != count {
+            let values = if fields.len() == 1 { "value" } else { "values" };
+            return err(line, col, format!("there are {count} names here, but the group has {} {values}", fields.len()))
+                .short(format!("{count} names, {} {values}", fields.len()));
+        }
+        Ok(made(fields[at].1.clone(), T::Field(Box::new(base), at)))
+    }
+
     /// Match what a call was given with what it needs.
     #[allow(clippy::too_many_arguments)]
     fn inputs(
@@ -1942,8 +2001,19 @@ impl<'a> Checker<'a> {
             }
             return self.from_library(scope, name, &found, args, line, col);
         }
+        let mut args = args.to_vec();
+        let mut largest_first = false;
+        if let (true, Some(A::Given(word, value))) = (name == "sort", args.last().map(|last| last.kind.clone())) {
+            let last = args.pop().unwrap();
+            match (word.as_str(), &value.kind) {
+                ("reverse", A::Bool(on)) => largest_first = *on,
+                ("reverse", _) => return err(last.line, last.col, "\"reverse\" is True or False here, and nothing else"),
+                ("key", _) => return err(last.line, last.col, "use by=.field to say what to compare").short("key= -> by=.field"),
+                _ => return err(last.line, last.col, format!("\"sort\" has \"by\" and \"reverse\", but no \"{word}\"")),
+            }
+        }
         let mut values = Vec::new();
-        for arg in args {
+        for arg in &args {
             no_name(arg)?;
             values.push(self.value(scope, arg)?);
         }
@@ -1954,15 +2024,17 @@ impl<'a> Checker<'a> {
             return self.numbers(name, values, line, col);
         }
         let max = name == "max";
-        if matches!(name, "max" | "min") && values.len() == 2 && by.is_none() {
-            let b = values.pop().unwrap();
-            let a = values.pop().unwrap();
-            if !a.ty.is_number() || !b.ty.is_number() {
-                return err(line, col, format!("\"{name}\" needs two numbers or a list, not {} and {}", a.ty.name(), b.ty.name()));
+        if matches!(name, "max" | "min") && values.len() >= 2 && by.is_none() {
+            if let Some(other) = values.iter().find(|value| !value.ty.is_number()) {
+                let what = if values.len() == 2 { format!("{} and {}", values[0].ty.name(), values[1].ty.name()) } else { other.ty.a() };
+                return err(line, col, format!("\"{name}\" needs numbers or a list, not {what}"));
             }
-            let ty = if a.ty == b.ty { a.ty.clone() } else { Type::Float };
-            let (a, b) = (Box::new(widen(a, &ty)), Box::new(widen(b, &ty)));
-            return made(ty, T::Pick { max, a, b });
+            let ty = if values.iter().all(|value| value.ty == Type::Int) { Type::Int } else { Type::Float };
+            let picked = values.into_iter().map(|value| widen(value, &ty)).reduce(|a, b| {
+                let kind = T::Pick { max, a: Box::new(a), b: Box::new(b) };
+                typed::Expr { ty: ty.clone(), line, kind, proof: Proof::default() }
+            });
+            return Ok(picked.unwrap());
         }
         if let ("env", [value]) = (name, values.as_slice()) {
             if value.ty != Type::Str {
@@ -1974,6 +2046,9 @@ impl<'a> Checker<'a> {
             return err(line, col, format!("\"{name}\" takes 1 input, not {}", args.len()));
         };
         let value = values.pop().unwrap();
+        if name == "reverse" && value.ty == Type::Str {
+            return made(Type::Str, T::Runtime("rt_str_reverse", vec![value], false));
+        }
         if name == "len" && value.ty == Type::Str {
             return made(Type::Int, T::Runtime("rt_str_len", vec![value], false));
         }
@@ -2006,7 +2081,15 @@ impl<'a> Checker<'a> {
             other => return err(line, col, format!("\"{name}\" can't compare {}", other.a())),
         }
         if name == "sort" {
-            return made(list.ty.clone(), T::Sort(list, field));
+            let ty = list.ty.clone();
+            let turned = |list| Box::new(typed::Expr { ty: ty.clone(), line, kind: T::Rearrange(list, "rt_list_reverse"), proof: Proof::default() });
+            if !largest_first {
+                return made(ty, T::Sort(list, field));
+            }
+            // Turned round before as well, so that equal things keep their order.
+            let list = if matches!((&compared, field), (Type::Float, _) | (_, Some(_))) { turned(list) } else { list };
+            let sorted = typed::Expr { ty: ty.clone(), line, kind: T::Sort(list, field), proof: Proof::default() };
+            return Ok(*turned(Box::new(sorted)));
         }
         made(*of, T::Best { list, field, by: if max { typed::Best::Largest } else { typed::Best::Smallest } })
     }
@@ -2070,6 +2153,13 @@ impl<'a> Checker<'a> {
             "strip" => Some("trim"),
             "startswith" => Some("starts_with"),
             "endswith" => Some("ends_with"),
+            "lstrip" | "rstrip" => Some("trim"),
+            "splitlines" => Some("lines"),
+            "isdigit" | "isnumeric" | "isdecimal" => Some("is_digit"),
+            "isalpha" => Some("is_letter"),
+            "isspace" => Some("is_space"),
+            "toUpperCase" => Some("upper"),
+            "toLowerCase" => Some("lower"),
             _ => None,
         };
         if let Some(better) = better {
@@ -2100,6 +2190,10 @@ impl<'a> Checker<'a> {
             "items" if args.is_empty() => {
                 let msg = format!("leave out \"items()\"; two names give the key and the value: for key, value in {list}");
                 return err(line, col, msg).short(format!("no items(); for k, v in {list}"));
+            }
+            "zfill" => return err(line, col, "write it like f\"{n:05}\"").short(".zfill(5) -> f\"{n:05}\""),
+            "copy" if args.is_empty() => {
+                return err(line, col, "leave out \"copy()\"; b = a already gives b a value of its own").short("drop .copy()");
             }
             "format" => return err(line, col, "put values inside text like f\"Hi {name}\"").short(".format -> f\"{x}\""),
             _ => {}
@@ -2147,6 +2241,11 @@ impl<'a> Checker<'a> {
             (Type::Str, "upper") => (0, Type::Str, "rt_str_upper", false),
             (Type::Str, "lower") => (0, Type::Str, "rt_str_lower", false),
             (Type::Str, "trim") => (0, Type::Str, "rt_str_trim", false),
+            (Type::Str, "lines") => (0, texts, "rt_str_lines", false),
+            (Type::Str, "is_digit") => (0, Type::Bool, "rt_str_is_digit", false),
+            (Type::Str, "is_letter") => (0, Type::Bool, "rt_str_is_letter", false),
+            (Type::Str, "is_space") => (0, Type::Bool, "rt_str_is_space", false),
+            (Type::Str, "split") if args.is_empty() => (0, texts, "rt_str_words", false),
             (Type::Str, "split") => (1, texts, "rt_str_split", true),
             (Type::Str, "replace") => (2, Type::Str, "rt_str_replace", false),
             (Type::Str, "starts_with") => (1, Type::Bool, "rt_str_starts_with", false),
@@ -2156,7 +2255,10 @@ impl<'a> Checker<'a> {
             (Type::List(of), "join") if **of == Type::Str => (1, Type::Str, "rt_list_join", false),
             (ty, _) => {
                 let has: &[&str] = match ty {
-                    Type::Str => &["upper", "lower", "trim", "split", "replace", "starts_with", "ends_with", "find", "count"],
+                    Type::Str => &[
+                        "upper", "lower", "trim", "split", "lines", "replace", "starts_with", "ends_with", "find", "count", "is_digit", "is_letter",
+                        "is_space",
+                    ],
                     Type::List(_) => &["add", "insert", "pop", "join", "find", "count"],
                     _ => &[],
                 };
@@ -2504,6 +2606,36 @@ impl Checker<'_> {
 /// The description of a type, for a runtime function that needs it.
 fn kind(ty: &Type) -> typed::Expr {
     typed::Expr { ty: Type::Int, line: 0, kind: T::Kind(ty.clone()), proof: Proof::default() }
+}
+
+/// What to write instead of a function that other languages have.
+fn elsewhere(name: &str) -> Option<(String, String)> {
+    let same = |new: &str| Some((format!("use \"{new}\" instead of \"{name}\""), format!("{name} -> {new}")));
+    let (msg, short) = match name {
+        "sorted" => return same("sort"),
+        "reversed" => return same("reverse"),
+        "printf" | "println" | "echo" | "puts" => return same("print"),
+        "quit" => return same("exit"),
+        "sleep" => return same("time.sleep"),
+        "randint" => return same("random.int"),
+        "sqrt" | "floor" | "ceil" | "sin" | "cos" | "tan" | "atan2" | "log" | "log2" | "log10" | "exp" => return same(&format!("math.{name}")),
+        "enumerate" => ("two names in a loop give the position too: for i, x in items", "enumerate -> for i, x in items"),
+        "zip" => ("go through one with positions: for i, x in xs, and use ys[i] for the other", "zip -> for i, x in xs; ys[i]"),
+        "type" | "isinstance" => ("the type of each value is known before the program runs, so there is nothing to ask", "types are fixed; drop it"),
+        "list" => ("make a list like [x for x in items]", "list(...) -> [x for x in ...]"),
+        "set" => ("there are no sets; use a dict, like {x: True for x in items}", "set -> {x: True for x in items}"),
+        "dict" => ("write a dict like {} or {\"a\": 1}", "dict(...) -> {...}"),
+        "tuple" => ("there are no tuples; use a group, like (x = 1, y = 2)", "tuple -> (x = 1, y = 2)"),
+        "map" => ("write [f(x) for x in items] instead of \"map\"", "map -> [f(x) for x in items]"),
+        "filter" => ("write [x for x in items if ...] instead of \"filter\"", "filter -> [x for x in items if ...]"),
+        "open" => ("use file.read(path) and file.write(path, text)", "open -> file.read(path), file.write(path, text)"),
+        "bool" => ("compare the value instead, like x != 0", "bool(x) -> x != 0"),
+        "pow" => ("write a ** b", "pow(a, b) -> a ** b"),
+        "divmod" => ("use // and %", "divmod -> // and %"),
+        "repr" => ("to turn a value into text, write (x -> str)", "repr(x) -> (x -> str)"),
+        _ => return None,
+    };
+    Some((msg.into(), short.into()))
 }
 
 /// An input that is only told apart by its place.

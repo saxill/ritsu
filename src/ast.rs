@@ -81,6 +81,13 @@ pub enum BinOp {
     Le,
     Gt,
     Ge,
+    BitAnd,
+    BitOr,
+    BitXor,
+    /// <<
+    Left,
+    /// >>
+    Right,
 }
 
 impl BinOp {
@@ -98,6 +105,11 @@ impl BinOp {
             BinOp::Le => "<=",
             BinOp::Gt => ">",
             BinOp::Ge => ">=",
+            BinOp::BitAnd => "&",
+            BinOp::BitOr => "|",
+            BinOp::BitXor => "^",
+            BinOp::Left => "<<",
+            BinOp::Right => ">>",
         }
     }
 }

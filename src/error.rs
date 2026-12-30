@@ -86,10 +86,11 @@ fn width(text: &str, col: usize) -> usize {
     let is_word = |c: &char| c.is_alphanumeric() || *c == '_';
     let found = match rest.first() {
         Some(c) if is_word(c) => rest.iter().take_while(|c| is_word(c)).count(),
+        Some(quote @ ('"' | '\'')) if rest.iter().take(3).filter(|c| *c == quote).count() == 3 => 3,
         Some(quote @ ('"' | '\'')) => rest.iter().skip(1).position(|c| c == quote).map_or(rest.len(), |end| end + 2),
         Some(_) => {
-            let two: String = rest.iter().take(2).collect();
-            if crate::lexer::is_sign(&two) { 2 } else { 1 }
+            let sign = |length: &usize| crate::lexer::is_sign(&rest.iter().take(*length).collect::<String>());
+            [3, 2].into_iter().find(sign).unwrap_or(1)
         }
         None => 1,
     };
