@@ -1896,6 +1896,9 @@ impl<'a> Checker<'a> {
             };
             return Ok(made((**of).clone(), T::Index(Box::new(base), Box::new(place))));
         }
+        if at > 0 && self.fields(&ty).is_none_or(|fields| fields.len() != count) {
+            return already_reported();
+        }
         let Some(fields) = self.fields(&ty) else {
             return err(line, col, format!("{count} names need a group or a list to take values from, not {}", ty.a()))
                 .short(format!("{count} names, got {}", ty.name()));

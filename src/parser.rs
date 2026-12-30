@@ -557,8 +557,7 @@ impl Parser {
             }
             Tok::Sym("for") => {
                 self.next();
-                let (names, over) = self.for_what(false)?;
-                let body = self.block()?;
+                let (names, over, body) = self.for_block()?;
                 return Ok(made(StmtKind::For(names, over, body)));
             }
             Tok::Sym("try") => {
@@ -585,8 +584,8 @@ impl Parser {
                     Tok::Sym("for") => {
                         self.next();
                         self.next();
-                        let (names, over) = self.for_what(false)?;
-                        return Ok(made(StmtKind::ParallelFor(names, over, self.block()?)));
+                        let (names, over, body) = self.for_block()?;
+                        return Ok(made(StmtKind::ParallelFor(names, over, body)));
                     }
                     _ => {}
                 }
@@ -719,26 +718,68 @@ impl Parser {
         Ok(last.kind)
     }
 
-    /// name in values, or two names: the position and the item, or a dict's key and value
-    /// `short` is for [x for x in values if ...], where the "if" is not part of the values.
-    fn for_what(&mut self, short: bool) -> Result<(Vec<Named>, Expr)> {
-        let mut names: Vec<Named> = Vec::new();
-        loop {
-            let (line, col) = self.here();
-            let name = self.name("a name for each item")?;
-            if names.iter().any(|n| n.name == name) {
+    /// The rest of a loop, after "for".
+    fn for_block(&mut self) -> Result<(Vec<Named>, Expr, Vec<Stmt>)> {
+        let (mut names, groups) = self.for_names()?;
+        let (line, col) = self.here();
+        self.expect("in")?;
+        let over = self.expr()?;
+        // Values that are taken apart get their names on the first lines inside.
+        let mut inside = Vec::new();
+        for (i, group) in groups {
+            let hidden = format!(".{line}.{col}.{i}");
+            for (at, named) in group.iter().enumerate() {
+                let Named { name, line, col } = named.clone();
+                let whole = Expr { kind: ExprKind::Name(hidden.clone()), line, col };
+                let value = Expr { kind: ExprKind::Field(Box::new(whole), format!(".{at}/{}", group.len())), line, col };
+                inside.push(Stmt { kind: StmtKind::Assign(name, value), line, col });
+            }
+            names.insert(i, Named { name: hidden, line, col });
+        }
+        inside.append(&mut self.block()?);
+        Ok((names, over, inside))
+    }
+
+    /// One name for each item, or two: the position and the item, or a dict's
+    /// key and value. Names in brackets take a value apart: for i, (x, y) in points.
+    /// So do three or more. Those come with their place among the others.
+    #[allow(clippy::type_complexity)]
+    fn for_names(&mut self) -> Result<(Vec<Named>, Vec<(usize, Vec<Named>)>)> {
+        let mut seen: Vec<String> = Vec::new();
+        let mut one = |p: &mut Self| {
+            let (line, col) = p.here();
+            let name = p.name("a name for each item")?;
+            if name != "_" && seen.contains(&name) {
                 return err(line, col, format!("\"{name}\" is here twice"));
             }
-            if names.len() == 2 {
-                return err(line, col, "a loop has one name, or two: for i, x in items");
+            seen.push(name.clone());
+            Ok(Named { name, line, col })
+        };
+        let (mut names, mut groups, mut count) = (Vec::new(), Vec::new(), 0);
+        loop {
+            if self.eat("(") {
+                let mut group = vec![one(self)?];
+                while self.eat(",") {
+                    group.push(one(self)?);
+                }
+                self.expect(")")?;
+                groups.push((count, group));
+            } else {
+                names.push(one(self)?);
             }
-            names.push(Named { name, line, col });
+            count += 1;
             if !self.eat(",") {
                 break;
             }
         }
-        self.expect("in")?;
-        Ok((names, if short { self.or()? } else { self.expr()? }))
+        if count > 2 {
+            if let Some((_, group)) = groups.first() {
+                let Named { line, col, .. } = group[0];
+                return err(line, col, "a loop has one name, or two: for i, x in items");
+            }
+            groups.push((0, std::mem::take(&mut names)));
+        }
+        Ok((names, groups))
     }
 
     fn try_rest(&mut self, line: usize, col: usize) -> Result<Stmt> {
@@ -1216,7 +1257,14 @@ impl Parser {
     /// The rest of [item for x in items if cond], after the item.
     fn each(&mut self, key: Option<Expr>, item: Expr, end: &'static str) -> Result<ExprKind> {
         self.expect("for")?;
-        let (names, over) = self.for_what(true)?;
+        let (line, col) = self.here();
+        let (names, groups) = self.for_names()?;
+        if !groups.is_empty() {
+            return err(line, col, "this form has one name, or two; use a loop to take values apart").short("one or two names; else use a loop");
+        }
+        self.expect("in")?;
+        // The "if" after it is not part of the values.
+        let over = self.or()?;
         let only = if self.eat("if") { Some(self.or()?) } else { None };
         if matches!(self.peek(), Tok::Sym("for" | "if")) {
             return self.fail("this form has one \"for\" and at most one \"if\"; use a loop for more").short("one for, one if; else use a loop");
