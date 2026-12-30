@@ -1,0 +1,21 @@
+func is_prime(n is int):
+    if n < 2:
+        return False
+    d = 2
+    while d * d <= n:
+        if n % d == 0:
+            return False
+        d += 1
+    return True
+
+func count(start is int, end is int) -> int:
+    found = 0
+    for n in range(start, end):
+        if is_prime(n):
+            found += 1
+    return found
+
+total = 0
+parallel for part in range(64):
+    total += count(part * 187500, (part + 1) * 187500)
+print(total)
