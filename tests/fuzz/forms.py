@@ -252,7 +252,7 @@ class Maker:
 def compare(ritsu, folder, seed):
     """Whether it stopped early, and what is wrong."""
     source, python = Maker(random.Random(seed)).program()
-    paths = [os.path.join(folder, f"form{seed}.{kind}") for kind in ("rit", "py")]
+    paths = [os.path.join(folder, f"form{seed}.{kind}") for kind in ("ri", "py")]
     for path, text in zip(paths, (source, python)):
         with open(path, "w", encoding="utf-8") as file:
             file.write(text)

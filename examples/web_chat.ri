@@ -1,5 +1,5 @@
 # Talk with Claude in a browser. It remembers what you said, also tomorrow.
-#   ritsu run web_chat.rit
+#   ritsu run web_chat.ri
 # Then open the address it prints. Needs a key for Claude in ANTHROPIC_API_KEY.
 PATH = "chat.json"
 

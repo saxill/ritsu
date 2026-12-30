@@ -643,7 +643,7 @@ fn an_address_that_is_taken() {
 #[test]
 fn the_examples_are_right() {
     let example = |name: &str| fs::read_to_string(format!("{}/examples/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\nserve on 8080", "");
-    let site = site(&example("web_todo.rit"));
+    let site = site(&example("web_todo.ri"));
     assert!(site.get("/").body().contains("<h1>0 to do</h1>"));
     assert_eq!(site.form("/tasks", "text=a+%3Cb%3E").header("location"), "/");
     assert_eq!(site.form("/tasks", "text=c").status, 303);
@@ -658,7 +658,7 @@ fn the_examples_are_right() {
         answer("200 OK", "", &format!(r#"{{"id":"m","type":"message","role":"assistant","content":[{{"type":"text","text":"answer {count}"}}],"stop_reason":"end_turn"}}"#))
     });
     let address = format!("http://127.0.0.1:{model}");
-    let site = site_with(&example("web_chat.rit"), &[("ANTHROPIC_BASE_URL", &address), ("ANTHROPIC_API_KEY", "test-key")]);
+    let site = site_with(&example("web_chat.ri"), &[("ANTHROPIC_BASE_URL", &address), ("ANTHROPIC_API_KEY", "test-key")]);
     assert_eq!(site.form("/say", "text=hi").status, 303);
     assert_eq!(site.form("/say", "text=more").status, 303);
     let page = site.get("/");

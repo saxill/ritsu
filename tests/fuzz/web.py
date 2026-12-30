@@ -67,7 +67,7 @@ serve on 0
 '''
 
 os.makedirs(os.path.join(FOLDER, "files", "sub"), exist_ok=True)
-with open(os.path.join(FOLDER, "site.rit"), "w") as f:
+with open(os.path.join(FOLDER, "site.ri"), "w") as f:
     f.write(SITE)
 with open(os.path.join(FOLDER, "files", "a.txt"), "w") as f:
     f.write("0123456789")
@@ -75,7 +75,7 @@ with open(os.path.join(FOLDER, "secret.txt"), "w") as f:
     f.write("SECRET")
 
 errors = open(os.path.join(FOLDER, "stderr.txt"), "wb")
-subprocess.run([RITSU, "build", "site.rit", "-o", "site.exe"], cwd=FOLDER, check=True)
+subprocess.run([RITSU, "build", "site.ri", "-o", "site.exe"], cwd=FOLDER, check=True)
 site = subprocess.Popen([os.path.abspath(os.path.join(FOLDER, "site.exe"))], cwd=FOLDER, stdout=subprocess.PIPE, stderr=errors, env=dict(os.environ, RITSU_MEMORY="1"))
 first = site.stdout.readline().decode()
 assert first.startswith("http://localhost:"), (first, open(errors.name).read())

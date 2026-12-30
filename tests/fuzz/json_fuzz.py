@@ -8,7 +8,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 ritsu, folder, seconds, seed = sys.argv[1], sys.argv[2], float(sys.argv[3]), int(sys.argv[4])
 os.makedirs(folder, exist_ok=True)
-source, exe = os.path.join(folder, 'j.rit'), os.path.join(folder, 'j.exe')
+source, exe = os.path.join(folder, 'j.ri'), os.path.join(folder, 'j.exe')
 open(source, 'w').write('group P(n is int, t is str, k is list[P], f is float, b is bool)\nprint((env("DATA") -> list[P]) -> str)\n')
 subprocess.run([ritsu, 'build', source, '-o', exe], check=True)
 TEXTS = ['', 'a', 'é', '🙂', 'a"b', 'x\\y', '\n\t', '/', '\u0001', '"]}', 'n', 'null']

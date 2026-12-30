@@ -1,6 +1,6 @@
 # A small coding agent for the folder you are in. It looks around by itself, and
 # asks you before it writes a file or runs a program.
-#   ritsu run agent_coder.rit
+#   ritsu run agent_coder.ri
 # Needs a key for Claude in ANTHROPIC_API_KEY.
 
 # Only what is in this folder, and nothing hidden, such as .env with its secrets.

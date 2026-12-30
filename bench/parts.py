@@ -43,8 +43,8 @@ def best(cmd):
 print(f'{"":16}{"ritsu":>7}{"rust":>7}   ritsu / rust')
 for name, (top, body, top_rs, body_rs) in PARTS.items():
     base = os.path.join(folder, re.sub(' ', '_', name)); rust = base + '_rust'
-    open(base + '.rit', 'w').write(top + body)
-    subprocess.run([ritsu, 'build', base + '.rit', '-o', base], check=True)
+    open(base + '.ri', 'w').write(top + body)
+    subprocess.run([ritsu, 'build', base + '.ri', '-o', base], check=True)
     if not os.path.exists(rust):
         open(base + '.rs', 'w').write(f'use std::hint::black_box as bb;\n{top_rs}\nfn main() {{ {body_rs} }}\n')
         subprocess.run(['rustc', '-C', 'opt-level=3', '-C', 'overflow-checks=on', '-A', 'warnings', base + '.rs', '-o', rust], check=True, stderr=subprocess.DEVNULL)

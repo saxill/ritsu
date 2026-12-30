@@ -8,7 +8,7 @@ fn building_does_not_overwrite_the_source() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("overwrite");
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
-    for args in [vec!["build", "noext"], vec!["build", "a.rit", "-o", "./a.rit"]] {
+    for args in [vec!["build", "noext"], vec!["build", "a.ri", "-o", "./a.ri"]] {
         let source = dir.join(args[1]);
         fs::write(&source, "print(1)\n").unwrap();
         let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(&args).current_dir(&dir).output().unwrap();
@@ -22,9 +22,9 @@ fn building_does_not_overwrite_the_source() {
 fn copies_are_listed_by_line() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("copies");
     fs::create_dir_all(&dir).unwrap();
-    let source = dir.join("c.rit");
+    let source = dir.join("c.ri");
     fs::write(&source, "a = [1, 2]\nb = a\nb.add(3)\nprint(a)\nc = b\nprint(c)\n").unwrap();
-    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["build", "--copies", "c.rit"]).current_dir(&dir).output().unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["build", "--copies", "c.ri"]).current_dir(&dir).output().unwrap();
     assert!(done.status.success());
     assert_eq!(String::from_utf8_lossy(&done.stdout), "line 2: copies a list[int]\n");
 }
@@ -35,7 +35,7 @@ fn build_for(target: &str, out: &str) -> Vec<u8> {
     let _ = fs::remove_file(&out);
     let done = Command::new(env!("CARGO_BIN_EXE_ritsu"))
         .arg("build")
-        .arg(root.join("tests/programs/groups.rit"))
+        .arg(root.join("tests/programs/groups.ri"))
         .args(["--for", target, "-o"])
         .arg(&out)
         .output()
@@ -95,7 +95,7 @@ fn windows_programs_use_only_what_windows_has() {
 
 #[test]
 fn an_unknown_computer_is_refused() {
-    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["build", "a.rit", "--for", "toaster"]).output().unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["build", "a.ri", "--for", "toaster"]).output().unwrap();
     assert!(!done.status.success());
     let message = String::from_utf8_lossy(&done.stderr).into_owned();
     assert!(message.starts_with("ritsu can't build for \"toaster\"; choose mac, mac-arm, linux, linux-arm or windows"), "{message}");
@@ -142,7 +142,7 @@ fn habits_from_other_languages_get_a_useful_answer() {
     fs::create_dir_all(&dir).unwrap();
     let mut wrong = String::new();
     for (i, (code, want)) in HABITS.iter().enumerate() {
-        let source = dir.join(format!("h{i}.rit"));
+        let source = dir.join(format!("h{i}.ri"));
         fs::write(&source, code).unwrap();
         let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("build").arg(&source).current_dir(&dir).output().unwrap();
         let said = String::from_utf8_lossy(&done.stderr).into_owned();
@@ -159,9 +159,9 @@ fn habits_from_other_languages_get_a_useful_answer() {
 fn run_shows_the_line_that_failed() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("run-line");
     fs::create_dir_all(&dir).unwrap();
-    fs::write(dir.join("z.rit"), "x = 0\nif x == 0:\n    print(5 // x)\n").unwrap();
+    fs::write(dir.join("z.ri"), "x = 0\nif x == 0:\n    print(5 // x)\n").unwrap();
     for (flags, want) in [(&[][..], "line 3: division by zero\n      print(5 // x)\n"), (&["--agent"][..], "3 division by zero\n")] {
-        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").args(flags).arg("z.rit").current_dir(&dir).output().unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").args(flags).arg("z.ri").current_dir(&dir).output().unwrap();
         assert_eq!(done.status.code(), Some(1));
         assert_eq!(String::from_utf8_lossy(&done.stderr), want);
     }
@@ -173,9 +173,9 @@ fn a_program_gets_what_was_typed_after_it_and_while_it_runs() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("typed");
     fs::create_dir_all(&dir).unwrap();
     let code = "print(args())\nname = input(\"name? \")\nage = input() -> int\nprint(f\"{name} is {age}\")\ninput(\"more? \")\n";
-    fs::write(dir.join("t.rit"), code).unwrap();
+    fs::write(dir.join("t.ri"), code).unwrap();
     let mut command = Command::new(env!("CARGO_BIN_EXE_ritsu"));
-    command.args(["run", "t.rit", "--agent", "one", "--two", "t h r é e"]).current_dir(&dir);
+    command.args(["run", "t.ri", "--agent", "one", "--two", "t h r é e"]).current_dir(&dir);
     use std::process::Stdio;
     let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     child.stdin.take().unwrap().write_all("Ada Lovelace\r\n36\n".as_bytes()).unwrap();
@@ -190,24 +190,24 @@ fn tests_in_a_program_are_run_by_ritsu_test() {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("tests");
     fs::create_dir_all(&dir).unwrap();
     let code = "func add(a is int, b is int) -> int:\n    return a + b\n\nprint(\"only when it runs\")\n\ntest \"adding\":\n    assert add(1, 2) == 3\n\ntest \"words\":\n    print(\"inside\")\n    word = \"a\" + (add(1, 1) -> str)\n    assert word == \"a3\"\n";
-    fs::write(dir.join("t.rit"), code).unwrap();
-    fs::write(dir.join("none.rit"), "print(1)\n").unwrap();
+    fs::write(dir.join("t.ri"), code).unwrap();
+    fs::write(dir.join("none.ri"), "print(1)\n").unwrap();
     // A test may be called what a function is called.
-    fs::write(dir.join("same.rit"), "func add(a is int) -> int:\n    return a + 1\n\ntest \"add\":\n    assert add(1) == 2\n").unwrap();
+    fs::write(dir.join("same.ri"), "func add(a is int) -> int:\n    return a + 1\n\ntest \"add\":\n    assert add(1) == 2\n").unwrap();
     let ritsu = |args: &[&str]| {
         let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&dir).output().unwrap();
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
         (done.status.code().unwrap(), text(&done.stdout), text(&done.stderr))
     };
     let full = "ok      adding\ninside\nfailed  words\n        line 12: assert failed: \"a2\" == \"a3\"\n          assert word == \"a3\"\n\n1 passed, 1 failed\n";
-    assert_eq!(ritsu(&["test", "t.rit"]), (1, full.into(), String::new()));
+    assert_eq!(ritsu(&["test", "t.ri"]), (1, full.into(), String::new()));
     let short = "inside\nfailed words: 12 assert failed: \"a2\" == \"a3\"\n1 passed, 1 failed\n";
-    assert_eq!(ritsu(&["test", "t.rit", "--agent"]), (1, short.into(), String::new()));
-    assert_eq!(ritsu(&["run", "t.rit"]), (0, "only when it runs\n".into(), String::new()));
-    assert_eq!(ritsu(&["test", "same.rit"]), (0, "ok      add\n\n1 passed\n".into(), String::new()));
-    let (status, out, err) = ritsu(&["test", "none.rit"]);
+    assert_eq!(ritsu(&["test", "t.ri", "--agent"]), (1, short.into(), String::new()));
+    assert_eq!(ritsu(&["run", "t.ri"]), (0, "only when it runs\n".into(), String::new()));
+    assert_eq!(ritsu(&["test", "same.ri"]), (0, "ok      add\n\n1 passed\n".into(), String::new()));
+    let (status, out, err) = ritsu(&["test", "none.ri"]);
     assert_eq!((status, out.as_str()), (1, ""));
-    assert!(err.starts_with("none.rit has no tests yet."), "{err}");
+    assert!(err.starts_with("none.ri has no tests yet."), "{err}");
 }
 
 /// Programs that people don't write, but other programs might.
@@ -228,13 +228,13 @@ fn deep_code_and_odd_files_are_fine() {
         ("empty", String::new(), ""),
     ];
     for (name, code, want) in programs {
-        let source = dir.join(format!("{name}.rit"));
+        let source = dir.join(format!("{name}.ri"));
         fs::write(&source, code).unwrap();
         let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").arg(&source).output().unwrap();
         assert!(done.status.success(), "{name}: {}", String::from_utf8_lossy(&done.stderr));
         assert_eq!(String::from_utf8_lossy(&done.stdout), want, "{name}");
     }
-    fs::write(dir.join("not_text.rit"), [b'a', 0xff, b'\n']).unwrap();
-    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").arg(dir.join("not_text.rit")).output().unwrap();
+    fs::write(dir.join("not_text.ri"), [b'a', 0xff, b'\n']).unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").arg(dir.join("not_text.ri")).output().unwrap();
     assert!(!done.status.success() && String::from_utf8_lossy(&done.stderr).contains("not saved as UTF-8"));
 }

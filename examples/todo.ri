@@ -1,8 +1,8 @@
 # A to-do list kept in a file.
-#   ritsu run todo.rit add buy milk
-#   ritsu run todo.rit done 1
-#   ritsu run todo.rit
-#   ritsu test todo.rit
+#   ritsu run todo.ri add buy milk
+#   ritsu run todo.ri done 1
+#   ritsu run todo.ri
+#   ritsu test todo.ri
 PATH = "todo.json"
 group Task(text is str, done is bool = False)
 

@@ -48,8 +48,8 @@ jobs:
       - run: cargo build --release
       - run: |
           mkdir -p made
-          for source in tests/programs/*.rit; do
-            name=$(basename "$source" .rit)
+          for source in tests/programs/*.ri; do
+            name=$(basename "$source" .ri)
             cp "tests/programs/$name.out" made/
             target/release/ritsu build "$source" --for linux -o "made/$name-linux"
             target/release/ritsu build "$source" --for windows -o "made/$name.exe"

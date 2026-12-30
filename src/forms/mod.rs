@@ -1,5 +1,5 @@
-//! Two ways to write one program. The human syntax (.rit) is easy to read. The
-//! agent syntax (.rita) says the same in fewer tokens, for AI models, which pay
+//! Two ways to write one program. The human syntax (.ri) is easy to read. The
+//! agent syntax (.ra) says the same in fewer tokens, for AI models, which pay
 //! for every one they read or write.
 //!
 //! There is only one language: the compiler reads the human syntax, and what an
@@ -24,16 +24,16 @@ pub enum Form {
 impl Form {
     pub fn of(ending: &str) -> Option<Form> {
         match ending {
-            "rit" => Some(Form::Human),
-            "rita" => Some(Form::Agent),
+            "ri" => Some(Form::Human),
+            "ra" => Some(Form::Agent),
             _ => None,
         }
     }
 
     pub fn ending(self) -> &'static str {
         match self {
-            Form::Human => "rit",
-            Form::Agent => "rita",
+            Form::Human => "ri",
+            Form::Agent => "ra",
         }
     }
 

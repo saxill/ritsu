@@ -399,7 +399,7 @@ http.cookie()
 => 1
 !! line 1: "http.cookie" takes 1 input, not 0
 ---
-$ test main.rit
+$ test main.ri
 func user(id is int) -> str:
     if id > 1:
         http.stop(404)
@@ -471,7 +471,7 @@ serve on "nowhere"
 ---
 import helpers
 print("fine")
---- helpers.rit
+--- helpers.ri
 page "/help":
     return "help"
 => 0
@@ -598,7 +598,7 @@ print(parts.page("T", [parts.row("a<b"), parts.row("c")]))
 print(parts.raw("<hr>"))
 x = parts.row("z") + html("<br>")
 print(x)
---- parts.rit
+--- parts.ri
 func row(text is str) -> html:
     return h"<li>{text}</li>"
 func page(title is str, rows is list[html]) -> html:

@@ -1,5 +1,5 @@
 # A team of agents that writes a short report from Wikipedia.
-#   ritsu run agent_team.rit "Why do cats purr?"
+#   ritsu run agent_team.ri "Why do cats purr?"
 # The lead splits the question up, researchers look things up at the same time,
 # and an editor sends the report back if it does not hold up.
 # Needs a key for Claude in ANTHROPIC_API_KEY.
@@ -62,7 +62,7 @@ agent editor:
     model: "claude-opus-5-6"
 
 if len(args()) == 0:
-    print("Ask something, like: ritsu run agent_team.rit \"Why do cats purr?\"")
+    print("Ask something, like: ritsu run agent_team.ri \"Why do cats purr?\"")
     exit(1)
 question = args().join(" ")
 talk = lead()

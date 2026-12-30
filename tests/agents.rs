@@ -502,7 +502,7 @@ fn the_inbox_example_works() {
             uses("t1", "order", r#"{"number": "1041"}"#)
         }
     });
-    let ran = run(&example("agent_inbox.rit"), &[("ANTHROPIC_BASE_URL", &format!("http://127.0.0.1:{port}")), ("ANTHROPIC_API_KEY", "test-key")]);
+    let ran = run(&example("agent_inbox.ri"), &[("ANTHROPIC_BASE_URL", &format!("http://127.0.0.1:{port}")), ("ANTHROPIC_API_KEY", "test-key")]);
     let wanted = "1. order               about order\n2. refund     urgent   about refund\n3. failed     urgent   the model declined to answer this\n\nDraft for 1:\nHello <order>\n\nDraft for 2:\nHello <refund>\n";
     assert_eq!((ran.status, ran.out.as_str()), (Some(0), wanted), "{}", ran.err);
 }
@@ -548,7 +548,7 @@ fn the_team_example_works() {
         }
     });
     let site = format!("http://127.0.0.1:{port}");
-    let code = example("agent_team.rit").replace("https://en.wikipedia.org", &site);
+    let code = example("agent_team.ri").replace("https://en.wikipedia.org", &site);
     let done = common::program(&code).arg("Why do cats purr?").envs([("ANTHROPIC_BASE_URL", site.as_str()), ("ANTHROPIC_API_KEY", "test-key")]).output().unwrap();
     let (out, err) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
     assert_eq!(out, "- one?\n- two?\nThe editor wants changes: No source.\n\nBetter report\n", "{err}");
@@ -565,7 +565,7 @@ fn the_coder_example_asks_before_it_acts() {
         uses("t5", "start", r#"{"command": ["ritsu-no-such-program", "x"]}"#),
         text("Done."),
     ]);
-    let mut command = common::program(&example("agent_coder.rit"));
+    let mut command = common::program(&example("agent_coder.ri"));
     let folder = std::path::PathBuf::from(command.get_program()).with_extension("folder");
     let _ = std::fs::remove_dir_all(&folder);
     std::fs::create_dir_all(&folder).unwrap();

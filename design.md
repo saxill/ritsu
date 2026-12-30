@@ -1,6 +1,6 @@
 # Design: Ritsu, our own language for writing AI agents
 
-The language is **Ritsu** (律: rule, rhythm). The command is `ritsu` and files end in `.rit`.
+The language is **Ritsu** (律: rule, rhythm). The command is `ritsu` and files end in `.ri`.
 
 ## Why
 
@@ -30,13 +30,13 @@ Classes and inheritance, generics of your own, a package manager, an editor plug
 
 ## How it works
 
-`ritsu build app.rit` runs: read text → parse → check types → our intermediate form → our optimizer → Cranelift → object file → link with our runtime → executable. `ritsu run app.rit` builds and runs.
+`ritsu build app.ri` runs: read text → parse → check types → our intermediate form → our optimizer → Cranelift → object file → link with our runtime → executable. `ritsu run app.ri` builds and runs.
 
 Our optimizer leaves out checks that it has proved can not fail, and tightens loops. If it is not certain, the check stays.
 
 The compiler and runtime are written in Rust. Your Mac already has Rust and Apple's linker.
 
-Programs can be built for other computers: `ritsu build app.rit --for linux`. Each program is one file that needs nothing installed.
+Programs can be built for other computers: `ritsu build app.ri --for linux`. Each program is one file that needs nothing installed.
 
 ## The language
 
@@ -74,7 +74,7 @@ Decisions I made (change any of them):
   - The cost is that some copies are not visible in the code. `ritsu build --copies` lists every line that makes one.
 - **Errors at runtime:** the program stops with a message and line number, unless it happens under `try:`. `except why:` gets the message. There are no kinds of errors to choose between, and no None: `get(key, default)` and `find` (-1) say what to do when something isn't there.
 - **Fixed values:** functions see only their inputs and what they make, plus names that are set once at the top to a fixed value. So a function never depends on when it is called.
-- **Several files:** `import helpers` reads `helpers.rit` from the folder of the main file. Imported files can't have loose lines, so importing never does anything by itself.
+- **Several files:** `import helpers` reads `helpers.ri` from the folder of the main file. Imported files can't have loose lines, so importing never does anything by itself.
 - **Tools:** the compiler builds the description the model needs from the function's name, types and docstring. A tool without that text is not accepted. If a tool fails while a model is using it, the model is told why and the program goes on.
 - **Serving:** over MCP, through the program's normal input and output. What the program prints goes to the error output instead.
 - **Agents:** Claude first. The API key is read from an environment variable and never stored in the program. Text on an agent's first lines is what the model is told before every question. `helper.ask("...") -> City` makes the model answer in that form. Each `helper.ask` starts afresh; `talk = helper()` is a conversation that remembers. A conversation is a plain value like any other, so copying, saving and loading need nothing new, and no conversation can see another.
@@ -87,7 +87,7 @@ Decisions I made (change any of them):
 - **Running things at once:** a `parallel:` block, each line on its own thread, and `parallel for`, whose rounds can only add to what is outside. That is checked before the program runs, so there are no races and the result is always the same.
 - **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
 - **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
-- **Two syntaxes, one language:** `.rit` is for people and reads in full. `.rita` is for AI agents and costs fewer tokens: it leaves out `func`, `return` on a last line, most brackets, commas and quotes. Both are read into the same tree, and the compiler works from the long form made out of it, so the two cannot mean different things. `ritsu translate` goes either way and checks that what it wrote reads back as the same program. What could be read two ways is refused.
+- **Two syntaxes, one language:** `.ri` is for people and reads in full. `.ra` is for AI agents and costs fewer tokens: it leaves out `func`, `return` on a last line, most brackets, commas and quotes. Both are read into the same tree, and the compiler works from the long form made out of it, so the two cannot mean different things. `ritsu translate` goes either way and checks that what it wrote reads back as the same program. What could be read two ways is refused.
 - **Two error styles:** errors read in full for people, and `--agent` prints a short form that costs a model fewer tokens. Both come from the same error, so they cannot disagree.
 
 ```

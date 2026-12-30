@@ -1,5 +1,5 @@
 # Two tools for AI apps, like Claude Code. Build it, then tell the app about it:
-#   ritsu build tools.rit
+#   ritsu build tools.ri
 #   claude mcp add tools -- /full/path/to/tools
 group Payment(name is str, amount is float)
 

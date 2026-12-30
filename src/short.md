@@ -1,8 +1,8 @@
-# Ritsu, short syntax (`.rita`)
+# Ritsu, short syntax (`.ra`)
 
-For AI agents: the same language as the long syntax (`.rit`), in fewer tokens. `ritsu translate app.rita` prints the long form for a person, and `app.rit` the short one. Run with `ritsu run app.rita --agent`. Methods and built-ins (`file.`, `http.`, `math.`, `len`, `range`...) are those of the long syntax; how lines are written is only as shown here.
+For AI agents: the same language as the long syntax (`.ri`), in fewer tokens. `ritsu translate app.ra` prints the long form for a person, and `app.ri` the short one. Run with `ritsu run app.ra --agent`. Methods and built-ins (`file.`, `http.`, `math.`, `len`, `range`...) are those of the long syntax; how lines are written is only as shown here.
 
-```rita
+```ra
 group City name temp:int=20
 LIMIT=30
 
@@ -55,7 +55,7 @@ test "half"
 
 ## Tools, agents, web
 
-```rita
+```ra
 tool weather city -> str "Current weather for a city."
  return http.get "https://wttr.in/"+city+"?format=3"
 
@@ -76,4 +76,4 @@ serve on 8080
 
 - `agent name model tools... "told before every question"`. `helper.ask(q)->[str]` asks for that type. `talk=helper()` then `talk.ask q` remembers.
 - A page's inputs come from its address, a form, JSON or `?name=`. `serve on 8080` starts pages; `serve weather` offers tools over MCP. Either goes last.
-- `import helpers` reads `helpers.rita` or `helpers.rit`.
+- `import helpers` reads `helpers.ra` or `helpers.ri`.

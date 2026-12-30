@@ -2,6 +2,11 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: New file endings
+
+- Programs now end in `.ri`, and the short syntax for AI agents in `.ra`. They were `.rit` and `.rita`; the entries below use the old names.
+- `import helpers` looks for `helpers.ri` or `helpers.ra`. Old `.rit` and `.rita` files are refused: rename them.
+
 ## 2026-12-30: Token saving measured: 8%, short of the 30% aim
 
 Ten programs, each in Python and in the short syntax, both printing the same output. A tester who only had Ritsu's guide wrote them. Tokens as counted by `claude-opus-5-6`:

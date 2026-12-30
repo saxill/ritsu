@@ -271,7 +271,7 @@ pub struct Program {
     pub main: Func,
     /// The type of each value that every function can read.
     pub constants: Vec<Type>,
-    /// The name of every file this was made of, without ".rit".
+    /// The name of every file this was made of, without ".ri".
     pub files: Vec<String>,
     /// If the program is only being tested: the name of each test, and its
     /// function. They run instead of `main`.

@@ -366,16 +366,16 @@ def run(seeds):
     if seeds[0] % (2 * SIZE) >= SIZE:
         # The same in two files, where one only starts what is in the other.
         part = os.path.basename(base) + '_part'
-        open(base + '_part.rit', 'w').write(rit.split('\nmain')[0] + '\n')
+        open(base + '_part.ri', 'w').write(rit.split('\nmain')[0] + '\n')
         rit = f'import {part}\n' + ''.join(f'{part}.main{s}()\n' for s in seeds)
-    open(base + '.rit', 'w').write(rit); open(base + '.py', 'w').write(py)
+    open(base + '.ri', 'w').write(rit); open(base + '.py', 'w').write(py)
     try:
         want = subprocess.run([sys.executable, '-I', base + '.py'], capture_output=True, text=True, timeout=60)
     except subprocess.TimeoutExpired:
         want = None
     result = 'skipped'
     if want and want.returncode == 0 and len(want.stdout) < 20_000_000:
-        built = subprocess.run([ritsu, 'build', base + '.rit', '-o', exe], capture_output=True, text=True)
+        built = subprocess.run([ritsu, 'build', base + '.ri', '-o', exe], capture_output=True, text=True)
         if built.returncode: result = 'build: ' + built.stderr[:400]
         else:
             env = {**os.environ, 'RITSU_MEMORY': '1', 'MallocScribble': '1'}
@@ -389,7 +389,7 @@ def run(seeds):
             elif plain.returncode or plain.stdout != want.stdout: result = f'different when memory is used again: {plain.returncode} {plain.stderr[:200]}'
             elif leaks(got.stderr) or leaks(plain.stderr): result = 'leak: ' + got.stderr + plain.stderr
             else: result = 'ok'
-    for end in ['', '.exe', '.rit', '.py', '_part.rit']:
+    for end in ['', '.exe', '.ri', '.py', '_part.ri']:
         if (result in ('ok', 'skipped') or end in ('', '.exe')) and os.path.exists(base + end): os.remove(base + end)
     return result
 

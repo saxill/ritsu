@@ -30,7 +30,7 @@ const USAGE: &str = "usage: ritsu run <file> [--agent] [what the program itself 
        ritsu translate <file> [-o name] [--agent]
        ritsu guide [--short | --skill]
 
-  <file>     .rit is the syntax for people, .rita the short one for AI agents
+  <file>     .ri is the syntax for people, .ra the short one for AI agents
 
   --for      mac, mac-arm, linux, linux-arm or windows (default: this computer)
   --agent    say what is wrong in as few words as possible, for AI agents
@@ -48,7 +48,7 @@ const SHORT: &str = include_str!("short.md");
 /// What goes above the guide to make it a skill file.
 const SKILL: &str = "---
 name: ritsu
-description: Write, build and fix programs in the Ritsu language (.rit and .rita files), including tools for AI apps (MCP servers) and agents. Read this before writing or changing any Ritsu code.
+description: Write, build and fix programs in the Ritsu language (.ri and .ra files), including tools for AI apps (MCP servers) and agents. Read this before writing or changing any Ritsu code.
 ---
 ";
 
@@ -149,7 +149,7 @@ impl Drop for Scratch {
 /// Which syntax a file is in, going by its name.
 fn form_of(source: &Path) -> Result<Form, String> {
     let form = source.extension().and_then(|e| e.to_str()).and_then(Form::of);
-    form.ok_or_else(|| format!("{} is not a .rit or .rita file", source.display()))
+    form.ok_or_else(|| format!("{} is not a .ri or .ra file", source.display()))
 }
 
 fn same_file(a: &Path, b: &Path) -> bool {

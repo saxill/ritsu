@@ -1,5 +1,5 @@
-# The to-do list of todo.rit in a browser, kept in the same file.
-#   ritsu run web_todo.rit
+# The to-do list of todo.ri in a browser, kept in the same file.
+#   ritsu run web_todo.ri
 # Then open the address it prints. Only this computer can.
 PATH = "todo.json"
 group Task(text is str, done is bool = False)

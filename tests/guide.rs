@@ -31,12 +31,12 @@ fn programs(guide: &str, fence: &str) -> Vec<(usize, String)> {
 /// After "# prints " in a program comes a line that it prints.
 #[test]
 fn every_program_in_the_guide_works() {
-    check(&["guide"], "```ritsu", "rit", 6, 4);
+    check(&["guide"], "```ritsu", "ri", 6, 4);
 }
 
 #[test]
 fn every_program_in_the_page_on_the_short_syntax_works() {
-    check(&["guide", "--short"], "```rita", "rita", 2, 1);
+    check(&["guide", "--short"], "```ra", "ra", 2, 1);
 }
 
 fn check(args: &[&str], fence: &str, ending: &str, programs_at_least: usize, run_at_least: usize) {

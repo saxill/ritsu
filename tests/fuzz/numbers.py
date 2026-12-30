@@ -170,8 +170,8 @@ def batch(first):
         r = random.Random(s * 7); args = f'{r.choice([0, 1, 3, -1, 2**63 - 1])}, {r.choice([0, 2, 5, -2, -2**62])}, {[r.randrange(9) for _ in range(r.randrange(1, 6))]}'
         rit += f'if which == {s}:\n    run{s}({args})\n'; calls.append(f'{s}: lambda: run{s}({args})')
     base = os.path.join(folder, f'n{first}'); exe = base + ('.exe' if os.name == 'nt' else '')
-    open(base + '.rit', 'w').write(rit)
-    built = subprocess.run([ritsu, 'build', base + '.rit', '-o', exe], capture_output=True, text=True)
+    open(base + '.ri', 'w').write(rit)
+    built = subprocess.run([ritsu, 'build', base + '.ri', '-o', exe], capture_output=True, text=True)
     if built.returncode: return 0, 0, [(first, 'build: ' + built.stderr[:500])]
     space = {}; exec(py, space); run = eval('{' + ', '.join(calls) + '}', space)
     good, stopped, bad = 0, 0, []
@@ -190,7 +190,7 @@ def batch(first):
         elif fault is not None and (p.returncode != 1 or not p.stderr.startswith(f'line {start + fault}: ')): bad.append((s, f'should have stopped at line {start + fault}: {p.returncode} {p.stderr[:200]}'))
         else: good += 1; stopped += fault is not None
     os.remove(exe)
-    if not bad: os.remove(base + '.rit')
+    if not bad: os.remove(base + '.ri')
     return good, stopped, bad
 
 

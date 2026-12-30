@@ -1,9 +1,9 @@
 # Counts the tokens of the same programs in Python and in Ritsu's two syntaxes,
 # with Claude's own token counter. Counting is free. It needs your key:
 #
-#     ANTHROPIC_API_KEY=... ritsu run bench/tokens.rit bench/tokens
+#     ANTHROPIC_API_KEY=... ritsu run bench/tokens.ri bench/tokens
 #
-# The folder holds name.py, name.rit and name.rita for each program.
+# The folder holds name.py, name.ri and name.ra for each program.
 
 MODEL = "claude-opus-5-6"
 
@@ -26,13 +26,13 @@ if env("ANTHROPIC_API_KEY") == "": fail("put your key for Claude in ANTHROPIC_AP
 
 # A message costs a few tokens of its own. Take those off.
 extra = count("x") - 1
-print(f"{'program':<22} {'python':>7} {'.rit':>7} {'.rita':>7}  .rita saves")
+print(f"{'program':<22} {'python':>7} {'.ri':>7} {'.ra':>7}  .ra saves")
 python, long, short = 0, 0, 0
 for name in names:
     path = folder + "/" + name
     p = count(file.read(path + ".py")) - extra
-    l = count(file.read(path + ".rit")) - extra
-    s = count(file.read(path + ".rita")) - extra
+    l = count(file.read(path + ".ri")) - extra
+    s = count(file.read(path + ".ra")) - extra
     python += p
     long += l
     short += s

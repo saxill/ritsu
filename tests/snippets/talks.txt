@@ -162,7 +162,7 @@ other is bots.guide = bots.guide()
 print(talk == other, talk)
 talks is list[bots.guide] = [bots.fresh()]
 print(len(talks))
---- bots.rit
+--- bots.ri
 agent guide:
     model: "claude-opus-5-6"
 
@@ -175,8 +175,8 @@ True guide(messages="")
 import bots
 
 talk is bots.gude = bots.gude()
---- bots.rit
+--- bots.ri
 agent guide:
     model: "claude-opus-5-6"
 => 1
-!! line 3: there is no "gude" in bots.rit. Did you mean "guide"?
+!! line 3: there is no "gude" in bots.ri. Did you mean "guide"?

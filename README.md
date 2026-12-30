@@ -21,7 +21,7 @@ page "/hello/{name}":
 serve on 8080
 ```
 
-AI agents can write the same language in a shorter syntax, in `.rita` files. In a test of ten programs it took 8% fewer tokens than Python:
+AI agents can write the same language in a shorter syntax, in `.ra` files. In a test of ten programs it took 8% fewer tokens than Python:
 
 ```
 group City name temp:int
@@ -33,7 +33,7 @@ cities=[City('Delhi 31) City('Leh 4)]
 print f"It is hottest in {hottest(cities).name}"
 ```
 
-`ritsu translate app.rita` shows it in the long form, and `ritsu translate app.rit` in the short one.
+`ritsu translate app.ra` shows it in the long form, and `ritsu translate app.ri` in the short one.
 
 ## Start
 
@@ -44,16 +44,16 @@ cargo build --release
 ```
 
 ```bash
-target/release/ritsu run examples/hello.rit
+target/release/ritsu run examples/hello.ri
 ```
 
 ## Use
 
-    ritsu run app.rit                  build and run
-    ritsu test app.rit                 run its tests
-    ritsu build app.rit                make the program ./app
-    ritsu build app.rit --for windows  for another computer
-    ritsu translate app.rit            the other syntax of the same program
+    ritsu run app.ri                  build and run
+    ritsu test app.ri                 run its tests
+    ritsu build app.ri                make the program ./app
+    ritsu build app.ri --for windows  for another computer
+    ritsu translate app.ri            the other syntax of the same program
     ritsu guide                        the whole language on one page
     ritsu guide --short                the short syntax, for AI agents
 

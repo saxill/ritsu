@@ -1,4 +1,4 @@
-//! The two syntaxes: .rit for people, .rita for agents. A program means the
+//! The two syntaxes: .ri for people, .ra for agents. A program means the
 //! same in both, and going there and back changes nothing.
 
 use std::fs;
@@ -25,7 +25,7 @@ fn ritsu(args: &[&str], folder: &Path) -> (bool, String, String) {
 
 /// Translate `code` to the other syntax, back, and there again. Gives the two.
 fn there_and_back(folder: &Path, code: &str, from: &str) -> (String, String) {
-    let to = if from == "rit" { "rita" } else { "rit" };
+    let to = if from == "ri" { "ra" } else { "ri" };
     fs::write(folder.join(format!("first.{from}")), code).unwrap();
     let step = |source: String, out: String| {
         let (ok, _, err) = ritsu(&["translate", &source, "-o", &out], folder);
@@ -50,13 +50,13 @@ fn every_test_program_says_the_same_in_both_syntaxes() {
     let mut count = 0;
     for entry in fs::read_dir(root().join("tests/programs")).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_none_or(|e| e != "rit") {
+        if path.extension().is_none_or(|e| e != "ri") {
             continue;
         }
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
-        let (there, _) = there_and_back(&folder, &fs::read_to_string(&path).unwrap(), "rit");
-        fs::write(folder.join("short.rita"), there).unwrap();
-        assert_eq!(run(&folder, "short.rita"), (true, expected), "{}", path.display());
+        let (there, _) = there_and_back(&folder, &fs::read_to_string(&path).unwrap(), "ri");
+        fs::write(folder.join("short.ra"), there).unwrap();
+        assert_eq!(run(&folder, "short.ra"), (true, expected), "{}", path.display());
         count += 1;
     }
     assert!(count > 20);
@@ -65,12 +65,15 @@ fn every_test_program_says_the_same_in_both_syntaxes() {
 #[test]
 fn every_example_goes_there_and_back() {
     let folder = folder("examples");
+    let mut count = 0;
     for entry in fs::read_dir(root().join("examples")).unwrap() {
         let path = entry.unwrap().path();
-        if path.extension().is_some_and(|e| e == "rit") {
-            there_and_back(&folder, &fs::read_to_string(&path).unwrap(), "rit");
+        if path.extension().is_some_and(|e| e == "ri") {
+            there_and_back(&folder, &fs::read_to_string(&path).unwrap(), "ri");
+            count += 1;
         }
     }
+    assert!(count > 5, "found {count} examples");
 }
 
 /// What has been translated wrongly before, or nearly.
@@ -102,14 +105,14 @@ fn awkward_programs_keep_their_meaning() {
     ];
     for (i, code) in cases.iter().enumerate() {
         let folder = folder(&format!("awkward-{i}"));
-        let (there, _) = there_and_back(&folder, code, "rit");
-        fs::write(folder.join("short.rita"), &there).unwrap();
+        let (there, _) = there_and_back(&folder, code, "ri");
+        fs::write(folder.join("short.ra"), &there).unwrap();
         // Warnings name lines, which differ between the two.
         let printed = |file| {
             let (ok, out, _) = ritsu(&["run", file], &folder);
             (ok, out)
         };
-        assert_eq!(printed("short.rita"), printed("first.rit"), "{code}\nbecame\n{there}");
+        assert_eq!(printed("short.ra"), printed("first.ri"), "{code}\nbecame\n{there}");
     }
 }
 
@@ -117,9 +120,9 @@ fn awkward_programs_keep_their_meaning() {
 fn the_short_syntax_runs_and_becomes_the_long_one() {
     let code = "greet name \"Say hello.\"\n \"hello \"+name\n\nfor n in [\"a\" \"b\"]: print greet(n)\n";
     let folder = folder("short");
-    let (there, _) = there_and_back(&folder, code, "rita");
+    let (there, _) = there_and_back(&folder, code, "ra");
     assert!(there.contains("func greet(name is str)"), "{there}");
-    assert_eq!(run(&folder, "first.rita"), (true, "hello a\nhello b\n".to_string()));
+    assert_eq!(run(&folder, "first.ra"), (true, "hello a\nhello b\n".to_string()));
 }
 
 /// Each of these could be read two ways, so none of them is read.
@@ -133,8 +136,8 @@ fn what_could_mean_two_things_is_refused() {
     ];
     for (i, (code, said)) in cases.iter().enumerate() {
         let folder = folder(&format!("two-ways-{i}"));
-        fs::write(folder.join("a.rita"), code).unwrap();
-        let (ok, _, err) = ritsu(&["build", "a.rita"], &folder);
+        fs::write(folder.join("a.ra"), code).unwrap();
+        let (ok, _, err) = ritsu(&["build", "a.ra"], &folder);
         assert!(!ok && err.contains(said), "{code}\n{err}");
     }
 }
@@ -142,11 +145,11 @@ fn what_could_mean_two_things_is_refused() {
 #[test]
 fn errors_point_into_the_file_that_was_written() {
     let folder = folder("errors");
-    fs::write(folder.join("a.rita"), "x=1\n\nprint x+\"a\"\n").unwrap();
-    let (ok, _, err) = ritsu(&["build", "a.rita", "--agent"], &folder);
+    fs::write(folder.join("a.ra"), "x=1\n\nprint x+\"a\"\n").unwrap();
+    let (ok, _, err) = ritsu(&["build", "a.ra", "--agent"], &folder);
     assert!(!ok && err.starts_with("3:"), "{err}");
-    fs::write(folder.join("b.rita"), "boom n:int\n n//0\nprint boom(1)\n").unwrap();
-    let (ok, said) = run(&folder, "b.rita");
+    fs::write(folder.join("b.ra"), "boom n:int\n n//0\nprint boom(1)\n").unwrap();
+    let (ok, said) = run(&folder, "b.ra");
     assert!(!ok && said.contains("line 2") && said.contains("n//0"), "{said}");
 }
 
@@ -155,22 +158,22 @@ fn errors_point_into_the_file_that_was_written() {
 fn files_of_both_syntaxes_work_together() {
     let folder = folder("imports");
     let write = |name: &str, code: &str| fs::write(folder.join(name), code).unwrap();
-    write("main.rit", "import helpers\nprint(helpers.twice(4))\n");
-    write("helpers.rita", "twice n:int -> int\n n*2\n");
-    assert_eq!(run(&folder, "main.rit"), (true, "8\n".to_string()));
-    write("helpers.rit", "func twice(n is int) -> int:\n    return n * 2\n");
-    assert_eq!(run(&folder, "main.rit"), (true, "8\n".to_string()));
-    write("helpers.rit", "func twice(n is int) -> int:\n    return n * 3\n");
-    let (ok, said) = run(&folder, "main.rit");
+    write("main.ri", "import helpers\nprint(helpers.twice(4))\n");
+    write("helpers.ra", "twice n:int -> int\n n*2\n");
+    assert_eq!(run(&folder, "main.ri"), (true, "8\n".to_string()));
+    write("helpers.ri", "func twice(n is int) -> int:\n    return n * 2\n");
+    assert_eq!(run(&folder, "main.ri"), (true, "8\n".to_string()));
+    write("helpers.ri", "func twice(n is int) -> int:\n    return n * 3\n");
+    let (ok, said) = run(&folder, "main.ri");
     assert!(!ok && said.contains("are not the same program"), "{said}");
 }
 
 #[test]
 fn translate_does_not_write_over_its_source() {
     let folder = folder("over");
-    fs::write(folder.join("a.rit"), "print(1)\n").unwrap();
-    let (ok, _, err) = ritsu(&["translate", "a.rit", "-o", "a.rit"], &folder);
+    fs::write(folder.join("a.ri"), "print(1)\n").unwrap();
+    let (ok, _, err) = ritsu(&["translate", "a.ri", "-o", "a.ri"], &folder);
     assert!(!ok && err.contains("overwrite"), "{err}");
-    let (ok, out, _) = ritsu(&["translate", "a.rit"], &folder);
+    let (ok, out, _) = ritsu(&["translate", "a.ri"], &folder);
     assert!(ok && out == "print 1\n", "{out}");
 }

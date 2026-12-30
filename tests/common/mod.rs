@@ -81,7 +81,7 @@ pub fn program(code: &str) -> Command {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
     let name = format!("{}{}", env!("CARGO_CRATE_NAME"), NEXT.fetch_add(1, Ordering::Relaxed));
     let base: PathBuf = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
-    let (source, exe) = (base.with_extension("rit"), base.with_extension("exe"));
+    let (source, exe) = (base.with_extension("ri"), base.with_extension("exe"));
     fs::write(&source, code).unwrap();
     let built = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("build").arg(&source).arg("-o").arg(&exe).output().unwrap();
     assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));

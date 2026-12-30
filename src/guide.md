@@ -1,11 +1,11 @@
 # Ritsu in one page
 
-Ritsu reads like Python and compiles to a fast program of one file that needs nothing installed. Files end in `.rit`.
+Ritsu reads like Python and compiles to a fast program of one file that needs nothing installed. Files end in `.ri`.
 
-    ritsu run app.rit a b              build and run; "a" and "b" are its args()
-    ritsu test app.rit                 run its tests
-    ritsu build app.rit                make the program ./app
-    ritsu build app.rit --for linux    for another computer: mac, mac-arm, linux, linux-arm, windows
+    ritsu run app.ri a b              build and run; "a" and "b" are its args()
+    ritsu test app.ri                 run its tests
+    ritsu build app.ri                make the program ./app
+    ritsu build app.ri --for linux    for another computer: mac, mac-arm, linux, linux-arm, windows
 
 Add `--agent` to get mistakes in as few words as possible: `4:11 unknown totl -> total` (line:column).
 
@@ -93,7 +93,7 @@ print(point.x + point.y)                   # prints 3
 
 A function sees its inputs, what it makes, and names that are set once to a fixed value. It can't change the caller's values; give back the new one instead: `xs = grow(xs)`. `b = a` never ties the two together: changing `b` leaves `a` alone.
 
-`import helpers` reads `helpers.rit` from the same folder. Use what is in it as `helpers.name`.
+`import helpers` reads `helpers.ri` from the same folder. Use what is in it as `helpers.name`.
 
 ## When things go wrong, and tests
 
@@ -107,7 +107,7 @@ try:
 except why:                     # the text that says what went wrong; or just except:
     print("no:", why)           # prints no: 7 is odd
 
-test "half":                    # only "ritsu test app.rit" runs this
+test "half":                    # only "ritsu test app.ri" runs this
     assert half(4) == 2
 ```
 
@@ -170,7 +170,7 @@ tool share(total is float, people is int) -> float:
 serve [share]
 ```
 
-    ritsu build app.rit
+    ritsu build app.ri
     claude mcp add share -- /full/path/to/app
 
 While a program serves, `print` goes to the error output. A tool that fails tells the AI why, and the program goes on.

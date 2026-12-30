@@ -14,7 +14,7 @@ struct Talk {
 /// Start the program, say these lines to it, and hang up.
 fn talk(code: &str, lines: &[&str]) -> Talk {
     let mut child = common::program(code)
-        .env("RITSU_SOURCE", "/somewhere/town.rit")
+        .env("RITSU_SOURCE", "/somewhere/town.ri")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

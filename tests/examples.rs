@@ -7,7 +7,7 @@ fn cases(dir: &str) -> Vec<PathBuf> {
     let mut found: Vec<PathBuf> = fs::read_dir(&root)
         .unwrap()
         .map(|e| e.unwrap().path())
-        .filter(|p| p.extension().is_some_and(|x| x == "rit"))
+        .filter(|p| p.extension().is_some_and(|x| x == "ri"))
         .collect();
     found.sort();
     assert!(!found.is_empty(), "no cases in {dir}");
@@ -180,10 +180,10 @@ fn run_snippet(code: &str, name: &str) -> String {
     fs::create_dir_all(&folder).unwrap();
     let (args, code) = match code.strip_prefix("$ ") {
         Some(rest) => rest.split_once('\n').unwrap(),
-        None => ("run main.rit", code),
+        None => ("run main.ri", code),
     };
     for (i, file) in code.split("\n--- ").enumerate() {
-        let (name, code) = if i == 0 { ("main.rit", file) } else { file.split_once('\n').unwrap() };
+        let (name, code) = if i == 0 { ("main.ri", file) } else { file.split_once('\n').unwrap() };
         fs::write(folder.join(name), format!("{code}\n")).unwrap();
     }
     let mut command = Command::new(env!("CARGO_BIN_EXE_ritsu"));

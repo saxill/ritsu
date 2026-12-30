@@ -1,6 +1,6 @@
 # Sorts messages from customers and drafts an answer to each, all at once.
-#   ritsu run agent_inbox.rit                  with the messages below
-#   ritsu run agent_inbox.rit a.txt b.txt      with your own, one in each file
+#   ritsu run agent_inbox.ri                  with the messages below
+#   ritsu run agent_inbox.ri a.txt b.txt      with your own, one in each file
 # Nothing is sent. Needs a key for Claude in ANTHROPIC_API_KEY.
 ORDERS = {"1041": "sent on Monday, arrives on Thursday", "1042": "waiting for payment"}
 MESSAGES = [
