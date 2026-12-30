@@ -2,6 +2,85 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: The missing half of the language
+
+```
+import helpers
+
+group Task(text is str, done is bool = False)
+FILE = "todo.json"
+
+try:
+    tasks = file.read(FILE) -> list[Task]
+except why:
+    print("starting fresh:", why)
+    tasks = [Task("sleep")]
+
+left = [t.text for t in tasks if not t.done]
+print(f"{len(left)} of {len(tasks)} to do")
+
+parallel:
+    a = http.get("https://example.com/a")
+    b = http.get("https://example.com/b")
+```
+
+**Values**
+- **Dictionaries:** `ages = {"bob": 3}`, `ages["amy"] = 4`, `"bob" in ages`, `ages.get("dan", 0)`, `keys`, `values`, `pop`. Keys are str or int and stay in the order they were added. A key that isn't there stops the program with its name.
+- **Parts:** `xs[1:3]`, `name[:2]`, `name[::-1]`. A part is always a new value.
+- **Text with values in it:** `f"{name}: {price:.2f}"`, with widths, zeros, commas and percent.
+- **Long texts** in `"""`. The indentation that all lines share is left out.
+- **Shorter lists:** `[x * 2 for x in xs if x > 1]`, and the same for dictionaries.
+- **More for lists and text:** `insert`, `pop(i)`, `find`, `count`, `xs + ys`, `[0] * 10`, `sort(xs, reverse=True)`, `lines`, `split()`, `is_digit`, `is_letter`, `is_space`, `ord`, `chr`.
+- **Numbers:** `**`, `0xff`, `1_000`, `round`, `abs`, `sum`, `max(a, b, c)`, and bits with `& | ^ ~ << >>`. A shift that gets too big stops the program, like all int maths.
+
+**Lines**
+- `a, b = b, a`, `a, b = pair`, `for i, x in xs`, `for key, value in ages`, `for a, b, c in rows`, `range(10, 0, -1)`, `x if ok else y`, `0 < x < 10`, `if done: break`, `pass`.
+- **Inputs with a usual value:** `func greet(name is str, loud is bool = False)`, called as `greet("bo", loud=True)`. Groups can have them too, and JSON that leaves them out gets them.
+- **Fixed values:** a name set once at the top, like `LIMIT = 10`, can be read in every function.
+
+**When things go wrong**
+- **`try:` / `except why:`** catches anything that would stop the program, also inside functions. `why` is the message. `fail("...")` stops with your own message.
+- **Tests:** `test "name":` with `assert`, run by `ritsu test app.rit`. A failed assert shows both sides.
+
+**The computer**
+- `file.read`, `write`, `append`, `exists`, `list`, `delete`, `make_folder`; `input`, `args`, `run([...])`, `exit`; `math`, `random` and `time`.
+
+**More than one thing at once**
+- **`parallel:`** runs each line under it at the same time. **`parallel for`** does it for the rounds of a loop. Rounds can only add to what is outside (`xs.add(x)`, `total += n`, `d[key] = x`), so they can't disturb each other, and the result is the same every time. On this 4-core Mac, counting primes got 3.7 times faster.
+
+**More than one file**
+- `import helpers` reads `helpers.rit` from the same folder. Its names are used as `helpers.name`.
+
+**Messages**
+- About 60 habits from Python, JavaScript and others now get an answer that says what to write in Ritsu: `sorted` to `sort`, `None`, `lambda`, `switch`, `===`, `//` notes, `import json`, curly quotes, invisible characters.
+
+**Fixed**
+- Positions inside positions, `a[b[c[d]]]`, took twice as long to build for each level. 100 levels now take 0.1s.
+- Very deep code (thousands of brackets or `elif` in a row) crashed the compiler.
+- Files with Windows' invisible mark at the start were refused.
+
+**Speed.** Nothing got slower. Against Rust (`-O`, overflow checks on), measured on battery:
+
+| | Ritsu | Rust | Python |
+|---|---|---|---|
+| Primes and Fibonacci | 1.41s | 1.41s | |
+| A million records, sorting, text | 0.58s | 0.97s | |
+| 3 million counts in a dict, by text | 0.30s | 0.64s | 1.97s |
+| 5 million numbers put in a dict | 0.11s | 0.14s | 1.04s |
+
+Rust's own dictionary mixes its keys more carefully, which takes time. Ritsu mixes them quickly, starting from a different random number in each program run.
+
+**Choices I made; say so if you want one changed**
+- A dictionary's `get` always needs the value to use if the key isn't there, because there is no None.
+- `round(x)` gives an int. `**` between ints stays an int.
+- `except` can't choose between kinds of errors; it gets the message. There is no `finally`.
+- Running out of memory, going too deep into functions, and `exit()` can't be caught.
+- In a program of several files, only the main one has loose lines. The others hold funcs, groups, tools, agents, tests and fixed values.
+
+**Not there yet:** classes, sets, `lambda`, groups that hold functions, talking to databases, being a web server, a package manager, colours in an editor. A real question to Claude is still untested, because it needs your key.
+
+**Checked:** random programs, compared with Python line by line, on this Mac and on Linux, Linux on ARM, Windows and Mac machines at GitHub. New examples: `examples/todo.rit`, and eight larger programs in `tests/programs`, such as a sudoku solver and a small language.
+
 ## 2026-12-30: Milestone 5: tools, agents and the guide
 
 ```

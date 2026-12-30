@@ -72,11 +72,13 @@ Decisions I made (change any of them):
   - A function can't change the caller's list behind its back. It returns the new one: `cities = add(cities)`, which does not copy.
   - Data can't point back at itself, so nothing leaks.
   - The cost is that some copies are not visible in the code. `ritsu build --copies` lists every line that makes one.
-- **Errors at runtime:** the program stops with a message and line number. Catching errors comes later.
+- **Errors at runtime:** the program stops with a message and line number, unless it happens under `try:`. `except why:` gets the message. There are no kinds of errors to choose between, and no None: `get(key, default)` and `find` (-1) say what to do when something isn't there.
+- **Fixed values:** functions see only their inputs and what they make, plus names that are set once at the top to a fixed value. So a function never depends on when it is called.
+- **Several files:** `import helpers` reads `helpers.rit` from the folder of the main file. Imported files can't have loose lines, so importing never does anything by itself.
 - **Tools:** the compiler builds the description the model needs from the function's name, types and docstring. A tool without that text is not accepted. If a tool fails while a model is using it, the model is told why and the program goes on.
 - **Serving:** over MCP, through the program's normal input and output. What the program prints goes to the error output instead.
 - **Agents:** Claude first. The API key is read from an environment variable and never stored in the program. Text on an agent's first lines is what the model is told before every question. Each `ask` starts a new conversation. `helper.ask("...") -> City` makes the model answer in that form.
-- **Running things at once:** a `parallel:` block, each line on its own thread.
+- **Running things at once:** a `parallel:` block, each line on its own thread, and `parallel for`, whose rounds can only add to what is outside. That is checked before the program runs, so there are no races and the result is always the same.
 - **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
 - **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
 - **One syntax, two error styles:** there is one way to write code. Errors read in full for people, and `--agent` prints a short form that costs a model fewer tokens. Both come from the same error, so they cannot disagree.
@@ -98,7 +100,9 @@ Each step ends with something you can run.
 3. Clear error messages, including a warning when a function changes its input but never returns it. **Done.**
 4. HTTP and JSON. **Done.**
 5. `tool`, `serve` and `agent`, with `ritsu guide`. **Done.**
-6. `parallel`, then speed measurements against Rust and Python.
+6. `parallel`, dictionaries, `try`, files, tests, `import`, and speed measurements against Rust and Python. **Done.**
+
+Possible next steps: an editor plugin, a web server, databases, keeping small values inside others instead of apart (faster), more than one conversation turn with an agent.
 
 ## Learned from Rattle and Blood
 
