@@ -1,0 +1,33 @@
+# A to-do list kept in a file.
+#   ritsu run todo.rit add buy milk
+#   ritsu run todo.rit done 1
+#   ritsu run todo.rit
+#   ritsu test todo.rit
+PATH = "todo.json"
+group Task(text is str, done is bool = False)
+
+func change(tasks is list[Task], words is list[str]) -> list[Task]:
+    if words[0] == "add":
+        tasks.add(Task(words[1:].join(" ")))
+    elif words[0] == "done":
+        tasks[(words[1] -> int) - 1].done = True
+    else:
+        fail(f"write add or done, not {words[0]}")
+    return tasks
+
+func shown(tasks is list[Task]) -> list[str]:
+    return [f"{i + 1}. [{'x' if t.done else ' '}] {t.text}" for i, t in tasks]
+
+tasks is list[Task] = []
+if file.exists(PATH):
+    tasks = file.read(PATH) -> list[Task]
+if len(args()) > 0:
+    tasks = change(tasks, args())
+    file.write(PATH, (tasks -> str))
+for line in shown(tasks):
+    print(line)
+
+test "adding and finishing":
+    tasks = change([], ["add", "buy", "milk"])
+    tasks = change(tasks, ["done", "1"])
+    assert shown(tasks) == ["1. [x] buy milk"]

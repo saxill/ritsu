@@ -1,0 +1,7 @@
+1 + 2 * x = 7.0
+(1 + 2) * x = 9.0
+10 / 4 - half = 2.0
+2 * ! the text ended too early
+(1 ! missing )
+y ! y has no value
+1 / 0 ! division by zero

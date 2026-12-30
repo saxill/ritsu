@@ -1,0 +1,32 @@
+func shift(text is str, by is int) -> str:
+    out = ""
+    for c in text:
+        if "a" <= c <= "z": out += chr((ord(c) - ord("a") + by) % 26 + ord("a"))
+        elif "A" <= c <= "Z": out += chr((ord(c) - ord("A") + by) % 26 + ord("A"))
+        else: out += c
+    return out
+secret = shift("Hello, World!", 3)
+print(secret, shift(secret, -3))
+
+func roman(n is int) -> str:
+    out = ""
+    for (value, sign) in [(value = 1000, sign = "M"), (value = 900, sign = "CM"), (value = 500, sign = "D"), (value = 400, sign = "CD"), (value = 100, sign = "C"), (value = 90, sign = "XC"), (value = 50, sign = "L"), (value = 40, sign = "XL"), (value = 10, sign = "X"), (value = 9, sign = "IX"), (value = 5, sign = "V"), (value = 4, sign = "IV"), (value = 1, sign = "I")]:
+        while n >= value:
+            out += sign
+            n -= value
+    return out
+print([roman(n) for n in [1994, 2026, 4]])
+
+func collatz(n is int) -> int:
+    steps = 0
+    while n != 1:
+        n = n // 2 if n % 2 == 0 else 3 * n + 1
+        steps += 1
+    return steps
+best = 0
+at = 0
+for n in range(1, 300000):
+    s = collatz(n)
+    if s > best:
+        best, at = s, n
+print(at, best)

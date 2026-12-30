@@ -1,0 +1,34 @@
+func options(grid is list[list[int]], row is int, col is int) -> list[int]:
+    used = [False] * 10
+    for i in range(9):
+        used[grid[row][i]] = True
+        used[grid[i][col]] = True
+        used[grid[row // 3 * 3 + i // 3][col // 3 * 3 + i % 3]] = True
+    return [n for n in range(1, 10) if not used[n]]
+
+func solve(grid is list[list[int]]) -> list[list[int]]:
+    for row in range(9):
+        for col in range(9):
+            if grid[row][col] == 0:
+                for n in options(grid, row, col):
+                    grid[row][col] = n
+                    done = solve(grid)
+                    if done != []:
+                        return done
+                return []
+    return grid
+
+puzzle = """
+    53..7....
+    6..195...
+    .98....6.
+    8...6...3
+    4..8.3..1
+    7...2...6
+    .6....28.
+    ...419..5
+    ....8..79
+    """
+grid = [[0 if c == "." else (c -> int) for c in line] for line in puzzle.split()]
+for row in solve(grid):
+    print([(n -> str) for n in row].join(" "))

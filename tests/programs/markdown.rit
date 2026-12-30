@@ -1,0 +1,38 @@
+func inline(text is str) -> str:
+    out = ""
+    bold = False
+    i = 0
+    while i < len(text):
+        if text[i:i + 2] == "**":
+            out += "</b>" if bold else "<b>"
+            bold = not bold
+            i += 2
+        else:
+            out += {"<": "&lt;", ">": "&gt;", "&": "&amp;"}.get(text[i], text[i])
+            i += 1
+    return out
+
+func html(source is str) -> str:
+    out is list[str] = []
+    in_list = False
+    for line in source.lines():
+        is_item = line.starts_with("- ")
+        if is_item and not in_list: out.add("<ul>")
+        if not is_item and in_list: out.add("</ul>")
+        in_list = is_item
+        if line.starts_with("#"):
+            level = len(line) - len(line.replace("#", ""))
+            out.add(f"<h{level}>{inline(line[level:].trim())}</h{level}>")
+        elif is_item: out.add(f"<li>{inline(line[2:])}</li>")
+        elif line.trim() != "": out.add(f"<p>{inline(line)}</p>")
+    if in_list: out.add("</ul>")
+    return out.join("\n")
+
+print(html("""
+    # Title
+    Some **bold** text & more <here>.
+
+    - one
+    - **two**
+    ## End
+    """))

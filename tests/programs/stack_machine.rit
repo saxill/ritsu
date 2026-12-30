@@ -1,0 +1,30 @@
+# A tiny stack machine.
+group Op(name is str, number is int = 0)
+func run_ops(code is list[Op]) -> list[int]:
+    stack is list[int] = []
+    memory is dict[int, int] = {}
+    at = 0
+    out is list[int] = []
+    while at < len(code):
+        op = code[at]
+        at += 1
+        if op.name == "push": stack.add(op.number)
+        elif op.name == "add": stack.add(stack.pop() + stack.pop())
+        elif op.name == "sub":
+            b, a = stack.pop(), stack.pop()
+            stack.add(a - b)
+        elif op.name == "store": memory[op.number] = stack.pop()
+        elif op.name == "load": stack.add(memory[op.number])
+        elif op.name == "jump_if":
+            if stack.pop() != 0: at = op.number
+        elif op.name == "out": out.add(stack.pop())
+        else: fail(f"unknown operation {op.name}")
+    return out
+program = [Op("push", 5), Op("store", 0), Op("load", 0), Op("out"), Op("load", 0), Op("push", 1), Op("sub"), Op("store", 0), Op("load", 0), Op("jump_if", 2)]
+print(run_ops(program))
+try:
+    print(run_ops([Op("add")]))
+except why: print(why)
+try:
+    print(run_ops([Op("dance")]))
+except why: print(why)

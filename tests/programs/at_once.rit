@@ -1,0 +1,34 @@
+# Lines and rounds that run at the same time, and what happens if one fails.
+LIMIT = 5
+func work(n is int) -> list[str]:
+    if n > LIMIT: fail(f"{n} is too much")
+    return [f"{n}"] * n
+
+parallel:
+    a = work(2)
+    b = work(3)
+print(a, b)
+
+words is list[str] = ["start"]
+sizes is dict[str, int] = {}
+total = 0
+parallel for n in range(6):
+    made = work(n)
+    words += made
+    sizes[f"n{n}"] = len(made)
+    total += len(made)
+print(len(words), sizes, total)
+
+kept = 7
+try:
+    parallel for n in range(20):
+        kept += len(work(n))
+except why:
+    print(why, kept)
+
+func count(low is int, high is int) -> int:
+    found = 0
+    parallel for n in range(low, high, 2):
+        if n % 3 == 0: found += 1
+    return found
+print(count(1, 100001))

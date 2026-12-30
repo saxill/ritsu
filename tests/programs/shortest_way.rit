@@ -1,0 +1,50 @@
+group Edge(to is str, cost is int)
+group Step(cost is int, node is str)
+
+func push(heap is list[Step], step is Step) -> list[Step]:
+    heap.add(step)
+    i = len(heap) - 1
+    while i > 0:
+        up = (i - 1) // 2
+        if heap[up].cost <= heap[i].cost: break
+        heap[up], heap[i] = heap[i], heap[up]
+        i = up
+    return heap
+
+func pop(heap is list[Step]) -> (step is Step, heap is list[Step]):
+    first = heap[0]
+    last = heap.pop()
+    if len(heap) == 0:
+        return (step = first, heap = heap)
+    heap[0] = last
+    i = 0
+    while True:
+        low = i
+        for child in [2 * i + 1, 2 * i + 2]:
+            if child < len(heap) and heap[child].cost < heap[low].cost:
+                low = child
+        if low == i: break
+        heap[low], heap[i] = heap[i], heap[low]
+        i = low
+    return (step = first, heap = heap)
+
+func shortest(graph is dict[str, list[Edge]], start is str) -> dict[str, int]:
+    best = {start: 0}
+    heap = [Step(0, start)]
+    while len(heap) > 0:
+        step, heap = pop(heap)
+        if step.cost > best[step.node]: continue
+        for edge in graph.get(step.node, []):
+            cost = step.cost + edge.cost
+            if edge.to not in best or cost < best[edge.to]:
+                best[edge.to] = cost
+                heap = push(heap, Step(cost, edge.to))
+    return best
+
+graph = {
+    "a": [Edge("b", 7), Edge("c", 3)],
+    "b": [Edge("d", 2)],
+    "c": [Edge("b", 1), Edge("d", 8)],
+    "d": [],
+}
+print(shortest(graph, "a"))

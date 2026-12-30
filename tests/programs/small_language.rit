@@ -1,0 +1,72 @@
+# Reads a small language into a tree, and works it out.
+group Tree(kind is str, text is str = "", parts is list[Tree] = [])
+group Reader(words is list[str], at is int = 0)
+
+func words(text is str) -> list[str]:
+    found is list[str] = []
+    word = ""
+    for c in text + " ":
+        if c.is_letter() or c.is_digit():
+            word += c
+            continue
+        if word != "":
+            found.add(word)
+            word = ""
+        if not c.is_space():
+            found.add(c)
+    return found
+
+func value(r is Reader) -> (tree is Tree, reader is Reader):
+    if r.at >= len(r.words):
+        fail("the text ended too early")
+    word = r.words[r.at]
+    r.at += 1
+    if word == "(":
+        inner, r = sum_of(r)
+        if r.at >= len(r.words) or r.words[r.at] != ")":
+            fail("missing )")
+        r.at += 1
+        return (tree = inner, reader = r)
+    if word.is_digit():
+        return (tree = Tree("number", word), reader = r)
+    if word.is_letter():
+        return (tree = Tree("name", word), reader = r)
+    fail(f"did not expect {word}")
+
+func product(r is Reader) -> (tree is Tree, reader is Reader):
+    left, r = value(r)
+    while r.at < len(r.words) and r.words[r.at] in ["*", "/"]:
+        sign = r.words[r.at]
+        r.at += 1
+        right, r = value(r)
+        left = Tree("math", sign, [left, right])
+    return (tree = left, reader = r)
+
+func sum_of(r is Reader) -> (tree is Tree, reader is Reader):
+    left, r = product(r)
+    while r.at < len(r.words) and r.words[r.at] in ["+", "-"]:
+        sign = r.words[r.at]
+        r.at += 1
+        right, r = product(r)
+        left = Tree("math", sign, [left, right])
+    return (tree = left, reader = r)
+
+func work_out(t is Tree, names is dict[str, float]) -> float:
+    if t.kind == "number": return (t.text -> float)
+    if t.kind == "name":
+        if t.text not in names: fail(f"{t.text} has no value")
+        return names[t.text]
+    a = work_out(t.parts[0], names)
+    b = work_out(t.parts[1], names)
+    if t.text == "+": return a + b
+    if t.text == "-": return a - b
+    if t.text == "*": return a * b
+    return a / b
+
+names = {"x": 3.0, "half": 0.5}
+for text in ["1 + 2 * x", "(1 + 2) * x", "10 / 4 - half", "2 *", "(1", "y", "1 / 0"]:
+    try:
+        tree, rest = sum_of(Reader(words(text)))
+        print(text, "=", work_out(tree, names))
+    except why:
+        print(text, "!", why)

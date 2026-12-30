@@ -1,0 +1,30 @@
+WINS = [[0, 1, 2], [3, 4, 5], [6, 7, 8], [0, 3, 6], [1, 4, 7], [2, 5, 8], [0, 4, 8], [2, 4, 6]]
+
+func winner(board is list[str]) -> str:
+    for a, b, c in WINS:
+        if board[a] != " " and board[a] == board[b] == board[c]:
+            return board[a]
+    return "draw" if " " not in board else ""
+
+func best(board is list[str], player is str) -> (score is int, move is int):
+    done = winner(board)
+    if done == "X": return (score = 1, move = -1)
+    if done == "O": return (score = -1, move = -1)
+    if done == "draw": return (score = 0, move = -1)
+    top = (score = -2 if player == "X" else 2, move = -1)
+    for i, square in board:
+        if square != " ": continue
+        board[i] = player
+        score, _ = best(board, "O" if player == "X" else "X")
+        board[i] = " "
+        if player == "X" and score > top.score or player == "O" and score < top.score:
+            top = (score = score, move = i)
+    return top
+
+board = [" "] * 9
+player = "X"
+while winner(board) == "":
+    board[best(board, player).move] = player
+    player = "O" if player == "X" else "X"
+for row in range(3): print(board[row * 3:row * 3 + 3].join("|"))
+print(winner(board))

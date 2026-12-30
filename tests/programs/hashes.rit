@@ -1,0 +1,26 @@
+# FNV-1a and a small random generator, kept inside 32 bits.
+func fnv(text is str) -> int:
+    h = 0x811c9dc5
+    for c in text:
+        h = ((h ^ ord(c)) * 0x01000193) & 0xffffffff
+    return h
+print(fnv("hello"), fnv(""))
+func next(state is int) -> int:
+    x = state
+    x ^= (x << 13) & 0xffffffff
+    x ^= x >> 17
+    x ^= (x << 5) & 0xffffffff
+    return x
+s = 2463534242
+for _ in range(5):
+    s = next(s)
+    print(s, end=" ")
+print()
+func hex(n is int) -> str:
+    digits = "0123456789abcdef"
+    out = ""
+    while True:
+        out = digits[n & 15] + out
+        n >>= 4
+        if n == 0: return out
+print(hex(fnv("hello")))

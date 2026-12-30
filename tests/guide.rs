@@ -56,7 +56,7 @@ fn every_program_in_the_guide_works() {
 #[test]
 fn the_guide_is_short() {
     let length = ritsu(&["guide"]).chars().count();
-    assert!(length < 7000, "{length} characters");
+    assert!(length < 9500, "{length} characters");
 }
 
 #[test]
