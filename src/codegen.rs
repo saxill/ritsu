@@ -13,6 +13,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
+use crate::cache::{self, Cache};
 use crate::typed::{Best, BinOp, Expr, ExprKind, Func, Look, Over, Parallel, Part, Program, Stmt, StmtKind, Try, Type, each_stmt};
 
 type Failure = String;
@@ -227,10 +228,20 @@ struct Shared<'a> {
     tries: Vec<(FuncId, Context)>,
     /// Where each value is that every function can read.
     constants: Vec<DataId>,
+    /// Where the line numbers of the function being made go, and those so far.
+    lines: Option<(DataId, Vec<u64>)>,
 }
 
 /// Produce the bytes of an object file for one kind of computer, and the copies it makes.
-pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copied>), Failure> {
+pub struct Object {
+    pub bytes: Vec<u8>,
+    pub copies: Vec<Copied>,
+    /// How many functions had their machine code made now, and how many had it kept.
+    pub made: usize,
+    pub reused: usize,
+}
+
+pub fn object_file(program: &Program, triple: &str, cache: &Cache) -> Result<Object, Failure> {
     let mut flags = settings::builder();
     flags.set("opt_level", "speed").map_err(|e| e.to_string())?;
     // Windows moves programs in memory in its own way.
@@ -272,14 +283,16 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
     }
 
     let ids = funcs.iter().map(|(id, _)| *id).collect();
-    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new(), tries: Vec::new(), constants };
+    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new(), tries: Vec::new(), constants, lines: None };
     let mut made: Vec<(&Func, FuncId, Context)> = Vec::new();
     for (f, (id, sig)) in program.funcs.iter().zip(funcs) {
         let context = define(&mut shared, f, sig, false);
+        shared.keep_lines();
         made.push((f, id, context));
         made.extend(shared.tries.drain(..).map(|(id, context)| (f, id, context)));
     }
     let context = define(&mut shared, &program.main, main_sig, true);
+    shared.keep_lines();
     made.push((&program.main, main_id, context));
     made.extend(shared.tries.drain(..).map(|(id, context)| (&program.main, id, context)));
 
@@ -290,19 +303,42 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
             small.0.insert(*id, context.func.clone());
         }
     }
-    for (f, id, mut context) in made {
-        let failed = |e: String| format!("{}: {e}", f.name);
-        context.inline(&mut small).map_err(|e| failed(e.to_string()))?;
-        shared.module.define_function(id, &mut context).map_err(|e| failed(format!("{e:?}")))?;
+    // Pasting is quick, and comes first, so that what is looked up in the cache
+    // includes what was pasted: a change to a small function reaches its callers.
+    for (f, _, context) in &mut made {
+        context.inline(&mut small).map_err(|e| format!("{}: {e}", f.name))?;
     }
+    let contexts = made.iter_mut().map(|(_, _, context)| context).collect();
+    let compiled = cache::compile_all(shared.module.isa(), cache, contexts);
+    // Put in the file in the order of the program, whichever thread finished first.
+    let mut kept = Vec::with_capacity(made.len());
+    for ((f, id, context), one) in made.iter().zip(compiled) {
+        let failed = |e: String| format!("{}: {e}", f.name);
+        let one = one.map_err(failed)?;
+        let relocs = one.code.relocs(&context.func, *id);
+        let defined = shared.module.define_function_bytes(*id, one.code.alignment, &one.code.bytes, &relocs);
+        defined.map_err(|e| failed(format!("{e:?}")))?;
+        kept.push(one);
+    }
+    cache.save(&kept);
+    let reused = kept.iter().filter(|one| one.reused).count();
 
     let mut copies = shared.copies;
     copies.sort();
-    let object = shared.module.finish().emit().map_err(|e| e.to_string())?;
-    Ok((object, copies))
+    let bytes = shared.module.finish().emit().map_err(|e| e.to_string())?;
+    Ok(Object { bytes, copies, made: kept.len() - reused, reused })
 }
 
 impl Shared<'_> {
+    /// Write out the line numbers the function just made mentions.
+    fn keep_lines(&mut self) {
+        let Some((id, lines)) = self.lines.take() else { return };
+        let mut data = DataDescription::new();
+        data.define(lines.iter().flat_map(|line| line.to_le_bytes()).collect());
+        data.set_align(8);
+        self.module.define_data(id, &data).expect("new data");
+    }
+
     /// Put a text in the program's own data: its length, 0 for "never free
     /// this", and its bytes. Must match `Str` in runtime/values.rs.
     fn text(&mut self, text: &str) -> DataId {
@@ -663,10 +699,23 @@ impl Body<'_, '_, '_> {
         self.builder.set_cold_block(stop);
         self.builder.ins().brif(bad, stop, &[], fine, &[]);
         self.builder.switch_to_block(stop);
-        let line = self.builder.ins().iconst(types::I64, line as i64);
+        let line = self.line(line);
         self.call_runtime(failure, &[line]);
         self.builder.ins().trap(TrapCode::user(1).unwrap());
         self.builder.switch_to_block(fine);
+    }
+
+    /// A line number, for a message. It is read from data and not written into
+    /// the code, so that a function that only moved keeps the same code.
+    fn line(&mut self, line: usize) -> Value {
+        let module = &mut self.shared.module;
+        let (id, lines) = self.shared.lines.get_or_insert_with(|| {
+            (module.declare_anonymous_data(false, false).expect("a new data name"), Vec::new())
+        });
+        let (id, at) = (*id, lines.len());
+        lines.push(line as u64);
+        let table = self.data(id);
+        self.builder.ins().load(types::I64, TRUSTED, table, 8 * at as i32)
     }
 
     fn data(&mut self, id: DataId) -> Value {
@@ -909,7 +958,7 @@ impl Body<'_, '_, '_> {
         let outside = self.builder.ins().icmp(IntCC::UnsignedGreaterThanOrEqual, from_end, len);
         self.builder.ins().brif(outside, stop, &[], fine, &[from_end.into()]);
         self.builder.switch_to_block(stop);
-        let line = self.number(line);
+        let line = self.line(line);
         self.call_runtime("rt_fail_position", &[line, index, len]);
         self.builder.ins().trap(TrapCode::user(1).unwrap());
         self.builder.switch_to_block(fine);
@@ -1136,7 +1185,7 @@ impl Body<'_, '_, '_> {
             }
             StmtKind::Range { slot, start, end, step: Some(step), body } => {
                 let [first, last, by] = [start, end, step].map(|part| self.look(part).word);
-                let line = self.number(step.line);
+                let line = self.line(step.line);
                 let rounds = self.call_runtime("rt_range_len", &[first, last, by, line]).unwrap();
                 let zero = self.number(0);
                 self.count(zero, rounds, is_small(body), |b, at, next, after| {
@@ -1361,7 +1410,7 @@ impl Body<'_, '_, '_> {
                     let kind = self.kind(&self.f.locals[slot]);
                     write(self, first_kind + i, kind);
                 }
-                let line = self.number(stmt.line);
+                let line = self.line(stmt.line);
                 self.call_runtime("rt_parallel_for", &[frame, line]);
             }
         }
@@ -1658,7 +1707,7 @@ impl Body<'_, '_, '_> {
             }
             ExprKind::Convert(inner) => {
                 let val = self.look(inner);
-                let line = self.number(line);
+                let line = self.line(line);
                 let value = val.word;
                 let result = match (&inner.ty, &expr.ty) {
                     (Type::Int, Type::Float) => self.builder.ins().fcvt_from_sint(types::F64, value),
@@ -1733,14 +1782,14 @@ impl Body<'_, '_, '_> {
                 let at = key.word;
                 if let Type::Dict(..) = base.ty {
                     let kind = self.kind(&base.ty);
-                    let line_number = self.number(line);
+                    let line_number = self.line(line);
                     let address = self.call_runtime("rt_dict_at", &[whole.word, at, kind, line_number]).unwrap();
                     let found = self.part(whole, &base.ty, address, 0, &expr.ty, line);
                     self.release(key, &index.ty);
                     return Some(found);
                 }
                 if base.ty == Type::Str {
-                    let line = self.number(line);
+                    let line = self.line(line);
                     let letter = self.call_runtime("rt_str_at", &[whole.word, at, line]).unwrap();
                     self.release(whole, &base.ty);
                     letter
@@ -1752,7 +1801,7 @@ impl Body<'_, '_, '_> {
             }
             ExprKind::Best { list, field, by } => {
                 let whole = self.look(list);
-                let line_number = self.number(line);
+                let line_number = self.line(line);
                 let at = if *by == Best::Random {
                     self.call_runtime("rt_list_pick", &[whole.word, line_number]).unwrap()
                 } else {
@@ -1798,7 +1847,7 @@ impl Body<'_, '_, '_> {
             ExprKind::Pop(list, at) => {
                 let at = at.as_ref().map(|at| (self.look(at), &at.ty));
                 let whole = self.look(list).word;
-                let line = self.number(line);
+                let line = self.line(line);
                 let word = match (at, &list.ty) {
                     (Some((key, key_ty)), Type::Dict(..)) => {
                         let kind = self.kind(&list.ty);
@@ -1823,7 +1872,7 @@ impl Body<'_, '_, '_> {
                 let before = self.load(talk_word, 0, &Type::Str);
                 let room = self.builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
                 let after = self.builder.ins().stack_addr(I, room, 0);
-                let line = self.number(line);
+                let line = self.line(line);
                 let said = self.call_runtime("rt_agent_go_on", &[agent, asked.word, before, after, line]).unwrap();
                 self.release(asked, &question.ty);
                 let messages = self.builder.ins().load(types::I64, TRUSTED, after, 0);
@@ -1894,7 +1943,7 @@ impl Body<'_, '_, '_> {
                     words.push(if *input == I { self.to_word(val.word, &expr.ty) } else { val.word });
                 }
                 if *with_line {
-                    words.push(self.number(line));
+                    words.push(self.line(line));
                 }
                 let result = self.call_runtime(name, &words);
                 self.done(&exprs, &vals);

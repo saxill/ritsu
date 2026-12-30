@@ -66,7 +66,8 @@ impl Target {
         let mut command = if self.triple.contains("apple") { self.mac_linker() } else { lld()? };
         if self.triple.contains("apple") {
             command.arg(at("program.o")).arg(at("libritsu_rt.a"));
-            command.args(["-Wl,-dead_strip", "-Wl,-stack_size,0x4000000"]);
+            // "-S" leaves out where the linker found things, so the same program gives the same file.
+            command.args(["-Wl,-dead_strip", "-Wl,-S", "-Wl,-stack_size,0x4000000"]);
         } else if self.is_windows() {
             command.args(["-flavor", "gnu", "-m", "i386pep", "--gc-sections", "-s", "--subsystem", "console"]);
             command.args(["--entry", "rt_windows_start", "--stack", "67108864"]);

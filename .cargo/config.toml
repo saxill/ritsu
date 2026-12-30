@@ -1,0 +1,3 @@
+# Tests build programs. Keep what they cache out of the usual place.
+[env]
+RITSU_CACHE = { value = "target/test-cache", relative = true }

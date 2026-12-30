@@ -1,4 +1,5 @@
 mod ast;
+mod cache;
 mod check;
 mod codegen;
 mod error;
@@ -198,15 +199,20 @@ fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Read
     }
     own::analyze(&mut program);
     opt::optimize(&mut program);
-    let (object, copies) = codegen::object_file(&program, target.triple).map_err(|e| format!("ritsu could not make machine code: {e}"))?;
+    let cache = cache::Cache::open(source, target.triple, testing);
+    let object = codegen::object_file(&program, target.triple, &cache)
+        .map_err(|e| format!("ritsu could not make machine code: {e}"))?;
+    if std::env::var_os("RITSU_BUILD_REPORT").is_some() {
+        eprintln!("machine code: {} made, {} reused", object.made, object.reused);
+    }
 
     let scratch = Scratch::new()?;
-    target.link(&scratch.0, &object, out)?;
+    target.link(&scratch.0, &object.bytes, out)?;
     let place = |line| {
         let (file, line, _) = files.line(line);
         file.map_or(String::new(), |file| file + ", ") + &format!("line {line}")
     };
-    Ok(copies.into_iter().map(|(line, what)| format!("{}: copies {what}", place(line))).collect())
+    Ok(object.copies.into_iter().map(|(line, what)| format!("{}: copies {what}", place(line))).collect())
 }
 
 fn run(source: &Path, args: &[String], testing: bool, reader: Reader) -> Result<ExitCode, String> {
