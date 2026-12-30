@@ -2,6 +2,10 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Agent files end in .ria
+
+- The short syntax for AI agents is now `.ria`, not `.ra`, which is also the ending of old RealAudio files. Files ending `.ra` are refused.
+
 ## 2026-12-30: New file endings
 
 - Programs now end in `.ri`, and the short syntax for AI agents in `.ra`. They were `.rit` and `.rita`; the entries below use the old names.

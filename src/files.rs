@@ -1,5 +1,5 @@
 //! A program can be made of several files. "import helpers" loads helpers.ri
-//! or helpers.ra from the same folder, and what is in it is used as helpers.name.
+//! or helpers.ria from the same folder, and what is in it is used as helpers.name.
 //!
 //! All files are joined into one program before it is checked. Whatever comes
 //! from helpers.ri then has "helpers." in front of its name everywhere, and
@@ -23,7 +23,7 @@ use crate::{library, parser};
 const FILE: u32 = 32;
 
 pub struct File {
-    /// Without ".ri" or ".ra".
+    /// Without ".ri" or ".ria".
     pub name: String,
     /// Which of the two syntaxes it is written in.
     form: Form,
@@ -64,7 +64,7 @@ impl Files {
             let in_name = |c: char| c.is_alphanumeric() || c == '_';
             let starts = !before.chars().last().or(out.chars().last()).is_some_and(|c| in_name(c) || c == '.');
             let name = after.split(|c| !in_name(c)).next().unwrap_or("");
-            let is_name = !name.is_empty() && name != "ri" && name != "ra";
+            let is_name = !name.is_empty() && name != "ri" && name != "ria";
             out += before;
             if !(starts && is_name) {
                 out += &own;
@@ -199,8 +199,8 @@ fn find(import: &Named, wanted: Form, folder: &Path, found: &[(String, Form)], n
     if form == wanted && there(wanted.other()) {
         let other = load(wanted.other())?;
         if forms::same((&text, wanted), (&other, wanted.other())) == Some(false) {
-            let msg = format!("{name}.ri and {name}.ra are not the same program; keep one, or make one again with ritsu translate");
-            return err(*line, *col, msg).short(format!("{name}.ri and {name}.ra differ"));
+            let msg = format!("{name}.ri and {name}.ria are not the same program; keep one, or make one again with ritsu translate");
+            return err(*line, *col, msg).short(format!("{name}.ri and {name}.ria differ"));
         }
     }
     Ok(Some(File { name: name.clone(), form, text }))

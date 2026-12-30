@@ -21,7 +21,7 @@ page "/hello/{name}":
 serve on 8080
 ```
 
-AI agents can write the same language in a shorter syntax, in `.ra` files. In a test of ten programs it took 8% fewer tokens than Python:
+AI agents can write the same language in a shorter syntax, in `.ria` files. In a test of ten programs it took 8% fewer tokens than Python:
 
 ```
 group City name temp:int
@@ -33,7 +33,7 @@ cities=[City('Delhi 31) City('Leh 4)]
 print f"It is hottest in {hottest(cities).name}"
 ```
 
-`ritsu translate app.ra` shows it in the long form, and `ritsu translate app.ri` in the short one.
+`ritsu translate app.ria` shows it in the long form, and `ritsu translate app.ri` in the short one.
 
 ## Start
 

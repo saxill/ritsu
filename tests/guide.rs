@@ -36,7 +36,7 @@ fn every_program_in_the_guide_works() {
 
 #[test]
 fn every_program_in_the_page_on_the_short_syntax_works() {
-    check(&["guide", "--short"], "```ra", "ra", 2, 1);
+    check(&["guide", "--short"], "```ria", "ria", 2, 1);
 }
 
 fn check(args: &[&str], fence: &str, ending: &str, programs_at_least: usize, run_at_least: usize) {

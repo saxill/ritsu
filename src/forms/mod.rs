@@ -1,5 +1,5 @@
 //! Two ways to write one program. The human syntax (.ri) is easy to read. The
-//! agent syntax (.ra) says the same in fewer tokens, for AI models, which pay
+//! agent syntax (.ria) says the same in fewer tokens, for AI models, which pay
 //! for every one they read or write.
 //!
 //! There is only one language: the compiler reads the human syntax, and what an
@@ -25,7 +25,7 @@ impl Form {
     pub fn of(ending: &str) -> Option<Form> {
         match ending {
             "ri" => Some(Form::Human),
-            "ra" => Some(Form::Agent),
+            "ria" => Some(Form::Agent),
             _ => None,
         }
     }
@@ -33,7 +33,7 @@ impl Form {
     pub fn ending(self) -> &'static str {
         match self {
             Form::Human => "ri",
-            Form::Agent => "ra",
+            Form::Agent => "ria",
         }
     }
 

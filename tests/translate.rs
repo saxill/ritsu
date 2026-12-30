@@ -1,4 +1,4 @@
-//! The two syntaxes: .ri for people, .ra for agents. A program means the
+//! The two syntaxes: .ri for people, .ria for agents. A program means the
 //! same in both, and going there and back changes nothing.
 
 use std::fs;
@@ -25,7 +25,7 @@ fn ritsu(args: &[&str], folder: &Path) -> (bool, String, String) {
 
 /// Translate `code` to the other syntax, back, and there again. Gives the two.
 fn there_and_back(folder: &Path, code: &str, from: &str) -> (String, String) {
-    let to = if from == "ri" { "ra" } else { "ri" };
+    let to = if from == "ri" { "ria" } else { "ri" };
     fs::write(folder.join(format!("first.{from}")), code).unwrap();
     let step = |source: String, out: String| {
         let (ok, _, err) = ritsu(&["translate", &source, "-o", &out], folder);
@@ -55,8 +55,8 @@ fn every_test_program_says_the_same_in_both_syntaxes() {
         }
         let expected = fs::read_to_string(path.with_extension("out")).unwrap();
         let (there, _) = there_and_back(&folder, &fs::read_to_string(&path).unwrap(), "ri");
-        fs::write(folder.join("short.ra"), there).unwrap();
-        assert_eq!(run(&folder, "short.ra"), (true, expected), "{}", path.display());
+        fs::write(folder.join("short.ria"), there).unwrap();
+        assert_eq!(run(&folder, "short.ria"), (true, expected), "{}", path.display());
         count += 1;
     }
     assert!(count > 20);
@@ -106,13 +106,13 @@ fn awkward_programs_keep_their_meaning() {
     for (i, code) in cases.iter().enumerate() {
         let folder = folder(&format!("awkward-{i}"));
         let (there, _) = there_and_back(&folder, code, "ri");
-        fs::write(folder.join("short.ra"), &there).unwrap();
+        fs::write(folder.join("short.ria"), &there).unwrap();
         // Warnings name lines, which differ between the two.
         let printed = |file| {
             let (ok, out, _) = ritsu(&["run", file], &folder);
             (ok, out)
         };
-        assert_eq!(printed("short.ra"), printed("first.ri"), "{code}\nbecame\n{there}");
+        assert_eq!(printed("short.ria"), printed("first.ri"), "{code}\nbecame\n{there}");
     }
 }
 
@@ -120,9 +120,9 @@ fn awkward_programs_keep_their_meaning() {
 fn the_short_syntax_runs_and_becomes_the_long_one() {
     let code = "greet name \"Say hello.\"\n \"hello \"+name\n\nfor n in [\"a\" \"b\"]: print greet(n)\n";
     let folder = folder("short");
-    let (there, _) = there_and_back(&folder, code, "ra");
+    let (there, _) = there_and_back(&folder, code, "ria");
     assert!(there.contains("func greet(name is str)"), "{there}");
-    assert_eq!(run(&folder, "first.ra"), (true, "hello a\nhello b\n".to_string()));
+    assert_eq!(run(&folder, "first.ria"), (true, "hello a\nhello b\n".to_string()));
 }
 
 /// Each of these could be read two ways, so none of them is read.
@@ -136,8 +136,8 @@ fn what_could_mean_two_things_is_refused() {
     ];
     for (i, (code, said)) in cases.iter().enumerate() {
         let folder = folder(&format!("two-ways-{i}"));
-        fs::write(folder.join("a.ra"), code).unwrap();
-        let (ok, _, err) = ritsu(&["build", "a.ra"], &folder);
+        fs::write(folder.join("a.ria"), code).unwrap();
+        let (ok, _, err) = ritsu(&["build", "a.ria"], &folder);
         assert!(!ok && err.contains(said), "{code}\n{err}");
     }
 }
@@ -145,11 +145,11 @@ fn what_could_mean_two_things_is_refused() {
 #[test]
 fn errors_point_into_the_file_that_was_written() {
     let folder = folder("errors");
-    fs::write(folder.join("a.ra"), "x=1\n\nprint x+\"a\"\n").unwrap();
-    let (ok, _, err) = ritsu(&["build", "a.ra", "--agent"], &folder);
+    fs::write(folder.join("a.ria"), "x=1\n\nprint x+\"a\"\n").unwrap();
+    let (ok, _, err) = ritsu(&["build", "a.ria", "--agent"], &folder);
     assert!(!ok && err.starts_with("3:"), "{err}");
-    fs::write(folder.join("b.ra"), "boom n:int\n n//0\nprint boom(1)\n").unwrap();
-    let (ok, said) = run(&folder, "b.ra");
+    fs::write(folder.join("b.ria"), "boom n:int\n n//0\nprint boom(1)\n").unwrap();
+    let (ok, said) = run(&folder, "b.ria");
     assert!(!ok && said.contains("line 2") && said.contains("n//0"), "{said}");
 }
 
@@ -159,7 +159,7 @@ fn files_of_both_syntaxes_work_together() {
     let folder = folder("imports");
     let write = |name: &str, code: &str| fs::write(folder.join(name), code).unwrap();
     write("main.ri", "import helpers\nprint(helpers.twice(4))\n");
-    write("helpers.ra", "twice n:int -> int\n n*2\n");
+    write("helpers.ria", "twice n:int -> int\n n*2\n");
     assert_eq!(run(&folder, "main.ri"), (true, "8\n".to_string()));
     write("helpers.ri", "func twice(n is int) -> int:\n    return n * 2\n");
     assert_eq!(run(&folder, "main.ri"), (true, "8\n".to_string()));

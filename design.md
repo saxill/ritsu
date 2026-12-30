@@ -87,7 +87,7 @@ Decisions I made (change any of them):
 - **Running things at once:** a `parallel:` block, each line on its own thread, and `parallel for`, whose rounds can only add to what is outside. That is checked before the program runs, so there are no races and the result is always the same.
 - **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
 - **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
-- **Two syntaxes, one language:** `.ri` is for people and reads in full. `.ra` is for AI agents and costs fewer tokens: it leaves out `func`, `return` on a last line, most brackets, commas and quotes. Both are read into the same tree, and the compiler works from the long form made out of it, so the two cannot mean different things. `ritsu translate` goes either way and checks that what it wrote reads back as the same program. What could be read two ways is refused.
+- **Two syntaxes, one language:** `.ri` is for people and reads in full. `.ria` is for AI agents and costs fewer tokens: it leaves out `func`, `return` on a last line, most brackets, commas and quotes. Both are read into the same tree, and the compiler works from the long form made out of it, so the two cannot mean different things. `ritsu translate` goes either way and checks that what it wrote reads back as the same program. What could be read two ways is refused.
 - **Two error styles:** errors read in full for people, and `--agent` prints a short form that costs a model fewer tokens. Both come from the same error, so they cannot disagree.
 
 ```
