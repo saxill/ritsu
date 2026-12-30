@@ -180,6 +180,20 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_file_make_folder", &[I, I], None),
     ("rt_serving", &[], None),
     ("rt_serve", &[I], Some(I)),
+    ("rt_web_port", &[I, I, I], None),
+    ("rt_web_at", &[I, I, I], None),
+    ("rt_web_stop", &[I, I, I, I], None),
+    ("rt_web_redirect", &[I, I], None),
+    ("rt_web_file", &[I, I, I], None),
+    ("rt_web_header", &[I, I], Some(I)),
+    ("rt_web_cookie", &[I, I], Some(I)),
+    ("rt_web_body", &[I], Some(I)),
+    ("rt_web_set_header", &[I, I, I], None),
+    ("rt_web_set_cookie", &[I, I, F, I], None),
+    ("rt_web_set_status", &[I, I], None),
+    ("rt_html_safe", &[I], Some(I)),
+    ("rt_html_link", &[I], Some(I)),
+    ("rt_html_join", &[I], Some(I)),
 ];
 
 /// The offsets of a list's parts. Must match `List` in runtime/values.rs.

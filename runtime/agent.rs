@@ -251,7 +251,10 @@ fn send(headers: &Headers, body: &str) -> Result<String> {
             Err(why) => (why, pauses.next().filter(|_| start.elapsed().as_secs() < LONGEST_PAUSE)),
         };
         match pause.filter(|seconds| *seconds <= LONGEST_PAUSE) {
-            Some(seconds) => sleep(Duration::from_secs(seconds)),
+            Some(seconds) => {
+                let _resting = crate::web::rest();
+                sleep(Duration::from_secs(seconds));
+            }
             None => return Err(why),
         }
     }

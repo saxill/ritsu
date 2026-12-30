@@ -9,7 +9,7 @@ use crate::values::{List, Str, items, list_of, new_text, rt_record_new, text};
 use crate::{fail, flush, or_fail};
 
 /// What went wrong, without the system's number for it.
-fn why(error: &std::io::Error) -> String {
+pub fn why(error: &std::io::Error) -> String {
     let said = match error.kind() {
         ErrorKind::NotFound => "it is not there".into(),
         ErrorKind::PermissionDenied => "this is not allowed".into(),
@@ -151,6 +151,7 @@ unsafe fn run(command: *const List, input: &str) -> Result<std::process::Output>
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_exit(code: i64, _line: i64) -> ! {
     crate::guard::exit(code);
+    flush();
     std::process::exit(code as i32)
 }
 
@@ -174,7 +175,10 @@ pub extern "C" fn rt_time_now() -> f64 {
 pub extern "C" fn rt_time_sleep(seconds: f64, line: i64) {
     flush();
     match Duration::try_from_secs_f64(seconds) {
-        Ok(time) => std::thread::sleep(time),
+        Ok(time) => {
+            let _resting = crate::web::rest();
+            std::thread::sleep(time);
+        }
         Err(_) => fail(line, format!("can't wait for {seconds:?} seconds")),
     }
 }
@@ -187,7 +191,27 @@ pub extern "C" fn rt_time_text(moment: f64, line: i64) -> *mut Str {
         fail(line, format!("{moment:?} is not a moment that can be shown"));
     }
     let seconds = moment.floor() as i64;
-    let (day, rest) = (seconds.div_euclid(86400), seconds.rem_euclid(86400));
+    let (year, month, day) = date(seconds.div_euclid(86400));
+    new_text(&format!("{year:04}-{month:02}-{day:02} {}", clock(seconds)))
+}
+
+fn clock(seconds: i64) -> String {
+    let rest = seconds.rem_euclid(86400);
+    format!("{:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60)
+}
+
+/// The way HTTP writes a moment, like Wed, 30 Dec 2026 14:05:09 GMT.
+pub fn web_date(seconds: i64) -> String {
+    const DAYS: [&str; 7] = ["Thu", "Fri", "Sat", "Sun", "Mon", "Tue", "Wed"];
+    const MONTHS: [&str; 12] = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let days = seconds.div_euclid(86400);
+    let (year, month, day) = date(days);
+    let (name, month) = (DAYS[days.rem_euclid(7) as usize], MONTHS[month as usize - 1]);
+    format!("{name}, {day:02} {month} {year:04} {} GMT", clock(seconds))
+}
+
+/// Year, month and day of a number of days since the start of 1970.
+fn date(day: i64) -> (i64, i64, i64) {
     // Counting years from the first of March puts the odd day at the end.
     let day = day + 719_468;
     let (era, day) = (day.div_euclid(146_097), day.rem_euclid(146_097));
@@ -197,5 +221,5 @@ pub extern "C" fn rt_time_text(moment: f64, line: i64) -> *mut Str {
     let day = day - (153 * month + 2) / 5 + 1;
     let month = if month < 10 { month + 3 } else { month - 9 };
     let year = year + era * 400 + i64::from(month <= 2);
-    new_text(&format!("{year:04}-{month:02}-{day:02} {:02}:{:02}:{:02}", rest / 3600, rest / 60 % 60, rest % 60))
+    (year, month, day)
 }

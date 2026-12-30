@@ -11,6 +11,8 @@ macro_rules! say {
             crate::parallel::say(format_args!($($what)*));
         } else if crate::serve::is_serving() {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!($($what)*));
+        } else if !crate::web::visit().is_null() {
+            crate::web::say(format!($($what)*).as_bytes());
         } else {
             print!($($what)*);
         }
@@ -32,6 +34,7 @@ mod start;
 mod testing;
 mod tools;
 mod values;
+mod web;
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_int(value: i64) {
@@ -62,6 +65,7 @@ pub extern "C" fn rt_print_line() {
 /// Show what was printed so far, even if its line has not ended yet.
 fn flush() {
     parallel::show();
+    web::show();
     let _ = std::io::Write::flush(&mut std::io::stdout());
 }
 
@@ -89,13 +93,15 @@ fn or_fail<T>(result: Result<T, String>, line: i64) -> T {
 /// that an agent is reading.
 fn explain(line: i64, what: &str) {
     flush();
+    let page = web::opened();
     if for_agent() {
-        eprintln!("{} {what}", place(line));
+        let page = page.map_or(String::new(), |page| page + " ");
+        eprintln!("{page}{} {what}", place(line));
     } else {
-        eprintln!("{}: {what}", place(line));
-        if let Some(text) = source_line(line) {
-            eprintln!("  {text}");
-        }
+        let page = page.map_or(String::new(), |page| page + ", ");
+        // All at once, because two pages can fail at the same time.
+        let source = source_line(line).map_or(String::new(), |text| format!("\n  {text}"));
+        eprintln!("{page}{}: {what}{source}", place(line));
     }
 }
 

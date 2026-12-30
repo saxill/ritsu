@@ -13,7 +13,7 @@ pub fn args() -> &'static [String] {
     ARGS.get().map_or(&[], Vec::as_slice)
 }
 
-pub use system::Spare;
+pub use system::{Spare, ignore_hang_ups};
 
 fn prepare() {
     crate::pool::prepare();
@@ -87,6 +87,14 @@ mod system {
         fn sigaltstack(new: *const SignalStack, old: *mut SignalStack) -> i32;
         fn write(fd: i32, buffer: *const u8, length: usize) -> isize;
         fn _exit(status: i32) -> !;
+        fn signal(signal: i32, handler: usize) -> usize;
+    }
+
+    /// Someone who hangs up in the middle of an answer must not end the program.
+    pub fn ignore_hang_ups() {
+        const SIGPIPE: i32 = 13;
+        const IGNORE: usize = 1;
+        unsafe { signal(SIGPIPE, IGNORE) };
     }
 
     /// Some stack for a thread to say that its own is full.
@@ -181,6 +189,9 @@ mod system {
         Spare::new();
         unsafe { AddVectoredExceptionHandler(1, out_of_stack) };
     }
+
+    /// Windows has nothing of the kind.
+    pub fn ignore_hang_ups() {}
 
     /// Some stack that is kept back for saying that a thread's own is full.
     pub struct Spare;

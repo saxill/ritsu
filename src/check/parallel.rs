@@ -101,7 +101,7 @@ impl Uses {
                 self.block(body, in_loop);
                 self.block(handler, in_loop);
             }
-            S::Assert(cond) => self.read(cond),
+            S::Assert(cond) | S::ServeOn(cond) => self.read(cond),
             S::Return(value) => {
                 self.ends.push(("return", stmt.line, stmt.col));
                 value.iter().for_each(|value| self.read(value));

@@ -5,6 +5,7 @@ use std::rc::Rc;
 
 use crate::ast::{self, BinOp, ExprKind as A, StmtKind as S, Type};
 use crate::error::{Error, Result, Short, already_reported, closest, err};
+use crate::html::Place;
 use crate::typed::{self, ExprKind as T, Proof, StmtKind as TS};
 
 pub const BUILT_IN: &[&str] = &[
@@ -61,6 +62,8 @@ struct Checker<'a> {
     agents: Vec<typed::Agent>,
     /// Whether "serve" has been seen.
     serves: bool,
+    /// Whether "serve on" has been seen.
+    is_site: bool,
     /// Where "input" is used first.
     asks: Option<(usize, usize)>,
     /// Lines that have to run right before the one that is being checked.
@@ -109,6 +112,7 @@ pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed:
             checker.func(i);
         }
     }
+    let pages = checker.check_pages();
     let mut scope = Scope::new(None);
     let before = checker.errors.len();
     let mut body = checker.block(&mut scope, &source.main);
@@ -130,6 +134,11 @@ pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed:
         let msg = "a program that serves an AI app can't use \"input\", because the app is what it listens to";
         checker.errors.extend(err::<()>(line, col, msg).short("no input() with serve").err());
     }
+    let after_serving = source.main.iter().skip_while(|stmt| !matches!(stmt.kind, S::ServeOn(_))).nth(1);
+    if let Some(after) = after_serving {
+        let msg = "nothing after \"serve on\" runs; put this line before it";
+        checker.errors.extend(err::<()>(after.line, after.col, msg).short("serve on goes last").err());
+    }
     if !checker.errors.is_empty() {
         checker.errors.sort_by_key(|e| (e.line, e.col));
         checker.errors.dedup_by(|a, b| (a.line, a.col, &a.msg) == (b.line, b.col, &b.msg));
@@ -148,12 +157,61 @@ pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed:
     let mut funcs: Vec<typed::Func> = std::mem::take(&mut checker.done).into_iter().map(Option::unwrap).collect();
     let types = constants.iter().map(|(ty, _)| ty.clone()).collect();
     share(&mut main, constants);
-    let mut tools: Vec<typed::Tool> = checker.tools.iter().map(|index| tool(source, &mut funcs, *index)).collect();
-    for (tool, index) in tools.iter_mut().zip(checker.tools.clone()) {
-        let f = &source.funcs[index];
+    let mut tools = Vec::new();
+    for index in checker.tools.clone().into_iter().chain(pages.iter().map(|page| page.func)) {
+        let f = checker.funcs[index].clone();
+        let mut tool = tool(&f, &mut funcs, index);
         tool.defaults = checker.default_texts(&f.params, &f.defaults).map_err(|e| vec![e])?;
+        tools.push(tool);
     }
-    Ok(typed::Program { records: checker.records, defaults, funcs, tools, agents: checker.agents, serves: checker.serves, main, constants: types, files: source.files.clone(), tests: testing.then_some(tests) })
+    let first_page = checker.tools.len();
+    let mut program = typed::Program {
+        records: checker.records,
+        defaults,
+        funcs,
+        tools,
+        agents: checker.agents,
+        serves: checker.serves,
+        pages,
+        is_site: checker.is_site,
+        main,
+        constants: types,
+        files: source.files.clone(),
+        tests: testing.then_some(tests),
+    };
+    for (i, page) in program.pages.iter().enumerate() {
+        let kind = match &program.funcs[page.func].returns {
+            None => "nothing",
+            Some(Type::Str) => "text",
+            Some(ty) if *ty == html() => "html",
+            Some(_) => "json",
+        };
+        program.tools[first_page + i].about = format!("{kind} {}", crate::pages::touches(&program, page.func));
+    }
+    Ok(program)
+}
+
+/// The type of h"...", a piece of a web page.
+fn html() -> Type {
+    Type::Record("html".into())
+}
+
+/// A piece of a page is shown as its text.
+fn as_text(value: typed::Expr) -> typed::Expr {
+    if value.ty != html() {
+        return value;
+    }
+    typed::Expr { ty: Type::Str, line: value.line, kind: T::Field(Box::new(value), 0), proof: Proof::default() }
+}
+
+/// Whether this is one of a few texts that stand in the program itself.
+fn is_fixed(expr: &ast::Expr) -> bool {
+    match &expr.kind {
+        A::Str(_) => true,
+        A::Html(parts) | A::Mixed(parts) => parts.iter().all(|(part, _)| matches!(part.kind, A::Str(_))),
+        A::Choose(_, a, b) => is_fixed(a) && is_fixed(b),
+        _ => false,
+    }
 }
 
 /// Make these values before anything else, and keep them until the end.
@@ -227,19 +285,24 @@ fn bare(name: &str) -> String {
 }
 
 /// Describe a tool, and add the function that an AI model uses it through: it
-/// takes one group with all the inputs, and gives back text.
-fn tool(source: &ast::Program, funcs: &mut Vec<typed::Func>, index: usize) -> typed::Tool {
+/// takes one group with all the inputs, and gives back text. Visitors open
+/// pages in the same way.
+fn tool(f: &ast::Func, funcs: &mut Vec<typed::Func>, index: usize) -> typed::Tool {
     let made = |ty, kind| typed::Expr { ty, line: 0, kind, proof: Proof::default() };
-    let f = &source.funcs[index];
     let input = Type::Group(f.params.clone());
     let part = |(i, (_, ty)): (usize, &(String, Type))| made(ty.clone(), T::Field(Box::new(local(input.clone(), 0, 0)), i));
     let call = T::Call(index, f.params.iter().enumerate().map(part).collect());
     let body = match funcs[index].returns.clone() {
         None => {
-            let done = made(Type::Str, T::Str("done".into()));
+            let done = made(Type::Str, T::Str(if f.page.is_some() { "" } else { "done" }.into()));
             vec![TS::Expr(made(Type::Nothing, call)), TS::Return(Some(done))]
         }
         Some(Type::Str) => vec![TS::Return(Some(made(Type::Str, call)))],
+        Some(ty) if ty == html() => vec![TS::Return(Some(made(Type::Str, T::Field(Box::new(made(ty, call)), 0))))],
+        Some(Type::Bool) if f.page.is_some() => {
+            let word = |word: &str| Box::new(made(Type::Str, T::Str(word.into())));
+            vec![TS::Return(Some(made(Type::Str, T::Choose(Box::new(made(Type::Bool, call)), word("true"), word("false")))))]
+        }
         Some(ty) => vec![TS::Return(Some(made(Type::Str, T::Convert(Box::new(made(ty, call))))))],
     };
     funcs.push(typed::Func {
@@ -252,7 +315,9 @@ fn tool(source: &ast::Program, funcs: &mut Vec<typed::Func>, index: usize) -> ty
         body: body.into_iter().map(typed::Stmt::new).collect(),
         ..Default::default()
     });
-    typed::Tool { name: bare(&f.name), about: f.about.clone(), input, defaults: Vec::new(), run: funcs.len() - 1 }
+    // A page is known by how it is opened.
+    let name = f.page.as_ref().map_or_else(|| bare(&f.name), |page| format!("{} {}", page.method, page.path));
+    typed::Tool { name, about: f.about.clone(), input, defaults: Vec::new(), run: funcs.len() - 1 }
 }
 
 impl<'a> Checker<'a> {
@@ -299,6 +364,7 @@ impl<'a> Checker<'a> {
             tools: (0..count).filter(|i| source.funcs[*i].is_tool).collect(),
             agents: Vec::new(),
             serves: false,
+            is_site: false,
             asks: None,
             before: Vec::new(),
             defaults: Vec::new(),
@@ -310,7 +376,7 @@ impl<'a> Checker<'a> {
 }
 
 fn is_built_in_type(name: &str) -> bool {
-    matches!(name, "int" | "float" | "bool" | "str" | "list" | "dict")
+    matches!(name, "int" | "float" | "bool" | "str" | "list" | "dict" | "html")
 }
 
 /// Check the types made with "group" and every use of their names.
@@ -329,6 +395,7 @@ fn records(source: &ast::Program) -> Result<typed::Records> {
             return err(r.line, r.col, format!("there are two types called \"{}\"", r.name));
         }
     }
+    records.insert("html".into(), vec![("text".into(), Type::Str)]);
     // A conversation with an agent has the agent's name as its type.
     for a in &source.agents {
         records.entry(a.name.clone()).or_insert_with(|| vec![("messages".into(), Type::Str)]);
@@ -661,12 +728,98 @@ impl<'a> Checker<'a> {
         if self.serves {
             return err(line, col, "a program has one \"serve\"; put all its tools in that one").short("serve twice");
         }
+        if self.is_site {
+            return self.serves_one(line, col);
+        }
         self.serves = true;
         let tools = self.tool_list(names);
         self.agents.push(typed::Agent { name: "serve".into(), about: String::new(), model: String::new(), tools });
         let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
         let serve = T::Runtime("rt_serve", vec![described], false);
         Ok(typed::Stmt::new(TS::Expr(typed::Expr { ty: Type::Int, line, kind: serve, proof: Proof::default() })))
+    }
+
+    fn serves_one<R>(&self, line: usize, col: usize) -> Result<R> {
+        err(line, col, "a program serves either an AI app or the web, not both; make two programs that import the same file").short("one serve per program")
+    }
+
+    /// serve on 8080, or on "0.0.0.0:8080"
+    fn serve_on(&mut self, scope: &mut Scope, place: &ast::Expr, line: usize, col: usize) -> Result<typed::Stmt> {
+        if self.serves {
+            return self.serves_one(line, col);
+        }
+        if self.is_site {
+            return err(line, col, "a program has one \"serve on\"").short("serve on twice");
+        }
+        self.is_site = true;
+        if self.source.pages.is_empty() {
+            return err(line, col, "there is no page to serve yet; write one above, like page \"/\": return \"Hello\"").short("no pages; page \"/\": return ...");
+        }
+        let value = self.value(scope, place)?;
+        let function = match value.ty {
+            Type::Int => "rt_web_port",
+            Type::Str => "rt_web_at",
+            _ => {
+                let msg = format!("\"serve on\" takes a number like 8080 or an address like \"0.0.0.0:8080\", not {}", value.ty.a());
+                return err(place.line, place.col, msg).short("serve on: int or str");
+            }
+        };
+        let tools = (0..self.source.pages.len()).map(|i| self.tools.len() + i).collect();
+        self.agents.push(typed::Agent { name: "web".into(), about: String::new(), model: String::new(), tools });
+        let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
+        let serve = T::Runtime(function, vec![described, value], true);
+        scope.known = None;
+        Ok(typed::Stmt { line, col, ..typed::Stmt::new(TS::Expr(typed::Expr { ty: Type::Nothing, line, kind: serve, proof: Proof::default() })) })
+    }
+
+    /// Check everything that answers visitors.
+    fn check_pages(&mut self) -> Vec<typed::Page> {
+        let source = self.source;
+        let (mut pages, mut seen) = (Vec::new(), HashMap::new());
+        for f in &source.pages {
+            let page = f.page.as_ref().expect("the parser made this a page");
+            let checked = self.check_page(f, page, &mut seen);
+            self.note(checked);
+            let func = self.add_func(f.clone());
+            pages.push(typed::Page { path: page.path.clone(), func, line: f.line, col: f.col });
+        }
+        pages
+    }
+
+    fn check_page(&self, f: &ast::Func, page: &ast::Page, seen: &mut HashMap<String, String>) -> Result<()> {
+        // Two addresses are the same if only the names in them differ.
+        let mut types = f.params.iter().map(|(_, ty)| ty.name());
+        let shape = page.path.split('/').map(|part| match part.strip_prefix('{') {
+            Some(_) if part.ends_with("...}") => "{...}".into(),
+            Some(_) => format!("{{{}}}", types.next().unwrap_or_default()),
+            None => part.to_string(),
+        });
+        let shape = format!("{} {}", page.method, shape.collect::<Vec<_>>().join("/"));
+        if let Some(other) = seen.insert(shape, page.path.clone()) {
+            let same = if other == page.path { String::new() } else { format!("; \"{other}\" is the same address") };
+            return err(f.line, f.col, format!("there are two pages for {} {}{same}", page.method, page.path)).short(format!("two pages: {} {}", page.method, page.path));
+        }
+        for (name, ty) in &f.params {
+            if self.has_html(ty, &mut Vec::new()) {
+                let msg = format!("a visitor can send anything, so \"{name}\" can't be html, which is shown as it is; take a str");
+                return err(f.line, f.col, msg).short(format!("{name}: no html from visitors, take str"));
+            }
+        }
+        Ok(())
+    }
+
+    fn has_html(&self, ty: &Type, seen: &mut Vec<String>) -> bool {
+        match ty {
+            Type::Record(name) if name == "html" => true,
+            Type::Record(name) if seen.contains(name) => false,
+            Type::Record(name) => {
+                seen.push(name.clone());
+                self.records.get(name).is_some_and(|fields| fields.iter().any(|(_, ty)| self.has_html(ty, seen)))
+            }
+            Type::Group(fields) => fields.iter().any(|(_, ty)| self.has_html(ty, seen)),
+            Type::List(of) | Type::Dict(_, of) => self.has_html(of, seen),
+            _ => false,
+        }
     }
 }
 
@@ -800,6 +953,10 @@ impl<'a> Checker<'a> {
             if let Some((line, col)) = scope.bare_return {
                 return err(line, col, format!("\"{}\" must return a value here", f.name));
             }
+        }
+        if returns == Type::Nothing && scope.known.is_some() && f.page.as_ref().is_some_and(|page| page.method == "GET") {
+            return err(f.line, f.col, "this page gives nothing back, so there is nothing to see; end it with \"return\" and what to show")
+                .short(format!("{} needs a return", f.name));
         }
         if returns != Type::Nothing && scope.known.is_some() {
             return err(f.line, f.col, format!("\"{}\" can reach its end without returning {}", f.name, returns.a()))
@@ -1134,7 +1291,7 @@ impl<'a> Checker<'a> {
                     let (mut items, mut end) = (Vec::new(), None);
                     for arg in args {
                         let A::Given(input, value) = &arg.kind else {
-                            items.push(self.value(scope, arg)?);
+                            items.push(as_text(self.value(scope, arg)?));
                             continue;
                         };
                         if input != "end" {
@@ -1152,6 +1309,11 @@ impl<'a> Checker<'a> {
                 A::Call(name, args, None) if matches!(name.as_str(), "fail" | "exit") => {
                     let stop = self.stop(scope, name, args, line, col)?;
                     // Nothing after this line runs.
+                    scope.known = None;
+                    Ok(typed::Stmt::new(TS::Expr(stop)))
+                }
+                A::Method(base, name, args) if matches!(name.as_str(), "stop" | "redirect" | "file") && module(scope, base) == Some("http") => {
+                    let stop = self.web(scope, name, args, line, col)?;
                     scope.known = None;
                     Ok(typed::Stmt::new(TS::Expr(stop)))
                 }
@@ -1182,6 +1344,7 @@ impl<'a> Checker<'a> {
                 _ => Ok(typed::Stmt::new(TS::Expr(self.expr(scope, expr)?))),
             },
             S::Serve(names) => self.serve(names, line, col),
+            S::ServeOn(place) => self.serve_on(scope, place, line, col),
         }
     }
 
@@ -1614,19 +1777,11 @@ impl<'a> Checker<'a> {
             A::Mixed(parts) => {
                 let mut values = Vec::new();
                 for (part, look) in parts {
-                    let mut value = self.value(scope, part)?;
-                    let for_numbers = look.zeros || look.commas || look.decimals.is_some();
-                    if for_numbers && !value.ty.is_number() {
-                        return err(part.line, part.col, format!("only a number can be shown this way, not {}", value.ty.a()))
-                            .short(format!("number format on {}", value.ty.name()));
-                    }
-                    if look.decimals.is_some() {
-                        value = widen(value, &Type::Float);
-                    }
-                    values.push((value, look.clone()));
+                    values.push((as_text(self.shown(scope, part, look)?), look.clone()));
                 }
                 made(Type::Str, T::Mixed(values))
             }
+            A::Html(parts) => self.html(scope, parts, line, col),
             A::Choose(cond, a, b) => self.choose(scope, cond, [a, b], None, line, col),
             A::Each(each) => self.each(scope, each, None, line, col),
             A::Given(name, _) => err(line, col, format!("\"{name}\" can't be given by its name here; give the inputs in order")),
@@ -1647,6 +1802,11 @@ impl<'a> Checker<'a> {
                     b.ty = ty.clone();
                     return made(ty, T::Binary(op, Box::new(a), Box::new(b)));
                 }
+                if op == BinOp::Add && a.ty == html() && b.ty == html() {
+                    let [a, b] = [a, b].map(|side| Box::new(as_text(side)));
+                    let both = typed::Expr { ty: Type::Str, line, kind: T::Binary(op, a, b), proof: Proof::default() };
+                    return made(html(), T::Record(vec![both]));
+                }
                 if op == BinOp::Mul && a.ty == Type::Int && matches!(b.ty, Type::Str | Type::List(_)) {
                     std::mem::swap(&mut a, &mut b);
                 }
@@ -1663,7 +1823,9 @@ impl<'a> Checker<'a> {
                 }
                 if op == BinOp::Add && !text && (a.ty == Type::Str || b.ty == Type::Str) {
                     let other = if a.ty == Type::Str { &b.ty } else { &a.ty };
-                    let fix = if matches!(other, Type::Int | Type::Float | Type::Bool) {
+                    let fix = if *other == html() {
+                        "put both in one, like h\"{a}{b}\"".into()
+                    } else if matches!(other, Type::Int | Type::Float | Type::Bool) {
                         format!("put the {} inside the text, like f\"... {{x}}\"", other.name())
                     } else {
                         format!("it can't join {}", other.a())
@@ -1698,6 +1860,9 @@ impl<'a> Checker<'a> {
                 let ty = if equality || order { Type::Bool } else { a.ty.clone() };
                 made(ty, T::Binary(op, Box::new(a), Box::new(b)))
             }
+            A::Convert(_, to) if *to == html() => {
+                err(line, col, "h\"{x}\" shows any value on a page; html(x) is for a text that is a finished piece of a page").short("-> html: use h\"{x}\" or html(x)")
+            }
             A::Convert(inner, to) => {
                 let asked = match &inner.kind {
                     A::Method(base, name, args) if *to != Type::Str => self.asked(scope, base, name, inner.line, inner.col)?.map(|asked| (asked, name, args)),
@@ -1723,6 +1888,9 @@ impl<'a> Checker<'a> {
                 if inner.ty == *to {
                     return Ok(inner);
                 }
+                if *to == Type::Str && inner.ty == html() {
+                    return Ok(as_text(inner));
+                }
                 made(to.clone(), T::Convert(Box::new(inner)))
             }
             A::Call(name, args, by) => {
@@ -1736,7 +1904,9 @@ impl<'a> Checker<'a> {
                     return err(first.line, first.col, format!("a conversation starts empty, like talk = {name}(); ask one question with {name}.ask(\"...\")"))
                         .short(format!("{name}(...) -> {name}.ask(...)"));
                 }
-                if let Some(fields) = self.records.get(name).cloned() {
+                // A program may have a func called "html" of its own.
+                let is_own = name == "html" && self.by_name.contains_key("html");
+                if let Some(fields) = self.records.get(name).filter(|_| !is_own).cloned() {
                     let defaults = self.defaults_of(&Type::Record(name.clone()));
                     let values = self.inputs(scope, name, &fields, &defaults, args, line, col)?;
                     return made(Type::Record(name.clone()), T::Record(values));
@@ -2168,12 +2338,8 @@ impl<'a> Checker<'a> {
                 let answer = Type::Group(vec![param("status", Type::Int), param("body", Type::Str)]);
                 ("rt_http_request", vec![param("method", Type::Str), url, headers], Some(3), answer)
             }
-            _ => {
-                let meant = closest(name, ["get", "post", "request"]);
-                let rest = meant.map_or("; it has get, post and request".into(), |_| did_you_mean(meant));
-                return err(line, col, format!("http has no \"{name}\"{rest}"))
-                    .short(unknown("http.", name, meant));
-            }
+            "stop" => return self.web_stop(scope, args, line, col),
+            _ => return self.library(scope, "http", name, args, line, col),
         };
         args.iter().try_for_each(no_name)?;
         let mut rest = args.to_vec();
@@ -2198,6 +2364,88 @@ impl<'a> Checker<'a> {
             values.push(typed::Expr { ty: Type::Bool, line, kind: T::Bool(json), proof: Proof::default() });
         }
         Ok(typed::Expr { ty: returns, line, kind: T::Runtime(function, values, true), proof: Proof::default() })
+    }
+
+    /// http.stop(404, "no such thing"): answers the visitor and ends the page.
+    fn web_stop(&mut self, scope: &mut Scope, args: &[ast::Expr], line: usize, col: usize) -> Result<typed::Expr> {
+        args.iter().try_for_each(no_name)?;
+        let made = |ty, kind| typed::Expr { ty, line, kind, proof: Proof::default() };
+        let (status, body) = args.split_at(args.len().min(1));
+        let mut values = self.inputs(scope, "http.stop", &[("status".into(), Type::Int)], &[], status, line, col)?;
+        let (body, kind) = match body {
+            [] => (made(Type::Str, T::Str(String::new())), 0),
+            [body] => {
+                let value = self.value(scope, body)?;
+                match &value.ty {
+                    Type::Str => (value, 0),
+                    ty if *ty == html() => (made(Type::Str, T::Field(Box::new(value), 0)), 1),
+                    Type::List(_) | Type::Dict(..) | Type::Record(_) | Type::Group(_) => (made(Type::Str, T::Convert(Box::new(value))), 2),
+                    ty => {
+                        let msg = format!("\"http.stop\" says a text, h\"...\" or a group, not {}", ty.a());
+                        return err(body.line, body.col, msg).short(format!("http.stop: {} -> str", ty.name()));
+                    }
+                }
+            }
+            [_, more, ..] => return err(more.line, more.col, "\"http.stop\" takes a status and what to say"),
+        };
+        values.extend([body, made(Type::Int, T::Int(kind))]);
+        Ok(made(Type::Nothing, T::Runtime("rt_web_stop", values, true)))
+    }
+
+    /// A value in f"..." or h"...".
+    fn shown(&mut self, scope: &mut Scope, part: &ast::Expr, look: &typed::Look) -> Result<typed::Expr> {
+        let value = self.value(scope, part)?;
+        let for_numbers = look.zeros || look.commas || look.decimals.is_some();
+        if for_numbers && !value.ty.is_number() {
+            return err(part.line, part.col, format!("only a number can be shown this way, not {}", value.ty.a()))
+                .short(format!("number format on {}", value.ty.name()));
+        }
+        Ok(if look.decimals.is_some() { widen(value, &Type::Float) } else { value })
+    }
+
+    /// h"<p>{name}</p>": every value is made safe for the place it goes to.
+    fn html(&mut self, scope: &mut Scope, parts: &[(ast::Expr, ast::Look)], line: usize, col: usize) -> Result<typed::Expr> {
+        let made = |ty, kind| typed::Expr { ty, line, kind, proof: Proof::default() };
+        let mut reader = crate::html::Reader::new();
+        let mut values = Vec::new();
+        for (part, look) in parts {
+            if let A::Str(text) = &part.kind {
+                reader.text(text);
+                values.push((made(Type::Str, T::Str(text.clone())), typed::Look::default()));
+                continue;
+            }
+            let (value, look) = (self.shown(scope, part, look)?, look.clone());
+            let place = reader.place();
+            reader.value();
+            let is_plain = look == typed::Look::default();
+            let is_safe = value.ty.is_number() || value.ty == Type::Bool || is_fixed(part) && matches!(place, Place::Number(_));
+            if is_safe {
+                values.push((as_text(value), look));
+                continue;
+            }
+            if let Place::Number(why) = place {
+                return err(part.line, part.col, format!("this is not a safe place for a value: {why}")).short(format!("unsafe place in h\"...\": {why}"));
+            }
+            if value.ty == html() || value.ty == Type::list(html()) {
+                if place != Place::Open {
+                    let msg = "a piece of a page can only go between tags; put a text here";
+                    return err(part.line, part.col, msg).short("html goes between tags; use str here");
+                }
+                if !is_plain {
+                    return err(part.line, part.col, "a piece of a page is shown as it is; leave out what follows \":\"").short("no format on html");
+                }
+                let text = if value.ty == html() { T::Field(Box::new(value), 0) } else { T::Runtime("rt_html_join", vec![value], false) };
+                values.push((made(Type::Str, text), look));
+                continue;
+            }
+            let function = if place == Place::Link { "rt_html_link" } else { "rt_html_safe" };
+            let text = if value.ty == Type::Str && is_plain { value } else { made(Type::Str, T::Mixed(vec![(value, look)])) };
+            values.push((made(Type::Str, T::Runtime(function, vec![text], false)), typed::Look::default()));
+        }
+        if let Some(what) = reader.unfinished() {
+            return err(line, col, format!("{what}; keep a whole tag in one h\"...\"")).short(what);
+        }
+        Ok(made(html(), T::Record(vec![made(Type::Str, T::Mixed(values))])))
     }
 
     fn method(
@@ -2545,6 +2793,7 @@ impl Checker<'_> {
     fn record_defaults(&mut self) -> HashMap<String, Vec<Option<String>>> {
         let source = self.source;
         let mut out: HashMap<_, _> = source.agents.iter().map(|a| (a.name.clone(), vec![Some("\"\"".to_string())])).collect();
+        out.insert("html".into(), vec![None]);
         for r in &source.records {
             let texts = self.default_texts(&r.fields, &r.defaults);
             if let Some(texts) = self.note(texts) {

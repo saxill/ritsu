@@ -8,7 +8,8 @@
 //! piece of memory that was made since then is freed, except what was given to
 //! a variable of outside: the compiler asks `rt_keep` for that.
 //!
-//! Work that is done in parallel runs this way too, each piece on its thread.
+//! Work that is done in parallel runs this way too, each piece on its thread,
+//! and so does every page that a visitor opens.
 
 use std::arch::naked_asm;
 use std::cell::{Cell, UnsafeCell};
@@ -16,6 +17,7 @@ use std::ptr::{null, null_mut};
 
 use crate::pool::{self, Links};
 use crate::values::{self, Kind, Str, new_text};
+use crate::web::Reply;
 
 /// A tool: takes the address of a group with its inputs, gives back text.
 pub type Run = unsafe extern "C" fn(*const u64) -> *mut Str;
@@ -27,8 +29,16 @@ type Lines = unsafe extern "C" fn(*mut u64) -> i64;
 pub struct Failure {
     pub line: i64,
     pub what: String,
+    pub end: End,
+}
+
+/// What ended the work.
+pub enum End {
+    Failed,
     /// The program itself wants to end, with this status.
-    pub exit: Option<i64>,
+    Exit(i64),
+    /// The page is done, and this is its answer.
+    Stop(Box<Reply>),
 }
 
 /// Why something runs in here.
@@ -41,6 +51,8 @@ pub enum Way {
     /// The thread that waits for this passes a failure on. Nothing goes on
     /// after one unless something further out is guarded.
     Piece { is_guarded: bool },
+    /// Someone opened a page. The person who runs the program is told.
+    Page,
 }
 
 struct Guard {
@@ -96,13 +108,13 @@ pub unsafe fn run(work: Run, input: *const u64, way: Way) -> Result<*mut Str, Fa
 
 /// Whether nobody has to be told about a failure right now.
 pub fn is_quiet() -> bool {
-    unsafe { INNERMOST.get().as_ref() }.is_some_and(|guard| guard.way != Way::Tool)
+    unsafe { INNERMOST.get().as_ref() }.is_some_and(|guard| !matches!(guard.way, Way::Tool | Way::Page))
 }
 
 /// End what is running, if there is anything. Does not come back then.
 pub fn failed(line: i64, what: String) {
     if let Some(guard) = unsafe { INNERMOST.get().as_ref() } {
-        guard.failure.set(Some(Failure { line, what, exit: None }));
+        guard.failure.set(Some(Failure { line, what, end: End::Failed }));
         unsafe { leave(guard.stack.get()) };
     }
 }
@@ -113,10 +125,36 @@ pub fn exit(code: i64) {
     let mut guard = INNERMOST.get();
     while let Some(this) = unsafe { guard.as_ref() } {
         if let Way::Piece { .. } = this.way {
-            this.failure.set(Some(Failure { line: 0, what: String::new(), exit: Some(code) }));
+            this.failure.set(Some(Failure { line: 0, what: String::new(), end: End::Exit(code) }));
             unsafe { leave(this.stack.get()) };
         }
         guard = this.outside;
+    }
+}
+
+/// End the page that is running with this answer. No "try" in it stops that.
+/// Comes back if there is no page.
+pub fn stop(reply: Reply) {
+    let mut guard = INNERMOST.get();
+    while let Some(this) = unsafe { guard.as_ref() } {
+        let end = match this.way {
+            Way::Try => {
+                // Its memory is freed with that of what is around it.
+                if let Some(outside) = unsafe { this.outside.as_ref() } {
+                    unsafe {
+                        pool::join(outside.ring.get(), this.ring.get());
+                        pool::part(this.ring.get());
+                    }
+                }
+                guard = this.outside;
+                continue;
+            }
+            // An AI model asked for this, and goes on with what it is told.
+            Way::Tool => Failure { line: 0, what: reply.words(), end: End::Failed },
+            Way::Piece { .. } | Way::Page => Failure { line: 0, what: String::new(), end: End::Stop(Box::new(reply)) },
+        };
+        this.failure.set(Some(end));
+        unsafe { leave(this.stack.get()) };
     }
 }
 

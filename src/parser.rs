@@ -23,6 +23,10 @@ pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
             p.record().map(|r| program.records.push(r))
         } else if p.starts("agent") {
             p.agent().map(|a| program.agents.push(a))
+        } else if p.is_page() {
+            p.page().map(|page| program.pages.push(Rc::new(page)))
+        } else if p.is_serve_on() {
+            p.serve_on().map(|s| program.main.push(s))
         } else if p.is_serve() {
             p.serve().map(|s| program.main.push(s))
         } else if p.is_test() {
@@ -36,6 +40,72 @@ pub fn parse(tokens: Vec<Token>) -> std::result::Result<Program, Vec<Error>> {
     }
     program.named_types = p.named_types;
     if p.errors.is_empty() { Ok(program) } else { Err(p.errors) }
+}
+
+/// The words that start a page, and what each is called on the web.
+const METHODS: [(&str, &str); 5] = [("page", "GET"), ("post", "POST"), ("put", "PUT"), ("patch", "PATCH"), ("delete", "DELETE")];
+
+/// Take the inputs out of an address like "/users/{id is int}".
+fn address(path: &str, word: &str, line: usize, col: usize) -> Result<(String, Vec<(String, Type)>)> {
+    if !path.starts_with('/') {
+        return err(line, col, format!("an address starts with \"/\", like {word} \"/{path}\"")).short("address starts with /");
+    }
+    if path.contains(['?', '#']) {
+        let msg = format!("leave out the \"?\" and what follows; more inputs go in brackets, like {word} \"/search\"(q is str)");
+        return err(line, col, msg).short("inputs go in brackets after the address");
+    }
+    if path.len() > 1 && path.ends_with('/') {
+        return err(line, col, "leave out the \"/\" at the end").short("no / at the end");
+    }
+    let mut params: Vec<(String, Type)> = Vec::new();
+    let mut out = String::new();
+    let parts: Vec<&str> = path[1..].split('/').collect();
+    for (i, part) in parts.iter().enumerate() {
+        out.push('/');
+        if part.is_empty() && path.len() > 1 {
+            return err(line, col, "there is nothing between two \"/\" in this address").short("// in address");
+        }
+        if part.contains(['%', '\\']) || part.contains(char::is_control) || matches!(*part, "." | "..") {
+            return err(line, col, format!("{part:?} can't be part of an address; write its letters as they are")).short(format!("address: no {part:?}"));
+        }
+        if !part.contains(['{', '}']) {
+            let other = part.strip_prefix(':').or_else(|| part.strip_prefix('<')?.strip_suffix('>'));
+            if let Some(name) = other {
+                let name = name.rsplit(':').next().unwrap_or(name);
+                return err(line, col, format!("write {{{name}}} instead of {part}")).short(format!("{part} -> {{{name}}}"));
+            }
+            out += part;
+            continue;
+        }
+        let inside = part.strip_prefix('{').and_then(|p| p.strip_suffix('}')).filter(|p| !p.contains(['{', '}']));
+        let Some(inside) = inside else {
+            let msg = "a {...} in an address stands for all that is between two \"/\"; take that text apart in the page";
+            return err(line, col, msg).short("{...} is a whole part of the address");
+        };
+        if let Some((name, ty)) = inside.split_once(':') {
+            let (name, ty) = (name.trim(), ty.trim());
+            return err(line, col, format!("write {{{name} is {ty}}}, not {{{inside}}}")).short(format!("{{{inside}}} -> {{{name} is {ty}}}"));
+        }
+        let (name, ty) = inside.split_once(" is ").map_or((inside.trim(), "str"), |(name, ty)| (name.trim(), ty.trim()));
+        let rest = name.strip_suffix("...");
+        let name = rest.unwrap_or(name);
+        let is_name = crate::lexer::lex(name, 0).is_ok_and(|t| matches!(t.first(), Some(Token { tok: Tok::Name(n), .. }) if n == name));
+        if !is_name {
+            return err(line, col, format!("{{{inside}}} needs a name, like {{id is int}}")).short(format!("{{{inside}}}: bad name"));
+        }
+        let ty = match ty {
+            "int" => Type::Int,
+            "float" => Type::Float,
+            "str" => Type::Str,
+            _ => return err(line, col, format!("a part of an address is an int, a float or a str, not {ty}")).short(format!("address: no {ty}")),
+        };
+        if rest.is_some() && (i + 1 < parts.len() || ty != Type::Str) {
+            return err(line, col, format!("{{{name}...}} takes the rest of the address as a str, so it goes last")).short(format!("{{{name}...}} goes last"));
+        }
+        params.push((name.to_string(), ty));
+        out += &format!("{{{name}{}}}", if rest.is_some() { "..." } else { "" });
+    }
+    Ok((out, params))
 }
 
 struct Parser {
@@ -59,6 +129,12 @@ impl Parser {
     fn fail<T>(&self, msg: impl Into<String>) -> Result<T> {
         let (line, col) = self.here();
         err(line, col, msg)
+    }
+
+    /// Whether this line ends with ":".
+    fn opens_block(&self) -> bool {
+        let line = self.tokens[self.at..].iter().take_while(|t| t.tok != Tok::Newline && t.tok != Tok::End);
+        line.last().is_some_and(|t| t.tok == Tok::Sym(":"))
     }
 
     /// Keep a mistake and move on to the next line that can be read.
@@ -186,7 +262,59 @@ impl Parser {
         let (params, defaults) = self.params()?;
         let returns = if self.eat("->") { Some(self.type_name()?) } else { None };
         let (about, body) = if self.open_block()? { (self.about(), self.lines()) } else { (String::new(), self.one_line()?) };
-        Ok(Func { name, is_tool, about, params, defaults, returns, body, line, col })
+        Ok(Func { name, is_tool, page: None, about, params, defaults, returns, body, line, col })
+    }
+
+    /// page "/hello/{name}": or post, put, patch and delete. On their own these
+    /// words are ordinary names.
+    fn is_page(&self) -> bool {
+        let next = self.tokens.get(self.at + 1).map(|t| &t.tok);
+        matches!(self.peek(), Tok::Name(n) if METHODS.iter().any(|(word, _)| word == n))
+            && matches!(next, Some(Tok::Str(_) | Tok::Mixed(_) | Tok::Html(_)))
+    }
+
+    /// page "/users/{id is int}"(loud is bool = False) -> User:
+    fn page(&mut self) -> Result<Func> {
+        let (line, col) = self.here();
+        let word = self.name("\"page\"")?;
+        let method = METHODS.iter().find(|(known, _)| *known == word).unwrap().1;
+        let place = self.here();
+        let Tok::Str(path) = self.next() else {
+            return err(place.0, place.1, "leave out the letter before the address; it takes {name} without one").short("no f before the address");
+        };
+        let (path, mut params) = address(&path, &word, place.0, place.1)?;
+        let mut defaults = vec![None; params.len()];
+        if self.peek() == &Tok::Sym("(") {
+            let (more, others) = self.params()?;
+            params.extend(more);
+            defaults.extend(others);
+        }
+        let returns = if self.eat("->") { Some(self.type_name()?) } else { None };
+        let body = if self.open_block()? {
+            self.about();
+            self.lines()
+        } else {
+            self.one_line()?
+        };
+        let name = format!("{word} {path}");
+        Ok(Func { name, page: Some(Page { method, path }), params, defaults, returns, body, line, col, ..Default::default() })
+    }
+
+    /// serve on 8080
+    fn is_serve_on(&self) -> bool {
+        self.starts("serve") && matches!(self.tokens.get(self.at + 1).map(|t| &t.tok), Some(Tok::Name(on)) if on == "on")
+    }
+
+    fn serve_on(&mut self) -> Result<Stmt> {
+        let (line, col) = self.here();
+        self.next();
+        self.next();
+        if matches!(self.peek(), Tok::Newline | Tok::End) {
+            return self.fail("say where, like serve on 8080").short("serve on 8080");
+        }
+        let place = self.expr()?;
+        self.end_line()?;
+        Ok(Stmt { kind: StmtKind::ServeOn(place), line, col })
     }
 
     /// test "adding": and its lines. On its own the word is an ordinary name.
@@ -373,10 +501,17 @@ impl Parser {
             ("let" | "var" | "const", Some(Tok::Name(name))) => {
                 self.fail(format!("leave out \"{word}\"; write {name} = ...")).short(format!("drop {word}"))
             }
-            ("serve", Some(Tok::Name(name))) => {
+            ("serve", Some(Tok::Name(name))) if name != "on" => {
                 self.fail(format!("write the tools in square brackets, like: serve [{name}]")).short(format!("serve [{name}]"))
             }
-            ("print", Some(Tok::Str(_) | Tok::Mixed(_) | Tok::Int(_) | Tok::Float(_) | Tok::Name(_))) => {
+            ("serve", Some(Tok::Int(_) | Tok::Str(_))) => self.fail("write \"serve on\", like serve on 8080").short("serve on 8080"),
+            ("page" | "post" | "put" | "patch" | "delete", Some(Tok::Sym("/"))) if self.opens_block() => {
+                self.fail(format!("put the address in quotes, like {word} \"/hello\":")).short("address needs quotes")
+            }
+            ("get" | "route" | "path", Some(Tok::Str(_))) => {
+                self.fail(format!("write \"page\" instead of \"{word}\"")).short(format!("{word} -> page"))
+            }
+            ("print", Some(Tok::Str(_) | Tok::Mixed(_) | Tok::Html(_) | Tok::Int(_) | Tok::Float(_) | Tok::Name(_))) => {
                 self.fail("put brackets around it, like print(\"a\")").short("print needs brackets")
             }
             ("global" | "nonlocal", Some(Tok::Name(name))) => self
@@ -597,7 +732,8 @@ impl Parser {
             }
             Tok::Name(_) if self.starts("tool") => return self.fail("a tool can't be inside another block"),
             Tok::Name(_) if self.starts("agent") => return self.fail("an agent can't be inside another block"),
-            Tok::Name(_) if self.is_serve() => return self.fail("\"serve\" can't be inside another block"),
+            Tok::Name(_) if self.is_serve() || self.is_serve_on() => return self.fail("\"serve\" can't be inside another block"),
+            Tok::Name(_) if self.is_page() => return self.fail("a page can't be inside another block"),
             Tok::Sym("func") => return self.fail("a func cannot be inside another block"),
             Tok::Indent => return self.fail("this line is indented more than it should be"),
             _ => {}
@@ -1206,8 +1342,13 @@ impl Parser {
                 }
                 made(ExprKind::Dict(items))
             }
-            Tok::Mixed(pieces) => {
+            tok @ (Tok::Mixed(_) | Tok::Html(_)) => {
                 self.next();
+                let (pieces, is_html) = match tok {
+                    Tok::Html(pieces) => (pieces, true),
+                    Tok::Mixed(pieces) => (pieces, false),
+                    _ => unreachable!("looked at above"),
+                };
                 let mut parts = Vec::new();
                 for piece in pieces {
                     match piece {
@@ -1222,12 +1363,15 @@ impl Parser {
                                 return inner.fail("expected \"}\" here");
                             }
                             self.named_types.append(&mut inner.named_types);
+                            // A text in braces is a value, not a part of the page.
+                            let is_text = is_html && matches!(value.kind, ExprKind::Str(_));
+                            let value = if is_text { Expr { line, col, kind: ExprKind::Mixed(vec![(value, Look::default())]) } } else { value };
                             parts.push((value, look));
                         }
                     }
                 }
                 self.one_text()?;
-                made(ExprKind::Mixed(parts))
+                made(if is_html { ExprKind::Html(parts) } else { ExprKind::Mixed(parts) })
             }
             Tok::Name(name) if name == "lambda" && !matches!(self.tokens[self.at + 1].tok, Tok::Sym("=" | ")" | ",") | Tok::Newline) => {
                 self.fail("there is no \"lambda\"; write a func").short("no lambda; use func")
@@ -1248,7 +1392,7 @@ impl Parser {
 impl Parser {
     /// Two texts next to each other are most often a forgotten comma.
     fn one_text(&self) -> Result<()> {
-        if matches!(self.peek(), Tok::Str(_) | Tok::Mixed(_)) {
+        if matches!(self.peek(), Tok::Str(_) | Tok::Mixed(_) | Tok::Html(_)) {
             return self.fail("there are two texts in a row; put \",\" or \"+\" between them").short("two texts; add , or +");
         }
         Ok(())
@@ -1341,7 +1485,7 @@ fn has_call(expr: &Expr) -> bool {
         }
         ExprKind::Choose(a, b, c) => has_call(a) || has_call(b) || has_call(c),
         ExprKind::Part(a, from, to) => has_call(a) || [from, to].into_iter().flatten().any(|e| has_call(e)),
-        ExprKind::Mixed(parts) => parts.iter().any(|(value, _)| has_call(value)),
+        ExprKind::Mixed(parts) | ExprKind::Html(parts) => parts.iter().any(|(value, _)| has_call(value)),
         ExprKind::Dict(items) => items.iter().any(|(k, v)| has_call(k) || has_call(v)),
         ExprKind::List(items) => items.iter().any(has_call),
         ExprKind::Group(items) => items.iter().any(|(_, value)| has_call(value)),

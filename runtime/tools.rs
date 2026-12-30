@@ -6,7 +6,8 @@ use crate::json::{self, Json, write_text};
 use crate::values::{Kind, Str, free, free_str, text};
 
 /// A model and what it can use. The compiler makes these; they must match
-/// `agent` in src/codegen.rs. "serve" is one too, without a model.
+/// `agent` in src/codegen.rs. "serve" is one too, without a model, and so are
+/// all pages together.
 #[repr(C)]
 pub struct Agent {
     name: *const Str,
@@ -70,6 +71,22 @@ impl Agent {
 }
 
 impl Tool {
+    pub fn name(&self) -> &str {
+        unsafe { text(self.name) }
+    }
+
+    pub fn about(&self) -> &str {
+        unsafe { text(self.about) }
+    }
+
+    pub fn input(&self) -> &Kind {
+        unsafe { &*self.input }
+    }
+
+    pub fn run(&self) -> Run {
+        self.run
+    }
+
     /// Use the tool. Gives back what it says, or why it could not be done.
     pub fn use_with(&self, input: Json) -> Result<String, String> {
         unsafe {

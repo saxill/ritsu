@@ -1,0 +1,609 @@
+name = "<b> & \"Zoë\" 'x'"
+n = 3
+xs = [h"<li>{i}</li>" for i in range(3)]
+page = h"<p title=\"{name}\">{name} {n:03} {1.5:.2f} {n > 2}</p>{xs}"
+print((page -> str))
+print((page + h"<hr>" -> str))
+print(page)
+print((h"" -> str) == "", len(xs))
+=> 0
+<p title="&lt;b&gt; &amp; &quot;Zoë&quot; &#39;x&#39;">&lt;b&gt; &amp; &quot;Zoë&quot; &#39;x&#39; 003 1.50 True</p><li>0</li><li>1</li><li>2</li>
+<p title="&lt;b&gt; &amp; &quot;Zoë&quot; &#39;x&#39;">&lt;b&gt; &amp; &quot;Zoë&quot; &#39;x&#39; 003 1.50 True</p><li>0</li><li>1</li><li>2</li><hr>
+<p title="&lt;b&gt; &amp; &quot;Zoë&quot; &#39;x&#39;">&lt;b&gt; &amp; &quot;Zoë&quot; &#39;x&#39; 003 1.50 True</p><li>0</li><li>1</li><li>2</li>
+True 3
+---
+func link(to is str) -> str:
+    return (h"<a href=\"{to}\">x</a>" -> str)
+print(link("/a?b=1&c=2"))
+print(link("https://example.com/x"))
+print(link("HTTP://EXAMPLE.com"))
+print(link("mailto:a@b.c"))
+print(link("page.html"))
+print(link("javascript:alert(1)"))
+print(link(" Java\tscript:alert(1)"))
+print(link("data:text/html,x"))
+print(link("data:image/png;base64,AA"))
+print(link("a:b"))
+print(link("/a:b"))
+a = "java"
+b = "script:alert(1)"
+print((h"<a href=\"{a}{b}\">x</a>" -> str))
+print((h"<a href=\"/x/{b}\">x</a>" -> str))
+=> 0
+<a href="/a?b=1&amp;c=2">x</a>
+<a href="https://example.com/x">x</a>
+<a href="HTTP://EXAMPLE.com">x</a>
+<a href="mailto:a@b.c">x</a>
+<a href="page.html">x</a>
+<a href="#">x</a>
+<a href="#">x</a>
+<a href="#">x</a>
+<a href="data:image/png;base64,AA">x</a>
+<a href="#">x</a>
+<a href="/a:b">x</a>
+<a href="java#">x</a>
+<a href="/x/script:alert(1)">x</a>
+---
+done = True
+print((h"<input type=\"checkbox\" {"checked" if done else ""}>" -> str))
+print((h"<input {h"checked" if done else h""}>" -> str))
+print((h"<p {f"a"} width={3}>{"<b>"}</p>" -> str))
+=> 0
+<input type="checkbox" checked>
+<input checked>
+<p a width=3>&lt;b&gt;</p>
+---
+x = "a"
+page = h"<p {x}>"
+=> 1
+!! line 2: this is not a safe place for a value: inside a tag there can only be a fixed text, like {"checked" if done else ""}
+---
+x = "a"
+page = h"<p class={x}>"
+=> 1
+!! line 2: this is not a safe place for a value: put quotes around it, like class="{...}"
+---
+x = "a"
+page = h"<script>go('{x}')</script>"
+=> 1
+!! line 2: this is not a safe place for a value: a browser runs what is in <script>; put the value in a setting like data-name="{...}" and read it from there
+---
+x = "a"
+page = h"<p onclick=\"go('{x}')\">"
+=> 1
+!! line 2: this is not a safe place for a value: a browser runs what is in onclick; put the value in a setting like data-name="{...}" and read it from there
+---
+x = "a"
+page = h"<a href=\"javascript:go('{x}')\">"
+=> 1
+!! line 2: this is not a safe place for a value: a browser runs what is in a "javascript:" link; put the value in a setting like data-name="{...}" and read it from there
+---
+x = "a"
+page = h"<p style=\"color: {x}\">"
+=> 1
+!! line 2: this is not a safe place for a value: a text can do harm in style="..."
+---
+x = h"<b>"
+page = h"<p title=\"{x}\">"
+=> 1
+!! line 2: a piece of a page can only go between tags; put a text here
+---
+x = h"<b>"
+page = h"<p {x}>"
+=> 1
+!! line 2: this is not a safe place for a value: inside a tag there can only be a fixed text, like {"checked" if done else ""}
+---
+page = h"<p"
+=> 1
+!! line 1: <p is missing its ">"; keep a whole tag in one h"..."
+---
+page = h"<p class=\"a>"
+=> 1
+!! line 1: class= is missing its closing "; keep a whole tag in one h"..."
+---
+page = h"<script>a()"
+=> 1
+!! line 1: <script> is not closed; keep a whole tag in one h"..."
+---
+x = "a"
+page = (x -> html)
+=> 1
+!! line 2: h"{x}" shows any value on a page; html(x) is for a text that is a finished piece of a page
+---
+x = h"a"
+print(x + "b")
+=> 1
+!! line 2: "+" joins text to text; put both in one, like h"{a}{b}"
+---
+x = h"a"
+print("b" + x)
+=> 1
+!! line 2: "+" joins text to text; put both in one, like h"{a}{b}"
+---
+x = h"a"
+print(f"{x}")
+=> 0
+a
+---
+x = html("<i>a</i>")
+print((h"<p>{x}</p>" -> str))
+=> 0
+<p><i>a</i></p>
+---
+x = html(3)
+=> 1
+!! line 1: "html" needs a str for "text", not an int
+---
+page "/":
+    return "a"
+print("hi")
+=> 0
+hi
+!! warning, line 1: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+page "/":
+    return "<b>a</b>"
+serve on 8080
+serve on 8081
+=> 1
+!! line 4: a program has one "serve on"
+---
+page "/":
+    return "a"
+serve on 8080
+print("late")
+=> 1
+!! line 4: nothing after "serve on" runs; put this line before it
+---
+serve on 8080
+=> 1
+!! line 1: there is no page to serve yet; write one above, like page "/": return "Hello"
+---
+page "/":
+    return "a"
+serve on
+=> 1
+!! line 3: say where, like serve on 8080
+---
+page "/":
+    return "a"
+serve 8080
+=> 1
+!! line 3: write "serve on", like serve on 8080
+---
+page "/":
+    return "a"
+serve on True
+=> 1
+!! line 3: "serve on" takes a number like 8080 or an address like "0.0.0.0:8080", not a bool
+---
+page "/":
+    return "a"
+if True:
+    serve on 8080
+=> 1
+!! line 4: "serve" can't be inside another block
+---
+if True:
+    page "/":
+        return "a"
+=> 1
+!! line 2: a page can't be inside another block
+---
+page "hello":
+    return "a"
+serve on 0
+=> 1
+!! line 1: an address starts with "/", like page "/hello"
+---
+page "/hello/":
+    return "a"
+serve on 0
+=> 1
+!! line 1: leave out the "/" at the end
+---
+page "/a//b":
+    return "a"
+serve on 0
+=> 1
+!! line 1: there is nothing between two "/" in this address
+---
+page "/a?b={c}":
+    return "a"
+serve on 0
+=> 1
+!! line 1: leave out the "?" and what follows; more inputs go in brackets, like page "/search"(q is str)
+---
+page "/users/:id":
+    return id
+serve on 0
+=> 1
+!! line 1: write {id} instead of :id
+---
+page "/users/<int:id>":
+    return id
+serve on 0
+=> 1
+!! line 1: write {id} instead of <int:id>
+---
+page "/users/{id: int}":
+    return id
+serve on 0
+=> 1
+!! line 1: write {id is int}, not {id: int}
+---
+page "/users/u{id}":
+    return id
+serve on 0
+=> 1
+!! line 1: a {...} in an address stands for all that is between two "/"; take that text apart in the page
+---
+page "/users/{id is bool}":
+    return id
+serve on 0
+=> 1
+!! line 1: a part of an address is an int, a float or a str, not bool
+---
+page "/users/{}":
+    return id
+serve on 0
+=> 1
+!! line 1: {} needs a name, like {id is int}
+---
+page "/users/{a b}":
+    return id
+serve on 0
+=> 1
+!! line 1: {a b} needs a name, like {id is int}
+---
+page "/files/{path...}/x":
+    return path
+serve on 0
+=> 1
+!! line 1: {path...} takes the rest of the address as a str, so it goes last
+---
+page "/files/{path... is int}":
+    return path
+serve on 0
+=> 1
+!! line 1: {path...} takes the rest of the address as a str, so it goes last
+---
+page "/a%20b":
+    return "a"
+serve on 0
+=> 1
+!! line 1: "a%20b" can't be part of an address; write its letters as they are
+---
+page f"/a":
+    return "a"
+serve on 0
+=> 1
+!! line 1: leave out the letter before the address; it takes {name} without one
+---
+get "/a":
+    return "a"
+=> 1
+!! line 1: write "page" instead of "get"
+---
+page "/a/{x}":
+    return x
+page "/a/{y}":
+    return y
+serve on 0
+=> 1
+!! line 3: there are two pages for GET /a/{y}; "/a/{x}" is the same address
+---
+page "/a/{x is int}":
+    return x
+page "/a/{y}":
+    return y
+post "/a/{y}":
+    return y
+print("fine")
+=> 0
+fine
+!! warning, line 1: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+page "/a"(x is html):
+    return x
+serve on 0
+=> 1
+!! line 1: a visitor can send anything, so "x" can't be html, which is shown as it is; take a str
+---
+group Post(title is str, body is html)
+page "/a"(x is Post):
+    return x.body
+serve on 0
+=> 1
+!! line 2: a visitor can send anything, so "x" can't be html, which is shown as it is; take a str
+---
+page "/a/{x}"(x is int):
+    return x
+serve on 0
+=> 1
+!! line 1: "page /a/{x}" has two inputs called "x"
+---
+page "/a":
+    print("x")
+serve on 0
+=> 1
+!! line 1: this page gives nothing back, so there is nothing to see; end it with "return" and what to show
+---
+page "/a"(x is int):
+    if x > 1:
+        return "a"
+serve on 0
+=> 1
+!! line 1: "page /a" can reach its end without returning a str
+---
+page "/a" -> int:
+    return "a"
+serve on 0
+=> 1
+!! line 2: "page /a" returns an int, not a str
+---
+page "/a":
+    http.stop(404)
+page "/b":
+    http.redirect("/a")
+page "/c"(x is int) -> str:
+    if x > 0:
+        return "a"
+    http.stop(404, "no")
+print("fine")
+=> 0
+fine
+!! warning, line 1: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+page = 3
+post = 4
+put = "a"
+serve = page + post
+print(page, post, put, serve)
+=> 0
+3 4 a 7
+---
+print(http.header("a"))
+=> 1
+!! line 1: http.header only works in a page
+---
+http.stop(404)
+=> 1
+!! line 1: http.stop only works in a page
+---
+http.set_header("a", "b")
+=> 1
+!! line 1: http.set_header only works in a page
+---
+http.stop("no")
+=> 1
+!! line 1: "http.stop" needs an int for "status", not a str
+---
+http.stop(400, 5)
+=> 1
+!! line 1: "http.stop" says a text, h"..." or a group, not an int
+---
+http.stop(400, "a", "b")
+=> 1
+!! line 1: "http.stop" takes a status and what to say
+---
+http.stopp(404)
+=> 1
+!! line 1: http has no "stopp". Did you mean "stop"?
+---
+x = http.stop(404)
+=> 1
+!! line 1: "stop" doesn't give back a value
+---
+http.cookie()
+=> 1
+!! line 1: "http.cookie" takes 1 input, not 0
+---
+$ test main.rit
+func user(id is int) -> str:
+    if id > 1:
+        http.stop(404)
+    return "ada"
+page "/":
+    return user(0)
+test "a user":
+    assert user(0) == "ada"
+serve on 8080
+=> 0
+ok      a user
+
+1 passed
+---
+group html(a is int)
+=> 1
+!! line 1: "html" is built in; give this type another name
+---
+func html():
+    print("a")
+html()
+=> 0
+a
+---
+serve [a]
+page "/":
+    return "a"
+serve on 8080
+=> 1
+!! line 1: there is no tool called "a"
+---
+tool a(x is int) -> int:
+    "A."
+    return x
+page "/":
+    return "a"
+serve [a]
+serve on 8080
+=> 1
+!! line 7: a program serves either an AI app or the web, not both; make two programs that import the same file
+---
+page "/a"(x is int = "a"):
+    return x
+serve on 0
+=> 1
+!! line 1: "x" is an int, so it can't be given a str
+---
+page "/a.txt":
+    return "<b>"
+page "/b":
+    http.set_header("Content-Type", "text/plain")
+    return "<b>"
+page "/c"(x is str):
+    return f"<b>{x}</b>"
+page "/d"(x is str):
+    return "<b>" + x
+page "/e"(x is str):
+    return "< " + x
+print("fine")
+=> 0
+fine
+!! warning, line 1: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+page "/a":
+    return h"<b>"
+serve on "nowhere"
+=> 1
+!! line 3: "nowhere" is not an address to serve on; write it like "0.0.0.0:8080"
+---
+import helpers
+print("fine")
+--- helpers.rit
+page "/help":
+    return "help"
+=> 0
+fine
+---
+html = "a variable"
+func show(html is str) -> str:
+    return html + "!"
+print(html, show(html))
+=> 0
+a variable a variable!
+---
+xs = [h"a", h"<b>"]
+print(xs[0], f"{xs[1]}", xs)
+print(xs[0] == h"a", h"a{1}" == h"a1")
+=> 0
+a <b> [html(text="a"), html(text="<b>")]
+True True
+---
+x = h"a"
+x += h"b"
+for i in range(3):
+    x = x + h"<i>{i}</i>"
+print(x)
+=> 0
+ab<i>0</i><i>1</i><i>2</i>
+---
+x = "a" if 1 > 2 else h"b"
+=> 1
+!! line 1: both sides of "else" have to be one kind of thing, not str and html
+---
+name = "x"
+print(h"""
+    <p>{name}</p>
+    <ul>
+      {[h"<li>{c}</li>" for c in "ab"]}
+    </ul>
+    """)
+=> 0
+<p>x</p>
+<ul>
+  <li>a</li><li>b</li>
+</ul>
+---
+print(h'<p class="a">{"it's"}</p>', h'<p>{{x}}</p>')
+=> 0
+<p class="a">it&#39;s</p> <p>{x}</p>
+---
+agent helper:
+    "Be brief."
+    model: "claude-opus-5-6"
+page "/"(talk is helper = helper()):
+    return h"<input value=\"{(talk -> str)}\">"
+page "/a"(x is str) -> html:
+    if x == "":
+        return h"<p>nothing</p>"
+    return h"<p>{x}</p>"
+print("fine")
+=> 0
+fine
+!! warning, line 4: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+group Todo(text is str, done is bool)
+func row(todo is Todo) -> html:
+    return h"<li class=\"{"done" if todo.done else "open"}\">{todo.text}</li>"
+print(row(Todo("a & b", True)))
+=> 0
+<li class="done">a &amp; b</li>
+---
+page "/":
+    return "a"
+func page_name(page is str) -> str:
+    return page
+print(page_name("x"))
+=> 0
+x
+!! warning, line 1: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+post "/a"(x is int, y is int = 2) -> int: return x + y
+delete "/a": return "gone"
+print("fine")
+=> 0
+fine
+!! warning, line 1: nobody can open this page, because the program does not end with a line like serve on 8080
+---
+page "/a" "/b":
+    return "a"
+=> 1
+!! line 1: expected ":" here
+---
+page "/a"
+    return "a"
+=> 1
+!! line 1: this line needs ":" at the end
+---
+page "/a"(x):
+    return x
+=> 1
+!! line 1: say what "x" is, like "x is int"
+---
+page /a:
+    return "a"
+=> 1
+!! line 1: put the address in quotes, like page "/hello":
+---
+page /:
+    return "a"
+=> 1
+!! line 1: put the address in quotes, like page "/hello":
+---
+post /todos/{id}:
+    return "a"
+=> 1
+!! line 1: put the address in quotes, like post "/hello":
+---
+func html(x is str) -> html:
+    return h"<i>{x}</i>"
+print(html("a<b"), h"{html("c")}")
+=> 0
+<i>a&lt;b</i> <i>c</i>
+---
+import parts
+print(parts.page("T", [parts.row("a<b"), parts.row("c")]))
+print(parts.raw("<hr>"))
+x = parts.row("z") + html("<br>")
+print(x)
+--- parts.rit
+func row(text is str) -> html:
+    return h"<li>{text}</li>"
+func page(title is str, rows is list[html]) -> html:
+    return h"<h1>{title}</h1><ul>{rows}</ul>"
+func raw(text is str) -> html:
+    return html(text)
+=> 1
+!! line 2: write "import parts", and use what is in it as parts.name

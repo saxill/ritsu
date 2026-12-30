@@ -14,10 +14,10 @@ use std::ptr::null_mut;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
-use crate::guard::{self, Failure, Run, Way};
+use crate::guard::{self, End, Failure, Run, Way};
 use crate::pool::{self, Links};
 use crate::values::{self, Kind, List, Str};
-use crate::{dict, fail, numbers, serve, start};
+use crate::{dict, fail, numbers, serve, start, web};
 
 /// A loop is cut into at most this many pieces. It is the same everywhere, so
 /// that adding up floats gives the same result on every computer.
@@ -66,6 +66,8 @@ struct Team<'a> {
     /// Something further out goes on if this fails, so memory has to be freed.
     is_guarded: bool,
     random: u64,
+    /// The page this is done for, if it is for one.
+    visit: *const web::Visit,
 }
 
 // The work only looks at what the pieces share.
@@ -140,7 +142,7 @@ impl<'a> Team<'a> {
             }
         } else if serve::is_serving() {
             let _ = std::io::stderr().write_all(what);
-        } else {
+        } else if !web::say(what) {
             let _ = std::io::stdout().write_all(what);
         }
     }
@@ -181,6 +183,7 @@ impl<'a> Team<'a> {
     fn helper(&self) {
         pool::enter();
         let _stack = start::Spare::new();
+        let _working = web::work_for(self.visit);
         let ring = Ring(Box::new(UnsafeCell::new(pool::new_ring())));
         if self.is_guarded {
             unsafe { pool::use_ring(ring.0.get()) };
@@ -216,7 +219,9 @@ fn run_all(count: usize, work: &Work) -> Result<Vec<*mut u64>, Failure> {
         is_inner: is_piece(),
         is_guarded: pool::has_ring(),
         random,
+        visit: web::visit(),
     };
+    let mut resting = None;
     let most = std::thread::available_parallelism().map_or(1, |n| n.get()).max(LEAST_THREADS);
     std::thread::scope(|scope| {
         for _ in 1..count.min(most) {
@@ -235,7 +240,10 @@ fn run_all(count: usize, work: &Work) -> Result<Vec<*mut u64>, Failure> {
             }
         }
         team.help();
+        // The helpers may have to wait for other pages of the same site.
+        resting = Some(web::rest());
     });
+    drop(resting);
     numbers::go_on(row);
     let mut state = team.state.into_inner().unwrap_or_else(PoisonError::into_inner);
     pool::finished(state.counts);
@@ -256,10 +264,14 @@ fn run_all(count: usize, work: &Work) -> Result<Vec<*mut u64>, Failure> {
 
 /// End the program, or the "try" around this, because a piece of work failed.
 fn pass_on(failure: Failure) -> ! {
-    let Failure { line, what, exit } = failure;
-    match exit {
-        Some(code) => crate::outside::rt_exit(code, line),
-        None => fail(line, what),
+    let Failure { line, what, end } = failure;
+    match end {
+        End::Failed => fail(line, what),
+        End::Exit(code) => crate::outside::rt_exit(code, line),
+        End::Stop(reply) => {
+            guard::stop(*reply);
+            fail(line, "this only works in a page")
+        }
     }
 }
 

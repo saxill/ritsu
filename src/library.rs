@@ -4,7 +4,7 @@
 
 use crate::ast::{ExprKind, Type};
 
-/// Names that hold functions. "http" is looked after in check.rs.
+/// Names that hold functions. Most of "http" is looked after in check.rs.
 pub const MODULES: &[&str] = &["http", "file", "math", "random", "time"];
 
 pub struct Function {
@@ -23,7 +23,9 @@ pub fn names(module: &str) -> &'static [&'static str] {
         "math" => &["sqrt", "floor", "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log2", "log10", "exp", "pi", "e"],
         "random" => &["int", "float", "pick", "shuffle", "seed"],
         "time" => &["now", "sleep", "text"],
-        _ => &["get", "post", "request"],
+        _ => &[
+            "get", "post", "request", "stop", "redirect", "file", "header", "cookie", "body", "set_header", "set_cookie", "set_status",
+        ],
     }
 }
 
@@ -60,6 +62,15 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
         ("file", "list") => made(&[path], texts(), "rt_file_list", true),
         ("file", "delete") => made(&[path], Nothing, "rt_file_delete", true),
         ("file", "make_folder") => made(&[path], Nothing, "rt_file_make_folder", true),
+        // What a page can ask about a visitor, and say besides what it shows.
+        ("http", "redirect") => made(&[("url", Str)], Nothing, "rt_web_redirect", true),
+        ("http", "file") => made(&[("folder", Str), ("name", Str)], Nothing, "rt_web_file", true),
+        ("http", "header") => made(&[("name", Str)], Str, "rt_web_header", true),
+        ("http", "cookie") => made(&[("name", Str)], Str, "rt_web_cookie", true),
+        ("http", "body") => made(&[], Str, "rt_web_body", true),
+        ("http", "set_header") => made(&[("name", Str), ("value", Str)], Nothing, "rt_web_set_header", true),
+        ("http", "set_cookie") => made(&[("name", Str), ("value", Str), ("days", Float)], Nothing, "rt_web_set_cookie", true),
+        ("http", "set_status") => made(&[("status", Int)], Nothing, "rt_web_set_status", true),
         ("math", "floor") => made(&[("x", Float)], Int, "rt_math_floor", true),
         ("math", "ceil") => made(&[("x", Float)], Int, "rt_math_ceil", true),
         ("math", "atan2") => made(&[("y", Float), ("x", Float)], Float, "rt_math_atan2", false),
@@ -92,6 +103,7 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
     match (module, name) {
         ("", "input") => found.defaults[0] = Some(ExprKind::Str(String::new())),
         ("", "run") => found.defaults[1] = Some(ExprKind::Str(String::new())),
+        ("http", "set_cookie") => found.defaults[2] = Some(ExprKind::Float(0.0)),
         _ => {}
     }
     Some(found)

@@ -352,6 +352,11 @@ pub fn finished((made, freed): (u64, u64)) {
     });
 }
 
+/// Whether memory that is never freed has to be reported.
+pub fn is_checked() -> bool {
+    std::env::var_os("RITSU_MEMORY").is_some()
+}
+
 pub fn counts() -> (u64, u64) {
     with(|pool| (pool.made, pool.freed))
 }

@@ -2,8 +2,9 @@
 //! an input changes only the function's own copy; someone used to Python would
 //! expect otherwise.
 
+use crate::ast::{BinOp, Type};
 use crate::error::Error;
-use crate::typed::{Expr, ExprKind, Func, Program, Stmt, StmtKind, each_stmt};
+use crate::typed::{Expr, ExprKind, Func, Page, Program, Stmt, StmtKind, each_stmt};
 
 pub fn warnings(program: &Program) -> Vec<Error> {
     let effects = effects(program);
@@ -45,13 +46,54 @@ pub fn warnings(program: &Program) -> Vec<Error> {
     for f in program.funcs.iter().chain([&program.main]) {
         all_unused(program, f, &f.body, false, &mut found);
     }
+    let first = program.pages.iter().find(|page| page.line >> 32 == 0);
+    if let (Some(page), false, None) = (first, program.is_site, &program.tests) {
+        let msg = "nobody can open this page, because the program does not end with a line like serve on 8080".into();
+        found.push(Error { line: page.line, col: page.col, msg, short: Some("missing serve on 8080".into()) });
+    }
+    program.pages.iter().for_each(|page| shown_as_text(program, page, &mut found));
     found.sort_by_key(|e| (e.line, e.col));
     found
+}
+
+/// A page that gives back tags in an ordinary text, which a browser then shows
+/// letter by letter.
+fn shown_as_text(program: &Program, page: &Page, found: &mut Vec<Error>) {
+    if page.path.rsplit('/').next().is_some_and(|name| name.contains('.')) {
+        return;
+    }
+    let body = &program.funcs[page.func].body;
+    // It may say itself what kind of text this is.
+    let mut says_more = false;
+    each_stmt(body, &mut |stmt| {
+        let mut look = |e: &Expr| says_more |= matches!(&e.kind, ExprKind::Runtime("rt_web_set_header", ..));
+        stmt.exprs().into_iter().for_each(|e| e.visit(&mut look));
+    });
+    if says_more {
+        return;
+    }
+    each_stmt(body, &mut |stmt| {
+        let StmtKind::Return(Some(value)) = &stmt.kind else { return };
+        let mut first = value;
+        loop {
+            first = match &first.kind {
+                ExprKind::Mixed(parts) if !parts.is_empty() => &parts[0].0,
+                ExprKind::Binary(BinOp::Add, a, _) => a,
+                _ => break,
+            };
+        }
+        let is_tag = |text: &str| text.trim_start().strip_prefix('<').is_some_and(|rest| rest.starts_with(|c: char| c == '!' || c.is_ascii_alphabetic()));
+        if matches!(&first.kind, ExprKind::Str(text) if value.ty == Type::Str && is_tag(text)) {
+            let msg = "this is shown as plain text, tags and all; to make a web page, put an h before the quotes: h\"<p>...</p>\"".into();
+            found.push(Error { line: value.line, col: stmt.col, msg, short: Some("page returns tags as text; use h\"...\"".into()) });
+        }
+    });
 }
 
 /// Whether a runtime function does something that can be noticed outside the program.
 fn acts_outside(name: &str) -> bool {
     name.starts_with("rt_http")
+        || name.starts_with("rt_web")
         || matches!(name, "rt_agent_ask" | "rt_serve" | "rt_input" | "rt_run" | "rt_exit" | "rt_fail_with" | "rt_time_sleep" | "rt_random_seed")
         || matches!(name, "rt_file_write" | "rt_file_append" | "rt_file_delete" | "rt_file_make_folder")
 }

@@ -238,6 +238,10 @@ impl Resolver<'_> {
             tools.iter_mut().for_each(|tool| self.tool(tool));
             whole.agents.push(Agent { name: format!("{}{name}", self.own), about, model, tools, line, col });
         }
+        for page in program.pages {
+            let page = self.func(page);
+            whole.pages.push(Rc::new(page));
+        }
         if self.index == 0 {
             for test in program.tests {
                 let test = self.func(test);
@@ -276,7 +280,7 @@ impl Resolver<'_> {
                 _ if is_program => continue,
                 _ => {
                     let msg = "this file is imported, so nothing would run this line; put it in a func. Outside a func, it can only have fixed values like LIMIT = 10";
-                    self.note::<()>(err(line, col, msg).short("imported file: only funcs, groups, tools, agents, tests, fixed values"));
+                    self.note::<()>(err(line, col, msg).short("imported file: only funcs, groups, tools, agents, pages, tests, fixed values"));
                     continue;
                 }
             };
@@ -368,6 +372,7 @@ impl Resolver<'_> {
                 StmtKind::Assert(value) | StmtKind::Expr(value) => self.expr(value),
                 StmtKind::Return(value) => value.iter_mut().for_each(|value| self.expr(value)),
                 StmtKind::Serve(tools) => tools.iter_mut().for_each(|tool| self.tool(tool)),
+                StmtKind::ServeOn(place) => self.expr(place),
                 StmtKind::Break | StmtKind::Continue => {}
             }
         }
@@ -597,7 +602,7 @@ fn each_change(body: &[Stmt], found: &mut dyn FnMut(&str, bool)) {
                 exprs.push(cond);
                 blocks.push(body);
             }
-            StmtKind::Assert(value) | StmtKind::Expr(value) => exprs.push(value),
+            StmtKind::Assert(value) | StmtKind::Expr(value) | StmtKind::ServeOn(value) => exprs.push(value),
             StmtKind::Return(value) => exprs.extend(value),
             StmtKind::Break | StmtKind::Continue | StmtKind::Serve(_) => {}
         }

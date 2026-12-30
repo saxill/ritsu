@@ -35,6 +35,7 @@ jobs:
           python3 tests/fuzz/typos.py "$exe" fuzz-out 30 1
           python3 tests/fuzz/json_fuzz.py "$exe" fuzz-out 20 1
           python3 tests/fuzz/forms.py "$exe" fuzz-out 45 1
+          python3 tests/fuzz/web.py "$exe" fuzz-out 30 1
 
   # Programs built on a Mac with "--for" have to run on the other systems.
   build-on-mac:

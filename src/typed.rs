@@ -247,6 +247,15 @@ pub struct Agent {
     pub tools: Vec<usize>,
 }
 
+/// A function that answers visitors.
+#[derive(Debug)]
+pub struct Page {
+    pub path: String,
+    pub func: usize,
+    pub line: usize,
+    pub col: usize,
+}
+
 pub struct Program {
     pub records: Records,
     /// What the values of each group are if they are left out, as JSON.
@@ -256,6 +265,9 @@ pub struct Program {
     pub agents: Vec<Agent>,
     /// Talks to an AI app over its normal output, so nothing else may go there.
     pub serves: bool,
+    pub pages: Vec<Page>,
+    /// Whether there is a "serve on".
+    pub is_site: bool,
     pub main: Func,
     /// The type of each value that every function can read.
     pub constants: Vec<Type>,

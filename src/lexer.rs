@@ -7,6 +7,8 @@ pub enum Tok {
     Str(String),
     /// f"...": text, and values to put between.
     Mixed(Vec<Piece>),
+    /// h"...": the same for a piece of a web page.
+    Html(Vec<Piece>),
     Name(String),
     /// Keywords and punctuation, kept as their own text.
     Sym(&'static str),
@@ -156,7 +158,7 @@ fn words<'a>(mut rest: &'a str, at: &mut Place, lines: &mut dyn Iterator<Item = 
         if let Some((msg, short)) = foreign_sign(rest, out.last()) {
             return err(line, col, msg).short(short);
         }
-        let is_mixed = rest.starts_with("f\"") || rest.starts_with("f'");
+        let is_mixed = ["f\"", "f'", "h\"", "h'"].iter().any(|start| rest.starts_with(start));
         if ["\"\"\"", "'''"].iter().any(|quotes| rest[usize::from(is_mixed)..].starts_with(quotes)) {
             let (tok, after) = long_text(rest, is_mixed, at, lines)?;
             out.push(Token { tok, line, col });
@@ -206,7 +208,7 @@ fn words<'a>(mut rest: &'a str, at: &mut Place, lines: &mut dyn Iterator<Item = 
 fn text_token(rest: &str, is_mixed: bool, line: usize, col: usize) -> Result<(Tok, usize)> {
     let start = usize::from(is_mixed);
     let quote = rest[start..].chars().next().unwrap();
-    let mut made = Made { is_mixed, ..Default::default() };
+    let mut made = Made { is_mixed, is_html: is_mixed && rest.starts_with('h'), ..Default::default() };
     match made.read(&rest[start + 1..], Some(quote), line, col + start + 1)? {
         End::Quote(used) => Ok((made.token(), start + 1 + used)),
         _ => err(line, col, "this text is missing its closing quote").short("missing closing quote"),
@@ -253,7 +255,7 @@ fn long_text<'a>(rest: &'a str, is_mixed: bool, at: &mut Place, more: &mut dyn I
         lines.remove(0);
     }
 
-    let mut made = Made { is_mixed, ..Default::default() };
+    let mut made = Made { is_mixed, is_html: is_mixed && rest.starts_with('h'), ..Default::default() };
     let count = lines.len();
     for (i, (text, place)) in lines.into_iter().enumerate() {
         // A backslash at the end of a line joins it to the next one.
@@ -282,6 +284,7 @@ fn end_of(text: &str, quotes: &str) -> Option<usize> {
 #[derive(Default)]
 struct Made {
     is_mixed: bool,
+    is_html: bool,
     pieces: Vec<Piece>,
     text: String,
 }
@@ -343,7 +346,7 @@ impl Made {
             return Tok::Str(self.text);
         }
         self.pieces.push(Piece::Text(self.text));
-        Tok::Mixed(self.pieces)
+        if self.is_html { Tok::Html(self.pieces) } else { Tok::Mixed(self.pieces) }
     }
 }
 

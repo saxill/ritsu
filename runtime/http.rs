@@ -11,7 +11,7 @@ use std::time::Duration;
 use rustls::pki_types::{CertificateDer, ServerName, pem::PemObject};
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
-use crate::{fail, or_fail};
+use crate::{fail, or_fail, web};
 use crate::values::{List, Str, items, new_text, rt_record_new, text};
 
 const CONNECT: Duration = Duration::from_secs(10);
@@ -291,6 +291,7 @@ fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>, 
     message.push_str(body.unwrap_or(""));
 
     let trouble = |e: io::Error| OnTheWay(format!("could not reach {}: {}", address.host, reason(&e)));
+    let _resting = web::rest();
     let stream = connect(address, proxy.as_ref(), wait)?;
     let mut reader = BufReader::new(stream);
     // A site may answer, and hang up, before it has read everything.
@@ -465,7 +466,7 @@ impl Proxy {
     }
 }
 
-fn unescape(text: &str) -> Vec<u8> {
+pub fn unescape(text: &str) -> Vec<u8> {
     let bytes = text.as_bytes();
     let mut out = Vec::new();
     let mut at = 0;

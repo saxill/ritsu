@@ -147,6 +147,8 @@ pub enum ExprKind {
     Dict(Vec<(Expr, Expr)>),
     /// f"...": pieces of text and values, each with how to show it.
     Mixed(Vec<(Expr, Look)>),
+    /// h"...": the same for a piece of a web page.
+    Html(Vec<(Expr, Look)>),
     /// a if cond else b: cond, a, b
     Choose(Box<Expr>, Box<Expr>, Box<Expr>),
     Each(Box<Each>),
@@ -172,7 +174,7 @@ impl Expr {
             Method(a, _, args) => [&**a].into_iter().chain(args).collect(),
             Call(_, items, _) | List(items) => items.iter().collect(),
             Dict(items) => items.iter().flat_map(|(key, value)| [key, value]).collect(),
-            Mixed(items) => items.iter().map(|(item, _)| item).collect(),
+            Mixed(items) | Html(items) => items.iter().map(|(item, _)| item).collect(),
             Group(items) => items.iter().map(|(_, item)| item).collect(),
             Each(each) => [Some(&each.over), each.key.as_ref(), Some(&each.item), each.only.as_ref()].into_iter().flatten().collect(),
         }
@@ -189,7 +191,7 @@ impl Expr {
             Method(a, _, args) => [&mut **a].into_iter().chain(args).collect(),
             Call(_, items, _) | List(items) => items.iter_mut().collect(),
             Dict(items) => items.iter_mut().flat_map(|(key, value)| [key, value]).collect(),
-            Mixed(items) => items.iter_mut().map(|(item, _)| item).collect(),
+            Mixed(items) | Html(items) => items.iter_mut().map(|(item, _)| item).collect(),
             Group(items) => items.iter_mut().map(|(_, item)| item).collect(),
             Each(each) => [Some(&mut each.over), each.key.as_mut(), Some(&mut each.item), each.only.as_mut()].into_iter().flatten().collect(),
         }
@@ -257,6 +259,8 @@ pub enum StmtKind {
     Expr(Expr),
     /// serve [tool, tool]
     Serve(Vec<Named>),
+    /// serve on 8080
+    ServeOn(Expr),
 }
 
 /// The name of something made elsewhere in the program.
@@ -272,6 +276,8 @@ pub struct Func {
     pub name: String,
     /// Started with "tool", so AI models can use it.
     pub is_tool: bool,
+    /// What visitors open it with, if it answers on the web.
+    pub page: Option<Page>,
     /// The text on its first lines, which says what it does.
     pub about: String,
     pub params: Vec<(String, Type)>,
@@ -281,6 +287,14 @@ pub struct Func {
     pub body: Vec<Stmt>,
     pub line: usize,
     pub col: usize,
+}
+
+/// page "/hello/{name}", or post, put, patch and delete.
+#[derive(Debug)]
+pub struct Page {
+    pub method: &'static str,
+    /// Without the types of what is in it.
+    pub path: String,
 }
 
 #[derive(Debug)]
@@ -323,6 +337,8 @@ pub struct Program {
     pub agents: Vec<Agent>,
     /// test "name": ...
     pub tests: Vec<Rc<Func>>,
+    /// page "/": ...
+    pub pages: Vec<Rc<Func>>,
     /// The other files this one uses.
     pub imports: Vec<Named>,
     /// Filled in by files.rs, as is the rest: what functions can read.
