@@ -1,0 +1,34 @@
+# Talk with Claude in a browser. It remembers what you said, also tomorrow.
+#   ritsu run web_chat.rit
+# Then open the address it prints. Needs a key for Claude in ANTHROPIC_API_KEY.
+PATH = "chat.json"
+
+agent helper:
+    "Answer in a few short sentences."
+    model: "claude-opus-5-6"
+
+group Said(who is str, text is str)
+group Chat(talk is helper = helper(), lines is list[Said] = [])
+
+func load() -> Chat:
+    if not file.exists(PATH):
+        return Chat()
+    return file.read(PATH) -> Chat
+
+page "/":
+    return h"""
+        <title>Chat</title>
+        {[h"<p><b>{line.who}:</b> {line.text}</p>" for line in load().lines]}
+        <form method="post" action="/say">
+          <input name="text" placeholder="Say something" required autofocus> <button>Send</button>
+        </form>
+        """
+
+post "/say"(text is str):
+    chat = load()
+    chat.lines.add(Said("You", text))
+    chat.lines.add(Said("Claude", chat.talk.ask(text)))
+    file.write(PATH, (chat -> str))
+    http.redirect("/")
+
+serve on 8080

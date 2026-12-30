@@ -638,3 +638,28 @@ fn an_address_that_is_taken() {
         assert!(err.contains(&format!("{wrong:?} is not an address to serve on; write it like \"0.0.0.0:8080\"")), "{err}");
     }
 }
+
+#[test]
+fn the_examples_are_right() {
+    let example = |name: &str| fs::read_to_string(format!("{}/examples/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap().replace("\nserve on 8080", "");
+    let site = site(&example("web_todo.rit"));
+    assert!(site.get("/").body().contains("<h1>0 to do</h1>"));
+    assert_eq!(site.form("/tasks", "text=a+%3Cb%3E").header("location"), "/");
+    assert_eq!(site.form("/tasks", "text=c").status, 303);
+    assert_eq!(site.form("/tasks/0/toggle", "").status, 303);
+    assert_eq!(site.form("/tasks/2/toggle", "").status, 404);
+    let page = site.get("/");
+    assert!(page.body().contains("<h1>1 to do</h1>") && page.body().contains("</button> a &lt;b&gt;\n"), "{}", page.body());
+    assert_eq!(fs::read_to_string(site.folder.join("todo.json")).unwrap(), r#"[{"text": "a <b>", "done": true}, {"text": "c", "done": false}]"#);
+
+    let model = serve(|request| {
+        let count = request.body.matches("\"role\"").count();
+        answer("200 OK", "", &format!(r#"{{"id":"m","type":"message","role":"assistant","content":[{{"type":"text","text":"answer {count}"}}],"stop_reason":"end_turn"}}"#))
+    });
+    let address = format!("http://127.0.0.1:{model}");
+    let site = site_with(&example("web_chat.rit"), &[("ANTHROPIC_BASE_URL", &address), ("ANTHROPIC_API_KEY", "test-key")]);
+    assert_eq!(site.form("/say", "text=hi").status, 303);
+    assert_eq!(site.form("/say", "text=more").status, 303);
+    let page = site.get("/");
+    assert!(page.body().contains("<p><b>You:</b> hi</p><p><b>Claude:</b> answer 1</p><p><b>You:</b> more</p><p><b>Claude:</b> answer 3</p>"), "{}", page.body());
+}

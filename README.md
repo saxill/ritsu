@@ -1,6 +1,6 @@
 # Ritsu
 
-A programming language that reads like Python, compiles to fast programs, and has tools and agents for AI built in.
+A programming language that reads like Python, compiles to fast programs, and has web pages, tools and agents for AI built in.
 
 ```
 group City(name is str, temp is int)
@@ -10,6 +10,15 @@ func hottest(cities is list[City]):
 
 cities = [City("Delhi", 31), City("Leh", 4)]
 print(f"It is hottest in {hottest(cities).name}")
+```
+
+A web page is as short:
+
+```
+page "/hello/{name}":
+    return h"<h1>Hello {name}</h1>"
+
+serve on 8080
 ```
 
 ## Start

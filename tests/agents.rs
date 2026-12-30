@@ -476,3 +476,115 @@ fn a_conversation_that_was_made_up_is_not_sent() {
     }
     assert!(model.bodies().is_empty());
 }
+
+fn example(name: &str) -> String {
+    std::fs::read_to_string(format!("{}/examples/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
+}
+
+/// What the example is about to say, as JSON.
+fn uses(id: &str, tool: &str, input: &str) -> String {
+    says("tool_use", &format!(r#"[{{"type":"tool_use","id":"{id}","name":"{tool}","input":{input}}}]"#))
+}
+
+#[test]
+fn the_inbox_example_works() {
+    let port = serve(|request| {
+        let typed = |kind: &str, urgent: bool| text(&format!(r#"{{\"kind\": \"{kind}\", \"urgent\": {urgent}, \"summary\": \"about {kind}\", \"reply\": \"Hello <{kind}>\"}}"#));
+        let body = &request.body;
+        if body.contains("The lamp") {
+            typed("refund", true)
+        } else if body.contains("blue one") {
+            says("refusal", "[]")
+        } else if body.contains("tool_result") {
+            assert!(body.contains("sent on Monday, arrives on Thursday"), "{body}");
+            typed("order", false)
+        } else {
+            uses("t1", "order", r#"{"number": "1041"}"#)
+        }
+    });
+    let ran = run(&example("agent_inbox.rit"), &[("ANTHROPIC_BASE_URL", &format!("http://127.0.0.1:{port}")), ("ANTHROPIC_API_KEY", "test-key")]);
+    let wanted = "1. order               about order\n2. refund     urgent   about refund\n3. failed     urgent   the model declined to answer this\n\nDraft for 1:\nHello <order>\n\nDraft for 2:\nHello <refund>\n";
+    assert_eq!((ran.status, ran.out.as_str()), (Some(0), wanted), "{}", ran.err);
+}
+
+#[test]
+fn the_team_example_works() {
+    let port = serve(|request| {
+        let body = &request.body;
+        if request.line.starts_with("GET ") {
+            assert_eq!(request.header("user-agent"), Some("research-example"));
+            let page = if request.line.contains("list=search") {
+                assert!(request.line.contains("&srsearch=cats%20%26%20purring HTTP"), "{}", request.line);
+                r#"{"batchcomplete":true,"query":{"searchinfo":{"totalhits":1},"search":[{"ns":0,"title":"Purr","size":1}]}}"#
+            } else if request.line.contains("&titles=Purr HTTP") {
+                r#"{"query":{"pages":[{"pageid":1,"title":"Purr","extract":"A purr is a sound."}]}}"#
+            } else {
+                r#"{"query":{"pages":[{"title":"Nothing","missing":true}]}}"#
+            };
+            answer("200 OK", "", page)
+        } else if body.contains("You check reports") {
+            let ok = body.contains("Better report");
+            text(&format!(r#"{{\"ok\": {ok}, \"problems\": [\"No source.\"]}}"#))
+        } else if body.contains("You write short reports") {
+            if body.contains("The editor found problems") {
+                assert!(body.contains("First report") && body.contains("No source."), "{body}");
+                text("Better report")
+            } else if body.contains("tool_result") {
+                // The answers are in the order of the questions, and one that failed says why.
+                assert!(body.contains(r#""content": "[\"One is known. [Purr]\", \"No answer: the model declined to answer this\"]""#), "{body}");
+                text("First report")
+            } else {
+                uses("t1", "research", r#"{"questions": ["one?", "two?"]}"#)
+            }
+        } else if body.contains("two?") {
+            says("refusal", "[]")
+        } else if body.contains("A purr is a sound.") {
+            assert!(body.contains("there is no article called Nothing; search first"), "{body}");
+            text("One is known. [Purr]")
+        } else if body.contains("[\\\"Purr\\\"]") {
+            says("tool_use", r#"[{"type":"tool_use","id":"t2","name":"read","input":{"title":"Purr"}},{"type":"tool_use","id":"t3","name":"read","input":{"title":"Nothing"}}]"#)
+        } else {
+            uses("t1", "search", r#"{"words": "cats & purring"}"#)
+        }
+    });
+    let site = format!("http://127.0.0.1:{port}");
+    let code = example("agent_team.rit").replace("https://en.wikipedia.org", &site);
+    let done = common::program(&code).arg("Why do cats purr?").envs([("ANTHROPIC_BASE_URL", site.as_str()), ("ANTHROPIC_API_KEY", "test-key")]).output().unwrap();
+    let (out, err) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert_eq!(out, "- one?\n- two?\nThe editor wants changes: No source.\n\nBetter report\n", "{err}");
+    common::assert_nothing_leaked(&err);
+}
+
+#[test]
+fn the_coder_example_asks_before_it_acts() {
+    let model = Model::answers(&[
+        uses("t1", "look", r#"{"folder": "."}"#),
+        uses("t2", "read", r#"{"path": "../secret.txt"}"#),
+        uses("t3", "write", r#"{"path": "a.txt", "text": "one\u001b[2K\ntwo"}"#),
+        uses("t4", "write", r#"{"path": "b.txt", "text": "no"}"#),
+        uses("t5", "start", r#"{"command": ["ritsu-no-such-program", "x"]}"#),
+        text("Done."),
+    ]);
+    let mut command = common::program(&example("agent_coder.rit"));
+    let folder = std::path::PathBuf::from(command.get_program()).with_extension("folder");
+    let _ = std::fs::remove_dir_all(&folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("here.txt"), "x").unwrap();
+    std::fs::write(folder.join(".env"), "x").unwrap();
+    command.current_dir(&folder).envs([("ANTHROPIC_BASE_URL", model.site.as_str()), ("ANTHROPIC_API_KEY", "test-key")]);
+    command.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = command.spawn().unwrap();
+    std::io::Write::write_all(&mut child.stdin.take().unwrap(), b"make a file\ny\n\nYES\n\n").unwrap();
+    let done = child.wait_with_output().unwrap();
+    let (out, err) = (String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
+    assert!(done.status.success() && out.ends_with("Done.\n\n> "), "{out}{err}");
+    assert!(out.contains("one[2K\ntwo\n--- Write this to ./a.txt?\nOK? [y/N] "), "{out}");
+    assert!(out.contains("Run [\"ritsu-no-such-program\", \"x\"]?"), "{out}");
+    assert_eq!(std::fs::read_to_string(folder.join("a.txt")).unwrap(), "one\u{1b}[2K\ntwo");
+    assert!(!folder.join("b.txt").exists());
+    let last = model.bodies().pop().unwrap();
+    for told in [r#""content": "[\"here.txt\"]""#, "../secret.txt is hidden or outside this folder", "written", "The person said no.", "ritsu-no-such-program"] {
+        assert!(last.contains(told), "{told}: {last}");
+    }
+    common::assert_nothing_leaked(&err);
+}

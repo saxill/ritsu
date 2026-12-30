@@ -194,4 +194,51 @@ cities = helper.ask("Name three rainy cities.") -> list[str]
 print(cities[0])
 ```
 
-The first texts (optional) are what the agent is told before every question. `-> type` makes the model answer in that form: an int, a list, a group. Each `ask` starts fresh and remembers nothing. The key for Claude is read from `ANTHROPIC_API_KEY`; never write it in a program.
+The first texts (optional) are what the agent is told before every question. `-> type` makes the model answer in that form: an int, a list, a group. The key for Claude is read from `ANTHROPIC_API_KEY`; never write it in a program.
+
+`helper.ask` starts fresh each time. A conversation remembers:
+
+```ritsu
+agent helper:
+    model: "claude-opus-5-6"
+
+talk = helper()
+talk.ask("I am Mia.")
+print(talk.ask("Who am I?"))
+file.write("talk.json", (talk -> str))     # keep it for later
+talk = file.read("talk.json") -> helper
+```
+
+## Web pages
+
+```ritsu
+NOTES = "notes.txt"
+
+page "/":                                  # also post, put, patch and delete
+    lines = file.read(NOTES).lines() if file.exists(NOTES) else []
+    return h"""
+        <h1>Notes</h1>
+        {[h"<p>{line}</p>" for line in lines]}
+        <form method="post" action="/notes"><input name="text"></form>
+        """
+
+post "/notes"(text is str):                # inputs come from a form, JSON or ?text=...
+    file.append(NOTES, text + "\n")
+    http.redirect("/")
+
+page "/hello/{name}/{times is int}":       # or {path...} for all the rest
+    if times > 9:
+        http.stop(400, "Too often.")
+    return f"hello {name} " * times        # text; a group or list goes out as JSON
+
+page "/files/{path...}":
+    http.file("public", path)
+
+serve on 8080
+```
+
+`h"..."` is a piece of a page, of type `html`. Values in it are shown and never run, so write them as they are. For `{` and `}` write `{{` and `}}`.
+
+`serve on 8080` is for this computer only, `serve on "0.0.0.0:8080"` for others too. Pages that change files take turns. A page that fails gives status 500, and the program goes on.
+
+In a page there are also `http.cookie(name)`, `header(name)`, `body()`, `set_cookie(name, value, days)`, `set_header(name, value)` and `set_status(201)`.

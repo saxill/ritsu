@@ -77,7 +77,13 @@ Decisions I made (change any of them):
 - **Several files:** `import helpers` reads `helpers.rit` from the folder of the main file. Imported files can't have loose lines, so importing never does anything by itself.
 - **Tools:** the compiler builds the description the model needs from the function's name, types and docstring. A tool without that text is not accepted. If a tool fails while a model is using it, the model is told why and the program goes on.
 - **Serving:** over MCP, through the program's normal input and output. What the program prints goes to the error output instead.
-- **Agents:** Claude first. The API key is read from an environment variable and never stored in the program. Text on an agent's first lines is what the model is told before every question. Each `ask` starts a new conversation. `helper.ask("...") -> City` makes the model answer in that form.
+- **Agents:** Claude first. The API key is read from an environment variable and never stored in the program. Text on an agent's first lines is what the model is told before every question. `helper.ask("...") -> City` makes the model answer in that form. Each `helper.ask` starts afresh; `talk = helper()` is a conversation that remembers. A conversation is a plain value like any other, so copying, saving and loading need nothing new, and no conversation can see another.
+- **Web pages:** `page "/users/{id is int}":` is a function that a visitor calls. Its inputs are typed, so they are checked before the page runs. What it gives back decides what is sent: text, a web page (`h"..."`) or JSON.
+  - `serve on 8080` is open to this computer only, because that is right while you are writing. Opening it to others takes a longer line on purpose: `serve on "0.0.0.0:8080"`. There is no https; a proxy in front does that.
+  - `h"<p>{name}</p>"` makes every value safe, by where it stands. Where no text can be made safe (in scripts, styles, tag names, settings without quotes) the program does not build. `html(text)` is the one way round it, and easy to look for.
+  - There is no memory that pages share: what lasts goes in a file. Pages that change files take turns and pages that read them wait, so two visitors can't undo each other's work. A page lets others go first while it waits for the network or an AI model. The compiler works out which pages touch files.
+  - A failing page is told to you, not to its visitor.
+  - Requests that are not exactly right are refused, and so are changes that another site asks for.
 - **Running things at once:** a `parallel:` block, each line on its own thread, and `parallel for`, whose rounds can only add to what is outside. That is checked before the program runs, so there are no races and the result is always the same.
 - **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
 - **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
@@ -101,8 +107,9 @@ Each step ends with something you can run.
 4. HTTP and JSON. **Done.**
 5. `tool`, `serve` and `agent`, with `ritsu guide`. **Done.**
 6. `parallel`, dictionaries, `try`, files, tests, `import`, and speed measurements against Rust and Python. **Done.**
+7. Web pages, and conversations with agents. **Done.**
 
-Possible next steps: an editor plugin, a web server, databases, keeping small values inside others instead of apart (faster), more than one conversation turn with an agent.
+Possible next steps: an editor plugin, databases, keeping small values inside others instead of apart (faster), opening pages in tests, tool servers that are reached over the web.
 
 ## Learned from Rattle and Blood
 

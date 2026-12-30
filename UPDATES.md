@@ -2,6 +2,42 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Web pages, and agents that remember
+
+```
+page "/":
+    return h"<h1>Hello</h1><p>It is {time.text(time.now())}.</p>"
+
+post "/ask"(text is str, talk is helper = helper()):
+    return h"<p>{talk.ask(text)}</p>"
+
+serve on 8080
+```
+
+**Web pages**
+- **`page "/hello/{name}":`** answers a visitor. `post`, `put`, `patch` and `delete` do the same for forms and apps. `{id is int}` only fits a number, `{path...}` takes the rest of the address.
+- **Inputs** in brackets come from the address (`?q=...`), a form or JSON, and are checked before the page runs. A visitor who sends something wrong is told what: `age is "many", not a whole number`.
+- **What a page gives back:** text, `h"..."` for a web page, or any group, list or number as JSON.
+- **`h"<p>{name}</p>"`** is a piece of a page (type `html`). Values in it are shown and never run, so a visitor can't put a script in your page. Where that can't be made safe, such as inside `<script>`, the program does not build, and the message says what to do instead.
+- **`http.stop(404, "why")`**, `http.redirect(url)` and `http.file(folder, name)` end a page early. `http.cookie`, `header` and `body` read what the visitor sent; `http.set_cookie`, `set_header` and `set_status` add to the answer.
+- **`serve on 8080`** opens the pages to this computer only. `serve on "0.0.0.0:8080"` opens them to others.
+- **Many visitors at once,** without surprises: pages that change files take turns, all others run at the same time.
+- **A page that fails** gives its visitor status 500 and tells you the line. The program goes on.
+- Forms sent from other sites are refused, so another site can't act for your visitor.
+
+**Agents**
+- **`talk = helper()`** starts a conversation that remembers what was said: `talk.ask("I am Mia.")`, then `talk.ask("Who am I?")`. It is a plain value: copy it to try two ways on, put it in a list or group, save it with `(talk -> str)` and load it with `(text -> helper)`.
+- `helper.ask("...")` still starts fresh each time.
+
+**Examples of pages:** [a to-do list in a browser](examples/web_todo.rit) and [a chat with Claude](examples/web_chat.rit).
+
+**Examples of agents**
+- [agent_inbox.rit](examples/agent_inbox.rit) sorts messages from customers and drafts the answers, all at the same time. It looks orders up with a tool.
+- [agent_coder.rit](examples/agent_coder.rit) is a small coding agent for the folder you are in. It asks before it writes a file or runs a program.
+- [agent_team.rit](examples/agent_team.rit) is a team: a lead splits a question up, researchers read Wikipedia at the same time, and an editor sends the report back if it does not hold up.
+
+**Also new:** `-> html` for a func that makes a piece of a page, and about 60 messages for mistakes with pages, such as `write {id} instead of :id`.
+
 ## 2026-12-30: The missing half of the language
 
 ```

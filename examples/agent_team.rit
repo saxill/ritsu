@@ -1,0 +1,76 @@
+# A team of agents that writes a short report from Wikipedia.
+#   ritsu run agent_team.rit "Why do cats purr?"
+# The lead splits the question up, researchers look things up at the same time,
+# and an editor sends the report back if it does not hold up.
+# Needs a key for Claude in ANTHROPIC_API_KEY.
+SITE = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2"
+HEADERS = ["User-Agent: research-example"]
+
+# These mean something in an address.
+func in_address(text is str) -> str:
+    return text.replace("%", "%25").replace("&", "%26").replace("#", "%23").replace("+", "%2B")
+
+group Article(title is str, extract is str = "")
+
+tool search(words is str) -> list[str]:
+    "Titles of Wikipedia articles about these words, the best first."
+    found = http.get(f"{SITE}&list=search&srlimit=5&srsearch={in_address(words)}", HEADERS) -> (query is (search is list[Article]))
+    return [article.title for article in found.query.search]
+
+tool read(title is str) -> str:
+    "The text of a Wikipedia article, by its exact title. The end of a long one is left out."
+    found = http.get(f"{SITE}&prop=extracts&explaintext=1&redirects=1&titles={in_address(title)}", HEADERS) -> (query is (pages is list[Article]))
+    text = found.query.pages[0].extract
+    if text == "":
+        fail(f"there is no article called {title}; search first")
+    return text[:20000]
+
+agent researcher:
+    "Answer the question from Wikipedia articles that you have read, in at most five sentences."
+    "Put the title of the article in brackets after each fact. Say so if you can't find something."
+    model: "claude-opus-5-6"
+    tools: [search, read]
+
+func answer(question is str) -> str:
+    try:
+        return researcher.ask(question)
+    except why:
+        return "No answer: " + why
+
+tool research(questions is list[str]) -> list[str]:
+    "Have one to five questions answered, each by its own researcher at the same time. The answers are in the same order."
+    if len(questions) > 5:
+        fail("at most five questions at a time")
+    for q in questions:
+        print("-", q)
+    answers is list[str] = []
+    parallel for q in questions:
+        answers.add(answer(q))
+    return answers
+
+agent lead:
+    "You write short reports. Split the question into smaller ones that can be answered apart, and have them researched."
+    "Then write at most 200 words, only with what the researchers found, and keep their sources in brackets."
+    model: "claude-opus-5-6"
+    tools: [research]
+
+group Verdict(ok is bool, problems is list[str])
+
+agent editor:
+    "You check reports before they go out. A report is ok if it answers the question, every fact has a source in brackets, and nothing contradicts itself."
+    "Otherwise list the problems, each in one sentence."
+    model: "claude-opus-5-6"
+
+if len(args()) == 0:
+    print("Ask something, like: ritsu run agent_team.rit \"Why do cats purr?\"")
+    exit(1)
+question = args().join(" ")
+talk = lead()
+report = talk.ask(question)
+for i in range(2):
+    verdict = editor.ask(f"The question: {question}\n\nThe report:\n{report}") -> Verdict
+    if verdict.ok:
+        break
+    print("The editor wants changes:", verdict.problems.join(" "))
+    report = talk.ask("The editor found problems. Write the report again without them:\n" + verdict.problems.join("\n"))
+print("\n" + report)

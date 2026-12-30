@@ -1,0 +1,57 @@
+# The to-do list of todo.rit in a browser, kept in the same file.
+#   ritsu run web_todo.rit
+# Then open the address it prints. Only this computer can.
+PATH = "todo.json"
+group Task(text is str, done is bool = False)
+
+func load() -> list[Task]:
+    if not file.exists(PATH):
+        return []
+    return file.read(PATH) -> list[Task]
+
+func save(tasks is list[Task]):
+    file.write(PATH, (tasks -> str))
+
+func row(i is int, task is Task) -> html:
+    mark = "done" if task.done else "open"
+    return h"""
+        <form method="post" action="/tasks/{i}/toggle" class="{mark}">
+          <button title="Tick or untick">{"☑" if task.done else "☐"}</button> {task.text}
+        </form>
+        """
+
+page "/":
+    tasks = load()
+    left = len([t for t in tasks if not t.done])
+    return h"""
+        <title>To do</title>
+        <style>
+          body {{ font: 18px system-ui; max-width: 30rem; margin: 3rem auto; padding: 0 1rem }}
+          button {{ font: inherit; border: 0; background: none; cursor: pointer }}
+          .done {{ text-decoration: line-through; opacity: .5 }}
+        </style>
+        <h1>{left} to do</h1>
+        {[row(i, t) for i, t in tasks]}
+        <form method="post" action="/tasks">
+          <input name="text" placeholder="What next?" required autofocus> <button>Add</button>
+        </form>
+        """
+
+post "/tasks"(text is str):
+    tasks = load()
+    tasks.add(Task(text))
+    save(tasks)
+    http.redirect("/")
+
+post "/tasks/{i is int}/toggle":
+    tasks = load()
+    if i < 0 or i >= len(tasks):
+        http.stop(404, "There is no such task.")
+    tasks[i].done = not tasks[i].done
+    save(tasks)
+    http.redirect("/")
+
+test "text from a visitor is only shown":
+    assert "&lt;b&gt;" in (row(0, Task("<b>")) -> str)
+
+serve on 8080

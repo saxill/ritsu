@@ -41,7 +41,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
             "ReadConsoleW", "ReadFile", "ReadFileEx", "ReleaseSRWLockExclusive", "ReleaseSRWLockShared", "RemoveDirectoryW",
             "SetCurrentDirectoryW", "SetEnvironmentVariableW", "SetFileAttributesW", "SetFileInformationByHandle",
             "SetFilePointerEx", "SetFileTime", "SetHandleInformation", "SwitchToThread", "TryAcquireSRWLockExclusive",
-            "TryAcquireSRWLockShared", "UnlockFile",
+            "TryAcquireSRWLockShared", "UnlockFile", "GetLogicalDrives", "QueryDosDeviceW",
         ],
     ),
     (
