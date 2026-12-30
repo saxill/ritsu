@@ -185,7 +185,15 @@ fn words<'a>(mut rest: &'a str, at: &mut Place, lines: &mut dyn Iterator<Item = 
                 _ => {}
             }
         } else {
-            return err(line, col, format!("\"{c}\" means nothing here"));
+            let msg = match c {
+                '\u{201c}' | '\u{201d}' | '\u{201e}' | '\u{2018}' | '\u{2019}' => format!("{c} is a curly quote; use a plain one: \" or '"),
+                '\u{2013}' | '\u{2014}' | '\u{2212}' => format!("{c} is a long dash; write minus as -"),
+                _ if c.is_whitespace() || c.is_control() || matches!(c, '\u{200b}'..='\u{200f}' | '\u{feff}') => {
+                    format!("there is an invisible character here (U+{:04X}); delete it, and type a space if one is needed", u32::from(c))
+                }
+                _ => format!("\"{c}\" means nothing here"),
+            };
+            return err(line, col, msg);
         }
         out.push(Token { tok, line, col });
         at.col += rest[..used].chars().count();

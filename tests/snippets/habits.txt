@@ -261,3 +261,23 @@ A program that says hello.
 print("hello")
 => 0
 hello
+---
+print(“hi”)
+=> 1
+!! line 1: “ is a curly quote; use a plain one: " or '
+---
+x = 5 – 3
+=> 1
+!! line 1: – is a long dash; write minus as -
+---
+x = 5
+=> 1
+!! line 1: there is an invisible character here (U+00A0); delete it, and type a space if one is needed
+---
+x = 5 $ 3
+=> 1
+!! line 1: "$" means nothing here
+---
+print("“ok” –  ")
+=> 0
+“ok” –

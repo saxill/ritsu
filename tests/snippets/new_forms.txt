@@ -279,7 +279,7 @@ print(xs.find("a"))
 for i, j, k in [1]:
     print(i)
 => 1
-!! line 1: a loop has one name, or two: for i, x in items
+!! line 1: 3 names need a group or a list to take values from, not an int
 ---
 for i, i in [1]:
     print(i)

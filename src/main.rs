@@ -42,6 +42,13 @@ description: Write, build and fix programs in the Ritsu language (.rit files), i
 ";
 
 fn main() -> ExitCode {
+    // Code that is nested deeply needs more room than a program gets at first.
+    // Only what is used takes up memory.
+    let work = std::thread::Builder::new().stack_size(512 << 20).spawn(commands);
+    work.expect("the system refused to start a thread").join().unwrap_or(ExitCode::FAILURE)
+}
+
+fn commands() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let done = match args.split_first() {
         Some((command, rest)) if command == "run" => run_command(rest, false),

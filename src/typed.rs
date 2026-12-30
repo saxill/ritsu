@@ -312,7 +312,12 @@ impl Expr {
 
     /// Takes an item off a list somewhere inside.
     pub fn pops(&self) -> bool {
-        matches!(self.kind, ExprKind::Pop(..)) || self.parts().into_iter().any(Expr::pops)
+        match &self.kind {
+            ExprKind::Pop(..) => true,
+            // `parts` asks this too, which would double the work at each level of a[b[c[d]]].
+            ExprKind::Index(a, b) => a.pops() || b.pops(),
+            _ => self.parts().into_iter().any(Expr::pops),
+        }
     }
 
     /// The local this is a part of, if it is a part of one.

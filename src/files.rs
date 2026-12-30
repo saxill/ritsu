@@ -83,9 +83,16 @@ type Names = HashMap<String, What>;
 
 /// Start with the file the user runs.
 pub fn open(source: &Path) -> std::result::Result<Files, String> {
-    let text = std::fs::read_to_string(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
+    let text = read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy().to_string();
     Ok(Files(vec![File { name, text }]))
+}
+
+fn read(path: &Path) -> std::result::Result<String, String> {
+    let bytes = std::fs::read(path).map_err(|e| e.to_string())?;
+    let text = String::from_utf8(bytes).map_err(|_| "it is not text, or not saved as UTF-8")?;
+    // Some editors on Windows put an invisible mark at the start.
+    Ok(text.strip_prefix('\u{feff}').map_or(text.clone(), str::to_string))
 }
 
 /// Read all that it imports too, and make one program of it.
@@ -156,7 +163,7 @@ fn find(import: &Named, folder: &Path, nearby: &[String], files: &Files) -> Resu
         return err(*line, *col, format!("there is no {name}.rit in this folder{}", did_you_mean(meant)))
             .short(format!("no {name}.rit{}", meant.map_or(String::new(), |meant| format!("; {meant}?"))));
     }
-    match std::fs::read_to_string(folder.join(format!("{name}.rit"))) {
+    match read(&folder.join(format!("{name}.rit"))) {
         Ok(text) => Ok(Some(File { name: name.clone(), text })),
         Err(e) => err(*line, *col, format!("could not read {name}.rit: {e}")),
     }

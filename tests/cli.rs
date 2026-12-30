@@ -206,3 +206,32 @@ fn tests_in_a_program_are_run_by_ritsu_test() {
     assert_eq!((status, out.as_str()), (1, ""));
     assert!(err.starts_with("none.rit has no tests yet."), "{err}");
 }
+
+/// Programs that people don't write, but other programs might.
+#[test]
+fn deep_code_and_odd_files_are_fine() {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("odd");
+    fs::create_dir_all(&dir).unwrap();
+    let deep = |open: &str, inside: &str, close: &str, n: usize| format!("x = [0]\nprint({}{inside}{})\n", open.repeat(n), close.repeat(n));
+    let steps: String = (0..1000).map(|i| format!("elif x == [{i}, 1]: print({i})\n")).collect();
+    let programs = [
+        // Took twice as long to build for each level, once.
+        ("positions", deep("x[", "0", "]", 100), "0\n"),
+        ("brackets", deep("(", "1", ")", 5000), "1\n"),
+        ("minus", deep("- ", "1", "", 2000), "1\n"),
+        ("sum", deep("1 + ", "1", "", 2000), "2001\n"),
+        ("steps", format!("x = [0]\nif x == [1]: print(1)\n{steps}else: print(\"none\")\n"), "none\n"),
+        ("mark", "\u{feff}print(\"hi\")\r\n".to_string(), "hi\n"),
+        ("empty", String::new(), ""),
+    ];
+    for (name, code, want) in programs {
+        let source = dir.join(format!("{name}.rit"));
+        fs::write(&source, code).unwrap();
+        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").arg(&source).output().unwrap();
+        assert!(done.status.success(), "{name}: {}", String::from_utf8_lossy(&done.stderr));
+        assert_eq!(String::from_utf8_lossy(&done.stdout), want, "{name}");
+    }
+    fs::write(dir.join("not_text.rit"), [b'a', 0xff, b'\n']).unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").arg(dir.join("not_text.rit")).output().unwrap();
+    assert!(!done.status.success() && String::from_utf8_lossy(&done.stderr).contains("not saved as UTF-8"));
+}
