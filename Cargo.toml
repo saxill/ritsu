@@ -2,6 +2,7 @@
 name = "ritsu"
 version = "0.1.0"
 edition = "2024"
+license = "MIT"
 
 [dependencies]
 cranelift-codegen = { version = "0.139.1", features = ["x86", "arm64"] }

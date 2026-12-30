@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="99 98 320 320" width="512" height="512" role="img" aria-label="Ritsu">
+  <title>Ritsu</title>
+  <!-- 律 (ritsu: rule, rhythm), drawn as strokes so that no font is needed -->
+  <g fill="none" stroke="#d9432f" stroke-width="24" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M180 140 L128 184"/>
+    <path d="M184 212 L122 276"/>
+    <path d="M156 248 V384"/>
+    <path d="M256 164 H368 V244 H256"/>
+    <path d="M232 204 H396"/>
+    <path d="M264 304 H360"/>
+    <path d="M232 356 H396"/>
+    <path d="M312 128 V388"/>
+  </g>
+</svg>

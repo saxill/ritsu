@@ -1,1 +1,0 @@
-A throwaway certificate and key for `localhost`, used only by the test server in `tests/http.rs`. They protect nothing: the key that signed them was deleted, and no computer trusts them unless a test tells it to.

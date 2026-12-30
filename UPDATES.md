@@ -2,6 +2,47 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Ready to be a public repository
+
+- MIT license, a logo (`assets/logo.svg`) and a new README.
+- The HTTPS test now makes its own certificates each time it runs (with the `openssl` command), so no private key is kept in the repository. The old throwaway `localhost` key was taken out of the history too.
+- The random web-page test no longer counts it as a failure when Windows runs out of ports.
+
+## 2026-12-30: Faster rebuilds: all cores, and only what changed
+
+- Functions are turned into machine code on all cores at once. `RITSU_JOBS` sets how many.
+- Machine code is kept per function, so a rebuild only makes what changed. It is stored in the system's cache folder; `RITSU_CACHE` names another folder, or `off`. `RITSU_BUILD_REPORT=1` says how many were made and reused.
+- Line numbers for error messages moved into a small table, so adding a line near the top does not remake everything below it. This costs about 15% on one core with no cache; finished programs run as fast as before.
+- On a Mac the same program now gives the same file every time.
+
+Seconds for a whole build, middle of 5, 4-core Intel Mac:
+
+| lines | before | first build | after editing one function |
+|---|---|---|---|
+| 38 | 0.098 | 0.105 | 0.102 |
+| 782 | 0.152 | 0.144 | 0.135 |
+| 3122 | 0.340 | 0.221 | 0.181 |
+| 12482 | 1.047 | 0.640 | 0.372 |
+
+## 2026-12-30: Running speed measured against Rust, Go and Python
+
+`bench/speed.py` runs six programs in each language and checks they print the same. Seconds, middle of 5 runs, one Intel Mac (4 cores):
+
+| program | Ritsu | Rust release | Rust with overflow checks | Go | Python |
+|---|---|---|---|---|---|
+| primes | 0.95 | 0.92 | 0.96 | 0.97 | 16.6 |
+| records | 0.51 | 0.84 | 0.78 | 0.89 | 6.5 |
+| words (dict) | 0.58 | 0.63 | 0.63 | 0.57 | 1.5 |
+| json | 1.29 | 1.05 | 1.06 | 1.42 | 4.7 |
+| threads | 1.77 | 1.75 | 1.76 | 1.77 | not written |
+| collatz | 1.96 | 0.48 | 0.84 | 0.88 | 27.0 |
+
+- Ritsu always stops on number overflow, so "Rust with overflow checks" is the like-for-like column.
+- collatz is slow because of `% 2` and `// 2`: written with `&` and `>>` it takes 0.88s. Not fixed yet.
+- The records win comes from how Ritsu makes and frees memory, not from faster machine code.
+- `bench/parts.py` now times Go too. Its "grow text" test was unfair to Rust (it hid the text from Rust's optimizer on every step). Fixed: Rust 0.08s, Ritsu 0.12s.
+- The JSON test needs serde's `float_roundtrip`, without which Rust reads some decimals back slightly wrong.
+
 ## 2026-12-30: Agent files end in .ria
 
 - The short syntax for AI agents is now `.ria`, not `.ra`, which is also the ending of old RealAudio files. Files ending `.ra` are refused.

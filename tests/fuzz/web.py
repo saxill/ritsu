@@ -226,7 +226,7 @@ def visit(number):
                         got += piece
                     assert got.startswith(b"HTTP/1.1 200 ") and got.endswith(b"\r\n\r\n42"), ("a plain visitor", got)
         except Exception as e:
-            if isinstance(e, OSError) and e.errno == errno.EADDRNOTAVAIL:
+            if isinstance(e, OSError) and e.errno in (errno.EADDRNOTAVAIL, 10048):
                 time.sleep(1)  # This computer has used up its ports for now.
                 continue
             problems.append((repr(e), sent))

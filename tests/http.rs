@@ -89,10 +89,35 @@ fn an_unreachable_site_is_explained() {
     assert_eq!(ran.out, "0 True\n");
 }
 
+/// Make a certificate authority that only this test knows, and a certificate for
+/// "localhost" signed by it. Made afresh each time, so no key is kept anywhere.
+fn certificates() -> std::path::PathBuf {
+    let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("certs-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let settings = |file: &str, name: &str| {
+        let text = format!(
+            "[req]\ndistinguished_name = name\nprompt = no\n[name]\nCN = {name}\n\
+             [authority]\nbasicConstraints = critical,CA:TRUE\nkeyUsage = critical,keyCertSign\n\
+             [site]\nbasicConstraints = critical,CA:FALSE\nextendedKeyUsage = serverAuth\nsubjectAltName = DNS:localhost\n"
+        );
+        std::fs::write(folder.join(file), text).unwrap();
+    };
+    settings("ca.cnf", "Ritsu test only");
+    settings("site.cnf", "localhost");
+    let openssl = |args: &str| {
+        let done = std::process::Command::new("openssl").args(args.split(' ')).current_dir(&folder).output();
+        let done = done.expect("this test needs the openssl command");
+        assert!(done.status.success(), "openssl {args}: {}", String::from_utf8_lossy(&done.stderr));
+    };
+    openssl("req -x509 -newkey rsa:2048 -nodes -days 2 -config ca.cnf -extensions authority -keyout ca.key -out ca.pem");
+    openssl("req -new -newkey rsa:2048 -nodes -config site.cnf -keyout server.key -out server.csr");
+    openssl("x509 -req -in server.csr -CA ca.pem -CAkey ca.key -set_serial 2 -days 2 -extfile site.cnf -extensions site -out server.pem");
+    folder
+}
+
 /// Answers over HTTPS with a certificate that only the test's own list trusts.
-fn serve_https() -> u16 {
+fn serve_https(certs: &Path) -> u16 {
     use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
-    let certs = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/certs");
     let chain = vec![CertificateDer::from_pem_file(certs.join("server.pem")).unwrap()];
     let key = PrivateKeyDer::from_pem_file(certs.join("server.key")).unwrap();
     #[allow(deprecated)]
@@ -121,8 +146,9 @@ fn serve_https() -> u16 {
 
 #[test]
 fn https_works_and_refuses_a_site_it_cannot_trust() {
-    let port = serve_https();
-    let ca = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/certs/ca.pem");
+    let certs = certificates();
+    let port = serve_https(&certs);
+    let ca = certs.join("ca.pem");
     let code = "print(http.get(env(\"SITE\")))\n";
     let site = format!("https://localhost:{port}");
     let ran = run(code, &[("SITE", &site), ("SSL_CERT_FILE", ca.to_str().unwrap())]);
