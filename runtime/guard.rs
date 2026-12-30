@@ -7,6 +7,8 @@
 //! "try" started is remembered, and a failure goes straight back there. Every
 //! piece of memory that was made since then is freed, except what was given to
 //! a variable of outside: the compiler asks `rt_keep` for that.
+//!
+//! Work that is done in parallel runs this way too, each piece on its thread.
 
 use std::arch::naked_asm;
 use std::cell::{Cell, UnsafeCell};
@@ -25,6 +27,20 @@ type Lines = unsafe extern "C" fn(*mut u64) -> i64;
 pub struct Failure {
     pub line: i64,
     pub what: String,
+    /// The program itself wants to end, with this status.
+    pub exit: Option<i64>,
+}
+
+/// Why something runs in here.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Way {
+    /// The program itself says what went wrong, or does not care.
+    Try,
+    /// The person who runs the program has to be told too.
+    Tool,
+    /// The thread that waits for this passes a failure on. Nothing goes on
+    /// after one unless something further out is guarded.
+    Piece { is_guarded: bool },
 }
 
 struct Guard {
@@ -35,8 +51,7 @@ struct Guard {
     outside: *const Guard,
     /// Every piece of memory made since then.
     ring: UnsafeCell<Links>,
-    /// The program itself says what went wrong, or does not care.
-    quiet: bool,
+    way: Way,
 }
 
 thread_local! {
@@ -45,11 +60,18 @@ thread_local! {
 }
 
 /// Run something. Gives back its result, or what went wrong.
-pub unsafe fn run(work: Run, input: *const u64, quiet: bool) -> Result<*mut Str, Failure> {
+pub unsafe fn run(work: Run, input: *const u64, way: Way) -> Result<*mut Str, Failure> {
     let outside = INNERMOST.get();
-    let guard = Guard { stack: Cell::new(0), failure: Cell::new(None), outside, ring: UnsafeCell::new(pool::new_ring()), quiet };
+    let guard = Guard { stack: Cell::new(0), failure: Cell::new(None), outside, ring: UnsafeCell::new(pool::new_ring()), way };
     unsafe {
         let ring = guard.ring.get();
+        if way == (Way::Piece { is_guarded: false }) {
+            INNERMOST.set(&guard);
+            let made = enter(work, input, guard.stack.as_ptr());
+            INNERMOST.set(outside);
+            pool::use_ring(null_mut());
+            return guard.failure.take().map_or(Ok(made), Err);
+        }
         let ring_outside = pool::use_ring(ring);
         INNERMOST.set(&guard);
         let made = enter(work, input, guard.stack.as_ptr());
@@ -74,14 +96,27 @@ pub unsafe fn run(work: Run, input: *const u64, quiet: bool) -> Result<*mut Str,
 
 /// Whether nobody has to be told about a failure right now.
 pub fn is_quiet() -> bool {
-    unsafe { INNERMOST.get().as_ref() }.is_some_and(|guard| guard.quiet)
+    unsafe { INNERMOST.get().as_ref() }.is_some_and(|guard| guard.way != Way::Tool)
 }
 
 /// End what is running, if there is anything. Does not come back then.
 pub fn failed(line: i64, what: String) {
     if let Some(guard) = unsafe { INNERMOST.get().as_ref() } {
-        guard.failure.set(Some(Failure { line, what }));
+        guard.failure.set(Some(Failure { line, what, exit: None }));
         unsafe { leave(guard.stack.get()) };
+    }
+}
+
+/// End the piece of parallel work this thread is doing, if it is doing any,
+/// because the program wants to end. No "try" in it stops that.
+pub fn exit(code: i64) {
+    let mut guard = INNERMOST.get();
+    while let Some(this) = unsafe { guard.as_ref() } {
+        if let Way::Piece { .. } = this.way {
+            this.failure.set(Some(Failure { line: 0, what: String::new(), exit: Some(code) }));
+            unsafe { leave(this.stack.get()) };
+        }
+        guard = this.outside;
     }
 }
 
@@ -92,7 +127,7 @@ pub unsafe extern "C" fn rt_try(lines: Lines, shared: *mut u64, why: *mut *mut S
     unsafe {
         // The result of both is one register.
         let lines = std::mem::transmute::<Lines, Run>(lines);
-        match run(lines, shared, true) {
+        match run(lines, shared, Way::Try) {
             Ok(end) => end as i64,
             Err(failure) => {
                 if !why.is_null() {
@@ -112,7 +147,9 @@ pub unsafe extern "C" fn rt_keep(word: u64, kind: &Kind, up: i64) {
         for _ in 0..up {
             guard = (*guard).outside;
         }
-        let ring = guard.as_ref().map_or(null_mut(), |guard| guard.ring.get());
+        // Parallel work that nothing guards has no ring.
+        let guarded = guard.as_ref().filter(|guard| guard.way != Way::Piece { is_guarded: false });
+        let ring = guarded.map_or(null_mut(), |guard| guard.ring.get());
         values::keep(word, kind, ring);
     }
 }

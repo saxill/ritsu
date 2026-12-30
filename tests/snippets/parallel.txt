@@ -1,0 +1,632 @@
+start = time.now()
+parallel for i in range(16):
+    time.sleep(0.2)
+print(time.now() - start < 1.6)
+=> 0
+True
+---
+func slow(n is int) -> int:
+    time.sleep(0.05)
+    return n * n
+
+parallel:
+    a = slow(3)
+    b = slow(4)
+    c is float = slow(5)
+print(a, b, c)
+=> 0
+9 16 25.0
+---
+out = []
+parallel for i in range(10):
+    out.add(i * i)
+print(out)
+=> 0
+[0, 1, 4, 9, 16, 25, 36, 49, 64, 81]
+---
+total = 5
+names = ["ann", "bob", "cy"]
+lens is dict[str, int] = {}
+text = ">"
+half = 0.5
+parallel for i, name in names:
+    lens[name] = len(name)
+    total += i + 1
+    text += name + ","
+    half += 0.25
+    print("hello", name)
+print(lens, total, text, half)
+=> 0
+hello ann
+hello bob
+hello cy
+{"ann": 3, "bob": 3, "cy": 2} 11 >ann,bob,cy, 1.25
+---
+d = {"a": 1, "b": 2}
+seen = []
+parallel for k, v in d:
+    seen.add(k + (v -> str))
+parallel for k in d:
+    seen.add(k)
+parallel for c in "héy":
+    seen.add(c)
+print(seen)
+=> 0
+["a1", "b2", "a", "b", "h", "é", "y"]
+---
+parallel for i in range(1000):
+    if i == 700:
+        fail("seven hundred")
+    if i % 250 == 0:
+        print(i)
+=> 1
+0
+250
+500
+!! line 3: seven hundred
+---
+try:
+    parallel for i in range(1000):
+        x = [i, i + 1]
+        if i % 300 == 299:
+            print(x[i])
+except why:
+    print("caught:", why)
+print("on")
+=> 0
+caught: position 299 is outside a list of 2
+on
+---
+xs = [1, 2]
+parallel for x in xs:
+    xs.add(x)
+=> 0
+---
+n = 0
+parallel for x in range(3):
+    n = x
+=> 1
+!! line 3: "n" is outside this "parallel for", whose rounds run at the same time, so they can only add to it, with n += x
+---
+n = 0
+parallel for x in range(3):
+    n += x
+    print(n)
+=> 1
+!! line 4: every round adds to "n" at the same time, so none of them can read it; do that after the loop
+---
+parallel for x in range(3):
+    break
+=> 1
+!! line 2: "break" can't end a "parallel for", because its rounds run at the same time
+---
+xs = [[1], [2]]
+parallel for i in range(2):
+    xs[i].add(3)
+=> 1
+!! line 3: "xs" is outside this "parallel for", whose rounds run at the same time, so they can only add to it, with xs.add(x)
+---
+parallel:
+    a = 1
+    b = a
+=> 1
+!! line 3: "a" gets its value on another line of this "parallel", which runs at the same time
+---
+parallel:
+    a = 1
+    a = 2
+=> 1
+!! line 3: two lines of this "parallel" give "a" a value, and they run at the same time
+---
+parallel:
+    if True:
+        print(1)
+=> 1
+!! line 2: each line of a "parallel" has to be name = ... or a call; put the rest in a func
+---
+xs = [1, 2]
+parallel:
+    a = xs.pop()
+    b = len(xs)
+=> 1
+!! line 3: a line of a "parallel" can't change "xs", because the others may be reading it
+---
+parallel for i in range(3):
+    y = i
+print(y)
+=> 1
+!! line 3: "y" only exists inside its "parallel for"
+---
+out = []
+parallel for i in range(4):
+    inner = []
+    parallel for j in range(3):
+        inner.add(i * 10 + j)
+        print(i, j)
+    out.add(inner)
+print(out)
+=> 0
+0 0
+0 1
+0 2
+1 0
+1 1
+1 2
+2 0
+2 1
+2 2
+3 0
+3 1
+3 2
+[[0, 1, 2], [10, 11, 12], [20, 21, 22], [30, 31, 32]]
+---
+parallel for i in range(5):
+    if i == 2:
+        exit(7)
+    print(i)
+=> 7
+0
+1
+---
+random.seed(4)
+xs = []
+parallel for i in range(5):
+    xs.add(random.int(1, 100))
+random.seed(4)
+ys = []
+parallel for i in range(5):
+    ys.add(random.int(1, 100))
+print(xs == ys, len(xs))
+=> 0
+True 5
+---
+func f(n is int) -> int:
+    return f(n + 1) + 1
+
+parallel for i in range(3):
+    print(f(i))
+=> 1
+!! the program ran out of stack: a function probably calls itself forever
+---
+parallel for i in range(0):
+    print(i)
+xs is list[int] = []
+s = []
+parallel for x in xs:
+    s.add(x)
+print(s)
+=> 0
+[]
+---
+x = 9223372036854775800
+parallel for i in range(10):
+    x += i
+print(x)
+=> 1
+!! line 2: the number is too big for an int
+---
+func f() -> list[str]:
+    out = []
+    parallel for i in range(6):
+        if i % 2 == 0:
+            continue
+        out.add("n" + (i -> str))
+    return out
+
+print(f())
+=> 0
+["n1", "n3", "n5"]
+---
+d = {"a": 1, "b": 2}
+seen = []
+parallel for k, v in d:
+    seen.add(k + (v -> str))
+print(seen)
+=> 0
+["a1", "b2"]
+---
+d = {"a": 1, "b": 2}
+parallel for k in d:
+    print(k)
+=> 0
+a
+b
+---
+parallel for c in "héy":
+    print(c)
+=> 0
+h
+é
+y
+---
+d = {1: [1], 2: [2, 3]}
+parallel for k, v in d:
+    v.add(k)
+    print(k, v)
+print(d)
+=> 0
+1 [1, 1]
+2 [2, 3, 2]
+{1: [1], 2: [2, 3]}
+---
+seen is dict[int, list[int]] = {}
+parallel for i in range(5):
+    seen[i % 2] = [i]
+print(seen)
+=> 0
+{0: [4], 1: [3]}
+---
+func work(n is int) -> int:
+    t = 0
+    parallel for i in range(n):
+        t += i
+    return t
+
+parallel:
+    a = work(10)
+    b = work(20)
+    work(3)
+print(a, b)
+=> 0
+45 190
+---
+func g(n is int) -> list[int]:
+    print("in g")
+    return [n]
+
+assert [1] == g(1)
+print("ok")
+=> 0
+in g
+ok
+---
+xs = [1, 2]
+assert xs == [x for x in [1, 3]]
+=> 1
+!! line 2: assert failed: [1, 2] == [1, 3]
+---
+func g(n is int) -> int:
+    x = [n]
+    return x[0]
+
+func f(n is int) -> int:
+    return n
+
+assert f(2) == g(3)
+=> 1
+!! line 8: assert failed: 2 == 3
+---
+try:
+    assert [y * 2 for y in range(3)] == [z for z in range(3) if z > 0]
+except why:
+    print(why)
+=> 0
+assert failed: [0, 2, 4] == [1, 2]
+---
+xs = [3, 1, 2]
+out = []
+parallel for i, x in xs:
+    out.add([y * x for y in range(i + 1)])
+    assert x > 0
+print(out)
+=> 0
+[[0], [0, 1], [0, 2, 4]]
+---
+func boom(n is int) -> int:
+    if n == 3:
+        fail("three")
+    return n
+
+try:
+    parallel:
+        a = boom(1)
+        b = boom(3)
+        c = boom(4)
+    print(a, b, c)
+except why:
+    print("got", why)
+=> 0
+got three
+---
+xs = ["a", "b"]
+parallel for x in xs:
+    try:
+        if x == "a":
+            exit(3)
+    except:
+        print("never")
+    print("later", x)
+=> 3
+---
+parallel for i in range(3):
+    print(i, end="")
+    print("!", end="")
+print()
+=> 0
+0!1!2!
+---
+parallel for i in range(2):
+    parallel for j in range(2):
+        parallel for k in range(2):
+            print(i, j, k, end=" ")
+print("x")
+=> 0
+0 0 0 0 0 1 0 1 0 0 1 1 1 0 0 1 0 1 1 1 0 1 1 1 x
+---
+parallel for i in range(4):
+    parallel for j in range(4):
+        if i == 2 and j == 1:
+            fail("inner")
+        print(i, j)
+=> 1
+0 0
+0 1
+0 2
+0 3
+1 0
+1 1
+1 2
+1 3
+2 0
+!! line 4: inner
+---
+xs = [1, 2, 3]
+parallel for x in xs:
+    x += 1
+    print(x)
+=> 0
+2
+3
+4
+---
+xs = ["a", "b"]
+parallel:
+    a = xs[0] + "!"
+    b = xs + xs
+    c = {"k": xs}
+print(a, b, c, xs)
+=> 0
+a! ["a", "b", "a", "b"] {"k": ["a", "b"]} ["a", "b"]
+---
+group P(name is str, tags is list[str])
+
+ps = [P("x", ["a"]), P("y", [])]
+names = []
+parallel for p in ps:
+    p2 = p
+    p2.tags.add("z")
+    names.add(p2)
+print(names, ps)
+=> 0
+[P(name="x", tags=["a", "z"]), P(name="y", tags=["z"])] [P(name="x", tags=["a"]), P(name="y", tags=[])]
+---
+n = 0
+parallel for i in range(5):
+    if i > 100:
+        n = n + i
+    m = i
+    m = m + 1
+print(n)
+=> 0
+0
+---
+total = 0
+parallel for i in range(5):
+    total = i + total
+=> 1
+!! line 3: "total" is outside this "parallel for", whose rounds run at the same time, so they can only add to it, with total += x
+---
+total = 10
+parallel for i in range(5):
+    total -= i
+=> 0
+---
+parallel for i in range(3):
+    return
+=> 1
+!! line 2: "return" can't end a "parallel for", because its rounds run at the same time
+---
+i = 1
+parallel for i in range(3):
+    print(i)
+=> 1
+!! line 2: "i" is already in use; give this loop another name
+---
+x is int
+parallel for i in range(3):
+    x += i
+=> 1
+!! line 3: "x" might not have a value here
+---
+out = []
+parallel for i in range(3):
+    out.add(i)
+    if len(out) > 1:
+        print(1)
+=> 1
+!! line 4: every round adds to "out" at the same time, so none of them can read it; do that after the loop
+---
+test "in parallel":
+    out = []
+    parallel for i in range(5):
+        out.add(i)
+    assert out == [0, 1, 2, 3, 4]
+
+print(1)
+=> 0
+1
+---
+xs = [1, 2, 3]
+parallel for x in xs:
+    pass
+=> 1
+!! line 3: there is no "pass"; a block needs a line that does something
+---
+parallel for i in range(3):
+    x = i
+parallel for i in range(3):
+    x = i
+    print(x)
+=> 0
+0
+1
+2
+---
+func f(xs is list[int]) -> int:
+    n = 0
+    parallel for x in xs:
+        if x > 1:
+            n += x
+    return n
+
+parallel:
+    print("a")
+    print("b")
+    c = f([1, 2, 3])
+print(c)
+=> 0
+a
+b
+5
+---
+parallel:
+    a = 5 / 0
+    b = 1
+=> 1
+!! line 2: division by zero
+---
+parallel:
+=> 1
+!! line 1: expected an indented line after ":"
+---
+parallel for i in range(5) :
+    print(i)
+=> 0
+0
+1
+2
+3
+4
+---
+xs is list[int] = [5]
+parallel:
+    xs = [1]
+    ys = [2]
+print(xs, ys)
+=> 0
+[1] [2]
+---
+ok = True
+parallel for i in range(5):
+    if i == 3:
+        ok = False
+=> 1
+!! line 4: "ok" is outside this "parallel for", whose rounds run at the same time, so they can only read it
+---
+a is int = 3
+parallel for i in range(5):
+    a += 0.5
+=> 1
+!! line 3: "a" is an int, so it can't be given a float
+---
+s = 0.0
+parallel for i in range(10):
+    s += i
+print(s)
+=> 0
+45.0
+---
+xs = []
+parallel for i in range(5):
+    xs.add(i)
+    xs.add("a")
+=> 1
+!! line 4: this list holds int, so it can't take a str
+---
+xs = []
+parallel for i in range(3):
+    xs += [i, i]
+print(xs)
+=> 0
+[0, 0, 1, 1, 2, 2]
+---
+d = {}
+parallel for i in range(5):
+    d[i] = {"n": i}
+print(d)
+=> 0
+{0: {"n": 0}, 1: {"n": 1}, 2: {"n": 2}, 3: {"n": 3}, 4: {"n": 4}}
+---
+d = {"a": 1}
+parallel for k in ["a", "b"]:
+    d[k] += 1
+print(d)
+=> 1
+!! line 3: every round adds to "d" at the same time, so none of them can read it; do that after the loop
+---
+parallel for i in 5:
+    print(i)
+=> 1
+!! line 1: "for" goes through a list, dict, text or range(...), not an int
+---
+x = 1
+parallel:
+    y = x
+    x = 2
+=> 1
+!! line 3: "x" gets its value on another line of this "parallel", which runs at the same time
+---
+parallel for i in range(2):
+    for j in range(3):
+        if j == 1:
+            break
+        print(i, j)
+    while True:
+        break
+=> 0
+0 0
+1 0
+---
+func f(n is int):
+    print(n)
+
+parallel:
+    f(1)
+    f("a")
+=> 1
+!! line 6: "f" needs an int for "n", not a str
+---
+group Q(xs is list[int])
+q = Q([1])
+parallel for i in range(3):
+    q.xs.add(i)
+=> 1
+!! line 4: "q" is outside this "parallel for", whose rounds run at the same time, so they can only read it
+---
+names = ["a", "b", "c"]
+sizes = []
+parallel for i, n in names:
+    sizes.add((name = n, at = i))
+print(sizes, sizes[0].name)
+=> 0
+[(name="a", at=0), (name="b", at=1), (name="c", at=2)] a
+---
+parallel for i in range(9223372036854775800, 9223372036854775807):
+    print(i)
+parallel for i in range(-3, 2):
+    print(i)
+parallel for i in range(5, 2):
+    print("no")
+=> 0
+9223372036854775800
+9223372036854775801
+9223372036854775802
+9223372036854775803
+9223372036854775804
+9223372036854775805
+9223372036854775806
+-3
+-2
+-1
+0
+1

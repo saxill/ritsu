@@ -1,3 +1,5 @@
+mod parallel;
+
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -510,7 +512,10 @@ impl<'a> Checker<'a> {
     /// Check a function, keeping any mistakes found in it.
     fn func(&mut self, index: usize) {
         let before = self.errors.len();
+        // These belong to the line that made this function be checked.
+        let waiting = std::mem::take(&mut self.before);
         let checked = self.func_body(index);
+        self.before = waiting;
         self.note(checked);
         if self.errors.len() > before {
             self.failed[index] = true;
@@ -848,7 +853,8 @@ impl<'a> Checker<'a> {
                 Ok(typed::Stmt::new(TS::Try(typed::Try { body, why: slot, handler, id: 0, shared: Vec::new() })))
             }
             S::Assert(cond) => self.assert(scope, cond, line),
-            S::Parallel(_) | S::ParallelFor(..) => err(line, col, "this is not supported yet"),
+            S::Parallel(body) => self.parallel(scope, body),
+            S::ParallelFor(names, over, body) => self.parallel_for(scope, names, over, body, line, col),
             S::If(cond, then, other) => {
                 let cond = self.condition(scope, "if", cond)?;
                 let before = scope.known.clone();
@@ -1172,6 +1178,13 @@ impl<'a> Checker<'a> {
         }
         if let (Some(index), Some(slot)) = (scope.func, slot) {
             let f = &self.funcs[index];
+            if f.name.starts_with(".rounds") && slot < f.params.len() {
+                return parallel::shared(name, &self.resolve(&scope.locals[slot]), base.line, base.col);
+            }
+            if f.name.starts_with(".line") && slot < f.params.len() {
+                return err(base.line, base.col, format!("a line of a \"parallel\" can't change \"{name}\", because the others may be reading it"))
+                    .short(format!("can't change {name} in parallel"));
+            }
             if f.name.starts_with('.') && slot < f.params.len() {
                 return err(base.line, base.col, format!("this form can't change \"{name}\"; write a loop with \"for\""))
                     .short(format!("can't change {name} here; use a loop"));

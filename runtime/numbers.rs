@@ -195,6 +195,22 @@ fn next() -> u64 {
     b ^ b >> 31
 }
 
+/// For work that is done in parallel: a number to begin with that is as random
+/// as any other, and where this thread was.
+pub fn new_row() -> (u64, Option<u64>) {
+    (next(), RANDOM.get())
+}
+
+/// Each piece of work has its own row of random numbers, so that they do not
+/// depend on which piece is faster.
+pub fn use_row(start: u64, piece: u64) {
+    RANDOM.set(Some(start ^ piece.wrapping_mul(0xd6e8_feb8_6659_fd93)));
+}
+
+pub fn go_on(row: Option<u64>) {
+    RANDOM.set(row);
+}
+
 /// A random number from 0 up to, but not including, `end`. Each is as likely.
 pub fn below(end: u64) -> u64 {
     loop {

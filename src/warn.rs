@@ -52,7 +52,11 @@ fn effects(program: &Program) -> Vec<bool> {
         let before = out.clone();
         for (index, f) in program.funcs.iter().enumerate() {
             each_stmt(&f.body, &mut |stmt| {
-                out[index] |= matches!(stmt.kind, StmtKind::Print(..));
+                out[index] |= match &stmt.kind {
+                    StmtKind::Print(..) => true,
+                    StmtKind::Parallel(p) => p.jobs.iter().any(|job| before[job.func]),
+                    _ => false,
+                };
                 for e in stmt.exprs() {
                     e.visit(&mut |e| {
                         match &e.kind {

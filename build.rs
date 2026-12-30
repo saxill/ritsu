@@ -63,7 +63,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
     ),
     ("bcrypt", &["BCryptGenRandom"]),
     ("advapi32", &["SystemFunction036"]),
-    ("msvcrt", &["acos", "asin", "atan", "atan2", "cos", "exp", "floor", "fmod", "log", "log10", "pow", "sin", "sqrt", "tan", "memcmp", "memcpy", "memmove", "memset", "strlen"]),
+    ("msvcrt", &["acos", "asin", "atan", "atan2", "cos", "exp", "floor", "fmod", "log", "log10", "pow", "sin", "sqrt", "tan", "memcmp", "memcpy", "memmove", "memset", "strlen", "wcslen"]),
 ];
 
 fn main() {

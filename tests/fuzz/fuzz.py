@@ -19,6 +19,10 @@ def show(x):
     if isinstance(x, list): return "[" + ", ".join(map(show, x)) + "]"
     if isinstance(x, str): return '"' + x + '"'
     return str(x)
+def number(s):
+    n = int(s)
+    if abs(n) >= 2 ** 63: raise ValueError(s)
+    return n
 def out(*xs): print(*[x if isinstance(x, str) else show(x) for x in xs])
 def best(xs, key, big):
     r = xs[0]
@@ -36,6 +40,8 @@ class Gen:
         self.rit, self.py, self.count, self.funcs = [], [], 0, []
         # Inside a "try", or a function only used in one: things may go wrong.
         self.tried = 0
+        # What is outside a "parallel for": it can be read, but not changed.
+        self.frozen, self.inside = set(), 0
 
     def name(self):
         self.count += 1
@@ -127,13 +133,14 @@ class Gen:
             self.stmt(scope, ind, loop, ret, fixed)
 
     def stmt(self, scope, ind, loop, ret, fixed):
-        r, k = self.r, self.r.randrange(21)
-        free = {n: t for n, t in scope.items() if n not in fixed}
+        r, k = self.r, self.r.randrange(24)
+        own = {n: t for n, t in scope.items() if n not in self.frozen}
+        free = {n: t for n, t in own.items() if n not in fixed}
         if k < 3:
             ty = r.choice(TYPES); a = self.expr(scope, ty); v = self.name()
             self.put(ind, f'{v} = {a[0]}', f'{v} = c({a[1]})'); scope[v] = ty
-        elif k < 6 and scope:
-            v = r.choice(list(scope)); a = self.expr(scope, scope[v])
+        elif k < 6 and own:
+            v = r.choice(list(own)); a = self.expr(scope, scope[v])
             self.put(ind, f'{v} = {a[0]}', f'{v} = c({a[1]})')
         elif k < 8:
             ty = r.choice(TYPES[2:3] + TYPES[4:]); v = self.pick(free, ty)
@@ -174,7 +181,7 @@ class Gen:
                 if named and r.random() < 0.7: a = (named, named)
                 self.put(ind, f'for {v} in {a[0]}:', f'for {v} in c({a[1]}):')
                 inner[v] = ty[5:-1]; f2 = fixed | {v}
-            self.put(ind + 1, 'tick = 1', 'tick = 1')
+            self.put(ind + 1, f'tick{self.inside} = 1', 'tick = 1')
             self.block(inner, ind + 1, r.randrange(1, 5), True, ret, f2)
             if r.random() < 0.3 and v in f2:
                 # Read the list for the last time while its item is still in use.
@@ -183,7 +190,7 @@ class Gen:
                 self.put(ind + 2, 'break', 'break')
         elif k == 15 and loop:
             c = self.cond(scope); self.put(ind, f'if {c[0]}:', f'if {c[1]}:')
-            w = r.choice(['break', 'continue']); self.put(ind + 1, w, w)
+            w = r.choice(['break', 'continue']) if loop is True else 'continue'; self.put(ind + 1, w, w)
         elif k == 16 and ret:
             c = self.cond(scope); a = self.given(scope, ret, 0)
             self.put(ind, f'if {c[0]}:', f'if {c[1]}:'); self.put(ind + 1, f'return {a[0]}', f'return c({a[1]})')
@@ -198,15 +205,54 @@ class Gen:
             self.block(dict(scope), ind + 1, r.randrange(3), loop, ret, fixed)
         elif k in (19, 20) and self.tried:
             self.risk(scope, ind, fixed)
+        elif k in (21, 22) and ind < 4 and self.inside < 2:
+            self.rounds(scope, ind, free)
+        elif k == 23 and scope:
+            lines = []
+            for _ in range(r.randrange(1, 4)):
+                ty = r.choice(TYPES); lines.append((self.name(), ty, self.expr(scope, ty)))
+            self.put(ind, 'parallel:', 'if True:')
+            for v, ty, a in lines: self.put(ind + 1, f'{v} = {a[0]}', f'{v} = c({a[1]})')
+            scope.update((v, ty) for v, ty, _ in lines)
+
+    def rounds(self, scope, ind, own):
+        """A "parallel for". What its rounds add to only gets that once all are done."""
+        r = self.r
+        v, i, inner = self.name(), None, dict(scope)
+        added = [n for n, t in own.items() if t in ('int', 'str') or t[:4] == 'list']
+        added = r.sample(added, min(len(added), r.randrange(3)))
+        for n in added: del inner[n]
+        ty = r.choice(['list[str]', 'list[P]', 'list[list[str]]']); a = self.expr(inner, ty, 1)
+        if r.random() < 0.3:
+            n = r.choice([0, 1, 3, 9, 300]) if ind < 2 and not self.inside else 3
+            over, f2 = (f'range({n})', f'range({n})'), set(); inner[v] = 'int'; names = v, v
+        else:
+            over, f2 = a, {v}; inner[v] = ty[5:-1]; names = v, v
+            if r.random() < 0.4: i = self.name(); inner[i] = 'int'; names = f'{i}, {v}', f'({i}, {v})'; over = a[0], f'enumerate(c({a[1]}))'
+        for n in added: self.py.append('    ' * ind + f'n{n} = ' + {'int': '0', 'str': '""'}.get(own[n], '[]') + '\n')
+        self.put(ind, f'parallel for {names[0]} in {over[0]}:', f'for {names[1]} in {over[1]}:')
+        outside = self.frozen; self.frozen = set(scope); self.inside += 1
+        for part in range(2):
+            self.block(inner, ind + 1, r.randrange(1, 4), 'round', None, f2)
+            for n in added:
+                t = own[n]; w = self.expr(inner, t[5:-1] if t[:4] == 'list' else t, 1)
+                if t[:4] == 'list' and r.random() < 0.7: self.put(ind + 1, f'{n}.add({w[0]})', f'n{n}.append(c({w[1]}))')
+                elif t[:4] == 'list': self.put(ind + 1, f'{n} += [{w[0]}]', f'n{n} = n{n} + [c({w[1]})]')
+                elif t == 'int' and r.random() < 0.3: self.put(ind + 1, f'{n} -= {w[0]}', f'n{n} -= {w[1]}')
+                else: self.put(ind + 1, f'{n} += {w[0]}', f'n{n} += {w[1]}')
+            if self.tried and r.random() < 0.3: self.risk(inner, ind + 1, f2)
+        self.put(ind + 1, 'print(3)', 'print(3)')
+        self.frozen = outside; self.inside -= 1
+        for n in added: self.py.append('    ' * ind + f'{n} = {n} + n{n}\n')
 
     def risk(self, scope, ind, fixed):
         """A line that may fail, with something already done by then."""
         r, k = self.r, self.r.randrange(5)
-        free = {n: t for n, t in scope.items() if n not in fixed}
+        free = {n: t for n, t in scope.items() if n not in fixed and n not in self.frozen}
         v, n = self.pick(free, r.choice(['list[str]', 'list[P]', 'list[list[str]]'])), r.randrange(-1, 3)
         if k == 0 or not v:
             a = self.expr(scope, 'str'); w = self.name(); scope[w] = 'int'
-            self.put(ind, f'{w} = ({a[0]} -> int)', f'{w} = int({a[1]})')
+            self.put(ind, f'{w} = ({a[0]} -> int)', f'{w} = number({a[1]})')
         elif k == 1:
             c = self.cond(scope); a = self.expr(scope, 'str')
             self.put(ind, f'if {c[0]}:', f'if {c[1]}:'); self.put(ind + 1, f'fail({a[0]})', f'raise ValueError({a[1]})')
@@ -259,6 +305,12 @@ def quick(seed):
     return got.returncode == 0 and len(got.stdout) < 100_000
 
 
+def leaks(said):
+    """How much is made depends on when parallel work hears of a failure, but all of it must be freed."""
+    m = said.split()
+    return len(m) != 5 or m[1] != m[3]
+
+
 def run(seeds):
     rit, py = whole(seeds)
     base = os.path.join(folder, f's{seeds[0]}_{len(seeds)}')
@@ -276,14 +328,13 @@ def run(seeds):
             env = {**os.environ, 'RITSU_MEMORY': '1', 'MallocScribble': '1'}
             try: got = subprocess.run([exe], capture_output=True, text=True, timeout=60, env=env)
             except subprocess.TimeoutExpired: got = None
-            m = got.stderr.split() if got else []
             # Once more the way people run it, with memory being used again.
             plain = subprocess.run([exe], capture_output=True, text=True, timeout=60, env={**env, 'RITSU_MEMORY': 'pool'}) if got else None
             if got is None: result = 'too slow'
             elif got.returncode: result = f'exit {got.returncode}: {got.stderr[:300]}'
             elif got.stdout != want.stdout: result = 'different output'
             elif plain.returncode or plain.stdout != want.stdout: result = f'different when memory is used again: {plain.returncode} {plain.stderr[:200]}'
-            elif len(m) != 5 or m[1] != m[3] or plain.stderr != got.stderr: result = 'leak: ' + got.stderr.strip() + plain.stderr
+            elif leaks(got.stderr) or leaks(plain.stderr): result = 'leak: ' + got.stderr + plain.stderr
             else: result = 'ok'
     for end in ['', '.exe', '.rit', '.py']:
         if (result in ('ok', 'skipped') or end in ('', '.exe')) and os.path.exists(base + end): os.remove(base + end)

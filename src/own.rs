@@ -321,6 +321,13 @@ impl Flow<'_> {
                 self.inside = outside;
                 live.extend(failed);
             }
+            StmtKind::Parallel(_) => {
+                let StmtKind::Parallel(p) = &stmt.kind else { unreachable!() };
+                live.retain(|slot| !p.results().any(|made| made == *slot));
+                for expr in stmt.exprs_mut().into_iter().rev() {
+                    self.expr(expr, &mut live);
+                }
+            }
             StmtKind::Break => return self.loops.last().unwrap().0.clone(),
             StmtKind::Continue => return self.loops.last().unwrap().1.clone(),
             StmtKind::Return(value) => {
@@ -370,6 +377,7 @@ fn touches(stmt: &Stmt, found: &mut impl FnMut(usize)) {
         StmtKind::Assign(slot, _) | StmtKind::Range { slot, .. } => found(*slot),
         StmtKind::For(l) => l.slots.iter().map(|(slot, _)| *slot).chain([l.holder]).for_each(&mut *found),
         StmtKind::Try(t) => t.why.iter().for_each(|slot| found(*slot)),
+        StmtKind::Parallel(p) => p.results().for_each(&mut *found),
         _ => {}
     }
     for e in stmt.exprs() {

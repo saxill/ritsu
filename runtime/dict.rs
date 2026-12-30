@@ -330,6 +330,21 @@ pub unsafe fn free_dict(at: *mut Dict, kind: &Kind) {
     }
 }
 
+/// Put everything from one dict in another, using it up.
+pub unsafe fn add_all(to: *mut Dict, from: *mut Dict, kind: &Kind) {
+    unsafe {
+        for entry in (*from).entries() {
+            let place = rt_dict_place(&mut *to, entry.key, kind, 1);
+            let old = std::mem::replace(&mut *place, entry.value);
+            if old != 0 {
+                free(old, kind.item());
+            }
+        }
+        (*from).drop_entries();
+        give(from.cast(), size_of::<Dict>());
+    }
+}
+
 /// The order does not matter.
 pub unsafe fn are_same(a: &Dict, b: &Dict, kind: &Kind) -> bool {
     let found = |entry: &Entry| unsafe { b.find(entry.key, entry.hash, kind).map(|(_, at)| (*b.entries.add(at)).value) };

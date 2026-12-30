@@ -293,6 +293,22 @@ pub unsafe fn use_ring(ring: *mut Links) -> *mut Links {
     }
 }
 
+/// Whether new pieces go in a ring, so that they are freed if something fails.
+pub fn has_ring() -> bool {
+    with(|pool| !pool.ring.is_null())
+}
+
+/// Put everything in a ring that another thread used in the ring of this one.
+pub unsafe fn take_over(ring: *mut Links) {
+    let own = with(|pool| pool.ring);
+    unsafe {
+        if !own.is_null() && !(*ring).next.is_null() {
+            join(own, ring);
+            part(ring);
+        }
+    }
+}
+
 /// Free every piece in a ring. What lists and dicts have besides is freed by `inside`.
 pub unsafe fn free_ring(ring: *mut Links, inside: impl Fn(*mut u8, What)) {
     unsafe {

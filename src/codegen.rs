@@ -13,7 +13,7 @@ use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
 use cranelift_module::{DataDescription, DataId, FuncId, Linkage, Module, default_libcall_names};
 use cranelift_object::{ObjectBuilder, ObjectModule};
 
-use crate::typed::{Best, BinOp, Expr, ExprKind, Func, Look, Part, Program, Stmt, StmtKind, Try, Type, each_stmt};
+use crate::typed::{Best, BinOp, Expr, ExprKind, Func, Look, Over, Parallel, Part, Program, Stmt, StmtKind, Try, Type, each_stmt};
 
 type Failure = String;
 
@@ -154,6 +154,8 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_try", &[I, I, I], Some(I)),
     ("rt_keep", &[I, I, I], None),
     ("rt_adopt", &[I, I], Some(I)),
+    ("rt_parallel", &[I, I], None),
+    ("rt_parallel_for", &[I, I], None),
     ("rt_test", &[I, I], None),
     ("rt_tests_done", &[], Some(I)),
     ("rt_file_read", &[I, I], Some(I)),
@@ -506,6 +508,10 @@ enum Place {
     /// Only used in a "try" further in.
     Nowhere,
 }
+
+/// How many words describe a function that runs in parallel, and a loop.
+const JOB_WORDS: usize = 4;
+const LOOP_WORDS: usize = 9;
 
 /// How the lines of a "try" can end. The runtime gives -1 if something failed.
 const FELL_THROUGH: usize = 0;
@@ -1022,6 +1028,7 @@ impl Body<'_, '_, '_> {
                 return true;
             }
             StmtKind::Try(t) => return self.try_lines(t),
+            StmtKind::Parallel(p) => self.parallel(p, stmt),
             StmtKind::If(cond, then, other) => {
                 let cond = self.test(cond);
                 let yes = self.builder.create_block();
@@ -1222,6 +1229,71 @@ impl Body<'_, '_, '_> {
         }
         self.builder.switch_to_block(after);
         false
+    }
+
+    /// Have the runtime call functions at the same time. What it has to know is
+    /// put on the stack. Must match runtime/parallel.rs.
+    fn parallel(&mut self, p: &Parallel, stmt: &Stmt) {
+        let exprs = stmt.exprs();
+        let vals = self.several(&exprs, |_| false);
+        // Room for the description of each job, all inputs, all results, and
+        // for a loop also the types of the results.
+        let (inputs, results) = (p.jobs.iter().map(|job| job.inputs.len()).sum::<usize>(), p.results().count());
+        let first_input = if p.over.is_some() { LOOP_WORDS } else { JOB_WORDS * p.jobs.len() };
+        let (first_result, first_kind) = (first_input + inputs, first_input + inputs + results);
+        let words = first_kind + if p.over.is_some() { results } else { 0 };
+        let room = StackSlotData::new(StackSlotKind::ExplicitSlot, 8 * words as u32, 3);
+        let room = self.builder.create_sized_stack_slot(room);
+        let frame = self.builder.ins().stack_addr(I, room, 0);
+        let write = |b: &mut Self, at: usize, word: Value| {
+            b.builder.ins().store(TRUSTED, word, frame, 8 * at as i32);
+        };
+        for (i, (expr, val)) in exprs.iter().zip(&vals).take(inputs).enumerate() {
+            let word = self.to_word(val.word, &expr.ty);
+            write(self, first_input + i, word);
+        }
+        let (mut input, mut result) = (first_input, first_result);
+        for (i, job) in p.jobs.iter().enumerate() {
+            let run = self.reference(self.shared.funcs[job.func]);
+            let run = self.builder.ins().func_addr(I, run);
+            let inputs_at = self.builder.ins().iadd_imm_s(frame, 8 * input as i64);
+            let results_at = self.builder.ins().iadd_imm_s(frame, 8 * result as i64);
+            let count = self.number(job.results.len());
+            for (j, word) in [run, inputs_at, results_at, count].into_iter().enumerate() {
+                write(self, JOB_WORDS * i + j, word);
+            }
+            input += job.inputs.len();
+            result += job.results.len();
+        }
+        let count = self.number(p.jobs.len());
+        match &p.over {
+            None => {
+                self.call_runtime("rt_parallel", &[frame, count]);
+            }
+            Some(over) => {
+                let zero = self.number(0);
+                let (list, start, end) = match over {
+                    Over::List(_) => (vals[inputs].word, zero, zero),
+                    Over::Range(..) => (zero, vals[inputs].word, vals[inputs + 1].word),
+                };
+                let kinds_at = self.builder.ins().iadd_imm_s(frame, 8 * first_kind as i64);
+                let input_count = self.number(inputs);
+                for (j, word) in [input_count, kinds_at, list, start, end].into_iter().enumerate() {
+                    write(self, JOB_WORDS + j, word);
+                }
+                for (i, slot) in p.results().enumerate() {
+                    let kind = self.kind(&self.f.locals[slot]);
+                    write(self, first_kind + i, kind);
+                }
+                let line = self.number(stmt.line);
+                self.call_runtime("rt_parallel_for", &[frame, line]);
+            }
+        }
+        for (i, slot) in p.results().enumerate() {
+            let word = self.load(frame, 8 * (first_result + i) as i32, &self.f.locals[slot]);
+            self.assign(slot, word);
+        }
+        self.done(&exprs, &vals);
     }
 
     /// name = name + ..., where the name belongs outside the "try" these lines
@@ -1464,7 +1536,10 @@ impl Body<'_, '_, '_> {
             ExprKind::Binary(BinOp::Add, a, b) if matches!(expr.ty, Type::List(_)) => {
                 let Type::List(of) = &expr.ty else { unreachable!("looked at above") };
                 let list = self.own(a);
-                let more = self.look(b);
+                let more = match self.take(b) {
+                    Some(word) => Val { word, owned: true },
+                    None => self.look(b),
+                };
                 if of.on_heap() && !more.owned && !self.repeated {
                     self.shared.copies.push((line, expr.ty.a()));
                 }

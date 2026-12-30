@@ -7,7 +7,9 @@
 /// for the AI app alone, and everything else goes to the error output.
 macro_rules! say {
     ($($what:tt)*) => {
-        if crate::serve::is_serving() {
+        if crate::parallel::is_piece() {
+            crate::parallel::say(format_args!($($what)*));
+        } else if crate::serve::is_serving() {
             let _ = std::io::Write::write_fmt(&mut std::io::stderr(), format_args!($($what)*));
         } else {
             print!($($what)*);
@@ -23,6 +25,7 @@ mod json;
 mod mix;
 mod numbers;
 mod outside;
+mod parallel;
 mod pool;
 mod serve;
 mod start;
@@ -53,10 +56,12 @@ pub extern "C" fn rt_print_space() {
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_print_line() {
     say!("\n");
+    parallel::show();
 }
 
 /// Show what was printed so far, even if its line has not ended yet.
 fn flush() {
+    parallel::show();
     let _ = std::io::Write::flush(&mut std::io::stdout());
 }
 

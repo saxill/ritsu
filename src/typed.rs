@@ -106,6 +106,7 @@ pub enum StmtKind {
     For(For),
     Range { slot: usize, start: Expr, end: Expr, body: Vec<Stmt> },
     Try(Try),
+    Parallel(Parallel),
     Break,
     Continue,
     Return(Option<Expr>),
@@ -145,6 +146,54 @@ pub struct Try {
     pub id: usize,
     /// Filled in by own.rs: what the body uses that is also used outside it.
     pub shared: Vec<usize>,
+}
+
+/// Functions that run at the same time as each other.
+#[derive(Debug)]
+pub struct Parallel {
+    pub jobs: Vec<Job>,
+    /// If this is a loop: what the one function is called for, some of it at a time.
+    pub over: Option<Over>,
+}
+
+#[derive(Debug)]
+pub struct Job {
+    /// Takes a group with its inputs, and gives back a group with its results.
+    pub func: usize,
+    pub inputs: Vec<Expr>,
+    /// The locals that the results go to. Nothing else uses them before.
+    pub results: Vec<usize>,
+}
+
+#[derive(Debug)]
+pub enum Over {
+    List(Expr),
+    /// From this number up to, but not including, that one.
+    Range(Expr, Expr),
+}
+
+impl Parallel {
+    pub fn results(&self) -> impl Iterator<Item = usize> {
+        self.jobs.iter().flat_map(|job| job.results.iter().copied())
+    }
+
+    fn exprs(&self) -> Vec<&Expr> {
+        let over = match &self.over {
+            None => vec![],
+            Some(Over::List(list)) => vec![list],
+            Some(Over::Range(start, end)) => vec![start, end],
+        };
+        self.jobs.iter().flat_map(|job| &job.inputs).chain(over).collect()
+    }
+
+    fn exprs_mut(&mut self) -> Vec<&mut Expr> {
+        let over = match &mut self.over {
+            None => vec![],
+            Some(Over::List(list)) => vec![list],
+            Some(Over::Range(start, end)) => vec![start, end],
+        };
+        self.jobs.iter_mut().flat_map(|job| &mut job.inputs).chain(over).collect()
+    }
 }
 
 #[derive(Debug, Default)]
@@ -285,6 +334,7 @@ impl Stmt {
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter().collect(),
             StmtKind::Print(items, end) => items.iter().chain(end).collect(),
+            StmtKind::Parallel(p) => p.exprs(),
             StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }
@@ -298,6 +348,7 @@ impl Stmt {
             StmtKind::Range { start, end, .. } => vec![start, end],
             StmtKind::Return(value) => value.iter_mut().collect(),
             StmtKind::Print(items, end) => items.iter_mut().chain(end).collect(),
+            StmtKind::Parallel(p) => p.exprs_mut(),
             StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
         }
     }

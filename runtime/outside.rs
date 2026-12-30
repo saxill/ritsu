@@ -150,6 +150,7 @@ unsafe fn run(command: *const List, input: &str) -> Result<std::process::Output>
 
 #[unsafe(no_mangle)]
 pub extern "C" fn rt_exit(code: i64, _line: i64) -> ! {
+    crate::guard::exit(code);
     std::process::exit(code as i32)
 }
 

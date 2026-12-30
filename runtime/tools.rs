@@ -76,7 +76,7 @@ impl Tool {
             let kind = &*self.input;
             let group = json::read(input.source(), kind).map_err(|why| format!("the inputs are wrong: {why}"))?;
             // The tool only looks at the group, so it is still whole after a failure.
-            let said = guard::run(self.run, group as *const u64, false).map(|made| {
+            let said = guard::run(self.run, group as *const u64, guard::Way::Tool).map(|made| {
                 let said = text(made).to_string();
                 free_str(made);
                 said

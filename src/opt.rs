@@ -293,6 +293,13 @@ impl Known {
                     });
                     return;
                 }
+                StmtKind::Parallel(p) => {
+                    p.results().for_each(|slot| {
+                        known.forget_lengths(|(s, _)| *s == slot);
+                        moves.insert(slot, (true, true));
+                    });
+                    return;
+                }
                 StmtKind::Set(target, _) => return known.after_set(target),
                 _ => return,
             };
@@ -517,6 +524,13 @@ impl Optimizer<'_> {
                     self.expr(value, &mut known);
                 }
                 return None;
+            }
+            StmtKind::Parallel(_) => {
+                for expr in stmt.exprs_mut() {
+                    self.expr(expr, &mut known);
+                }
+                let StmtKind::Parallel(p) = &stmt.kind else { unreachable!("looked at above") };
+                p.results().for_each(|slot| known.assign(slot, Fact::any()));
             }
             StmtKind::Break | StmtKind::Continue => return None,
             StmtKind::Expr(value) => self.expr(value, &mut known),

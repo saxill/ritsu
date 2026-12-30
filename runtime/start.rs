@@ -13,6 +13,8 @@ pub fn args() -> &'static [String] {
     ARGS.get().map_or(&[], Vec::as_slice)
 }
 
+pub use system::Spare;
+
 fn prepare() {
     crate::pool::prepare();
     crate::dict::prepare();
@@ -43,6 +45,7 @@ mod system {
         pub const SIGBUS: i32 = 10;
         pub const ON_SIGNAL_STACK: i32 = 1;
         pub const NO_MASK: u32 = 0;
+        pub const DISABLE: i32 = 4;
 
         pub fn action(handler: extern "C" fn(i32)) -> SigAction {
             SigAction { handler, mask: NO_MASK, flags: ON_SIGNAL_STACK }
@@ -68,6 +71,7 @@ mod system {
 
         pub const SIGBUS: i32 = 7;
         pub const ON_SIGNAL_STACK: i32 = 0x0800_0000;
+        pub const DISABLE: i32 = 2;
 
         pub fn action(handler: extern "C" fn(i32)) -> SigAction {
             SigAction { handler, mask: [0; 16], flags: ON_SIGNAL_STACK, restorer: 0 }
@@ -85,6 +89,25 @@ mod system {
         fn _exit(status: i32) -> !;
     }
 
+    /// Some stack for a thread to say that its own is full.
+    pub struct Spare(#[allow(dead_code)] Vec<u8>);
+
+    impl Spare {
+        pub fn new() -> Spare {
+            let mut room = vec![0u8; 64 * 1024];
+            let stack = SignalStack { base: room.as_mut_ptr(), size: room.len(), flags: 0 };
+            unsafe { sigaltstack(&stack, std::ptr::null_mut()) };
+            Spare(room)
+        }
+    }
+
+    impl Drop for Spare {
+        fn drop(&mut self) {
+            let none = SignalStack { base: std::ptr::null_mut(), size: 64 * 1024, flags: DISABLE };
+            unsafe { sigaltstack(&none, std::ptr::null_mut()) };
+        }
+    }
+
     extern "C" fn out_of_stack(_signal: i32) {
         unsafe {
             write(2, MESSAGE.as_ptr(), MESSAGE.len());
@@ -98,11 +121,9 @@ mod system {
         let word = |i: usize| unsafe { CStr::from_ptr(*words.add(i)) }.to_string_lossy().into_owned();
         // The first one is the name of the program itself.
         let _ = ARGS.set((1..count as usize).map(word).collect());
-        let spare = Box::leak(vec![0u8; 64 * 1024].into_boxed_slice());
-        let stack = SignalStack { base: spare.as_mut_ptr(), size: spare.len(), flags: 0 };
+        std::mem::forget(Spare::new());
         let action = action(out_of_stack);
         unsafe {
-            sigaltstack(&stack, std::ptr::null_mut());
             sigaction(SIGSEGV, &action, std::ptr::null_mut());
             sigaction(SIGBUS, &action, std::ptr::null_mut());
         }
@@ -157,11 +178,18 @@ mod system {
         prepare();
         let words = std::env::args_os().skip(1);
         let _ = ARGS.set(words.map(|word| word.to_string_lossy().into_owned()).collect());
-        unsafe {
-            // Keep some stack back so that the message can still be printed.
+        Spare::new();
+        unsafe { AddVectoredExceptionHandler(1, out_of_stack) };
+    }
+
+    /// Some stack that is kept back for saying that a thread's own is full.
+    pub struct Spare;
+
+    impl Spare {
+        pub fn new() -> Spare {
             let mut size = 64 * 1024;
-            SetThreadStackGuarantee(&mut size);
-            AddVectoredExceptionHandler(1, out_of_stack);
+            unsafe { SetThreadStackGuarantee(&mut size) };
+            Spare
         }
     }
 

@@ -362,6 +362,11 @@ unsafe fn with_items<R>(list: *mut List, work: impl FnOnce(&mut Vec<u64>) -> R) 
     }
 }
 
+/// A list that looks at a part of another one. It must never be changed or freed.
+pub fn view(list: &List, from: usize, to: usize) -> List {
+    List { len: to - from, data: list.data.wrapping_add(from), room: 0 }
+}
+
 pub unsafe fn items<'a>(list: *const List) -> &'a [u64] {
     unsafe { std::slice::from_raw_parts((*list).data, (*list).len) }
 }
