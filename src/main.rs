@@ -3,6 +3,7 @@ mod check;
 mod codegen;
 mod error;
 mod files;
+mod forms;
 mod html;
 mod lexer;
 mod library;
@@ -20,26 +21,34 @@ use std::process::{Command, ExitCode};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use error::Reader;
+use forms::Form;
 use target::Target;
 
-const USAGE: &str = "usage: ritsu run <file.rit> [--agent] [what the program itself is given]
-       ritsu test <file.rit> [--agent]
-       ritsu build <file.rit> [-o name] [--for computer] [--copies] [--agent]
-       ritsu guide [--skill]
+const USAGE: &str = "usage: ritsu run <file> [--agent] [what the program itself is given]
+       ritsu test <file> [--agent]
+       ritsu build <file> [-o name] [--for computer] [--copies] [--agent]
+       ritsu translate <file> [-o name] [--agent]
+       ritsu guide [--short | --skill]
+
+  <file>     .rit is the syntax for people, .rita the short one for AI agents
 
   --for      mac, mac-arm, linux, linux-arm or windows (default: this computer)
   --agent    say what is wrong in as few words as possible, for AI agents
   --copies   also list the lines that copy a value
 
+  translate  show a file in the other syntax; -o writes it to a file
   guide      the whole language on one page
-  --skill    the same, as a skill file for coding agents (SKILL.md)";
+  --short    how to write the short syntax, for AI agents
+  --skill    both, as a skill file for coding agents (SKILL.md)";
 
 const GUIDE: &str = include_str!("guide.md");
+/// The short syntax, on a page of its own.
+const SHORT: &str = include_str!("short.md");
 
 /// What goes above the guide to make it a skill file.
 const SKILL: &str = "---
 name: ritsu
-description: Write, build and fix programs in the Ritsu language (.rit files), including tools for AI apps (MCP servers) and agents. Read this before writing or changing any Ritsu code.
+description: Write, build and fix programs in the Ritsu language (.rit and .rita files), including tools for AI apps (MCP servers) and agents. Read this before writing or changing any Ritsu code.
 ---
 ";
 
@@ -56,8 +65,10 @@ fn commands() -> ExitCode {
         Some((command, rest)) if command == "run" => run_command(rest, false),
         Some((command, rest)) if command == "test" => run_command(rest, true),
         Some((command, rest)) if command == "build" => build_command(rest),
+        Some((command, rest)) if command == "translate" => translate_command(rest),
         Some((command, [])) if command == "guide" => print(GUIDE),
-        Some((command, [skill])) if command == "guide" && skill == "--skill" => print(&format!("{SKILL}\n{GUIDE}")),
+        Some((command, [short])) if command == "guide" && short == "--short" => print(SHORT),
+        Some((command, [skill])) if command == "guide" && skill == "--skill" => print(&format!("{SKILL}\n{SHORT}\n{GUIDE}")),
         _ => Err(USAGE.to_string()),
     };
     done.unwrap_or_else(|message| {
@@ -135,12 +146,42 @@ impl Drop for Scratch {
     }
 }
 
-fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Reader) -> Result<Vec<String>, String> {
-    if source.extension().is_none_or(|e| e != "rit") {
-        return Err(format!("{} is not a .rit file", source.display()));
+/// Which syntax a file is in, going by its name.
+fn form_of(source: &Path) -> Result<Form, String> {
+    let form = source.extension().and_then(|e| e.to_str()).and_then(Form::of);
+    form.ok_or_else(|| format!("{} is not a .rit or .rita file", source.display()))
+}
+
+fn same_file(a: &Path, b: &Path) -> bool {
+    matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b)
+}
+
+fn translate_command(args: &[String]) -> Result<ExitCode, String> {
+    let (mut source, mut out, mut reader) = (None, None, Reader::Person);
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "-o" => out = Some(Path::new(args.next().ok_or(USAGE)?)),
+            "--agent" => reader = Reader::Agent,
+            _ if arg.starts_with('-') || source.is_some() => return Err(USAGE.into()),
+            _ => source = Some(Path::new(arg)),
+        }
     }
-    let same = |a: &Path, b: &Path| matches!((a.canonicalize(), b.canonicalize()), (Ok(a), Ok(b)) if a == b);
-    if same(source, out) {
+    let source = source.ok_or(USAGE)?;
+    let form = form_of(source)?;
+    if out.is_some_and(|out| same_file(source, out)) {
+        return Err("the translation would overwrite its own source; give -o another name".into());
+    }
+    let files = files::open(source)?;
+    let made = forms::translate(files.first_text(), form).map_err(|found| error::show(&found, "", &files, reader))?;
+    let Some(out) = out else { return print(&made) };
+    std::fs::write(out, made).map_err(|e| format!("could not write {}: {e}", out.display()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Reader) -> Result<Vec<String>, String> {
+    form_of(source)?;
+    if same_file(source, out) {
         return Err("the program would overwrite its own source; give -o another name".into());
     }
     let mut files = files::open(source)?;

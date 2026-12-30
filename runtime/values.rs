@@ -212,6 +212,36 @@ pub unsafe extern "C" fn rt_str_trim(a: *const Str) -> *mut Str {
     new_text(unsafe { text(a) }.trim())
 }
 
+/// Text for a person to look at: letters that can't be seen, or that change
+/// how others look, are shown as their number, like <27>.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_str_visible(a: *const Str) -> *mut Str {
+    new_text(&visible(unsafe { text(a) }))
+}
+
+pub fn visible(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut before = ' ';
+    for c in text.chars() {
+        // Some languages and emoji put these between two letters.
+        let joins = matches!(c, '\u{200c}' | '\u{200d}' | '\u{fe0f}') && !before.is_ascii() && !is_hidden(before);
+        if is_hidden(c) && !joins {
+            out.push_str(&format!("<{}>", u32::from(c)));
+        } else {
+            out.push(c);
+        }
+        before = c;
+    }
+    out
+}
+
+fn is_hidden(c: char) -> bool {
+    c.is_control() && !matches!(c, '\n' | '\t')
+        || matches!(u32::from(c), 0xad | 0x34f | 0x61c | 0x115f | 0x1160 | 0x17b4 | 0x17b5 | 0x180b..=0x180f | 0x200b..=0x200f
+            | 0x2028..=0x202e | 0x2060..=0x206f | 0x3164 | 0xfe00..=0xfe0f | 0xfeff | 0xffa0 | 0xfff0..=0xfffb | 0x1d173..=0x1d17a
+            | 0xe0000..=0xe0fff)
+}
+
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_str_split(a: *const Str, by: *const Str, line: i64) -> *mut List {
     let (a, by) = unsafe { (text(a), text(by)) };
@@ -858,6 +888,6 @@ pub extern "C" fn rt_finish() {
     crate::flush();
     if std::env::var_os("RITSU_MEMORY").is_some() {
         let (made, freed) = pool::counts();
-        eprintln!("memory: {made} made, {freed} freed");
+        crate::complain(&format!("memory: {made} made, {freed} freed"));
     }
 }

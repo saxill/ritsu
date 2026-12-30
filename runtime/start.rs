@@ -13,7 +13,7 @@ pub fn args() -> &'static [String] {
     ARGS.get().map_or(&[], Vec::as_slice)
 }
 
-pub use system::{Spare, ignore_hang_ups};
+pub use system::{Spare, allow_many_files, ignore_hang_ups};
 
 fn prepare() {
     crate::pool::prepare();
@@ -97,6 +97,28 @@ mod system {
         unsafe { signal(SIGPIPE, IGNORE) };
     }
 
+    /// Each visitor needs an open file, and some systems give a program only 256.
+    pub fn allow_many_files() {
+        const FILES: i32 = if cfg!(target_os = "macos") { 8 } else { 7 };
+        const WANTED: u64 = 4096;
+        #[repr(C)]
+        struct Limit {
+            now: u64,
+            most: u64,
+        }
+        unsafe extern "C" {
+            fn getrlimit(what: i32, limit: *mut Limit) -> i32;
+            fn setrlimit(what: i32, limit: *const Limit) -> i32;
+        }
+        let mut limit = Limit { now: 0, most: 0 };
+        unsafe {
+            if getrlimit(FILES, &mut limit) == 0 && limit.now < WANTED {
+                limit.now = WANTED.min(limit.most);
+                setrlimit(FILES, &limit);
+            }
+        }
+    }
+
     /// Some stack for a thread to say that its own is full.
     pub struct Spare(#[allow(dead_code)] Vec<u8>);
 
@@ -117,8 +139,11 @@ mod system {
     }
 
     extern "C" fn out_of_stack(_signal: i32) {
+        let page = crate::web::opened_parts().map_or(["", "", "", ""], |[method, path]| [method, " ", path, ": "]);
         unsafe {
-            write(2, MESSAGE.as_ptr(), MESSAGE.len());
+            for part in page.map(str::as_bytes).into_iter().chain([MESSAGE]) {
+                write(2, part.as_ptr(), part.len());
+            }
             _exit(1);
         }
     }
@@ -174,7 +199,10 @@ mod system {
             if (*(*info).exception).code == STACK_OVERFLOW {
                 let mut written = 0;
                 let error = GetStdHandle(STANDARD_ERROR);
-                WriteFile(error, MESSAGE.as_ptr(), MESSAGE.len() as u32, &mut written, std::ptr::null_mut());
+                let page = crate::web::opened_parts().map_or(["", "", "", ""], |[method, path]| [method, " ", path, ": "]);
+                for part in page.map(str::as_bytes).into_iter().chain([MESSAGE]) {
+                    WriteFile(error, part.as_ptr(), part.len() as u32, &mut written, std::ptr::null_mut());
+                }
                 ExitProcess(1);
             }
         }
@@ -192,6 +220,7 @@ mod system {
 
     /// Windows has nothing of the kind.
     pub fn ignore_hang_ups() {}
+    pub fn allow_many_files() {}
 
     /// Some stack that is kept back for saying that a thread's own is full.
     pub struct Spare;

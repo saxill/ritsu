@@ -293,6 +293,10 @@ fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>, 
     let trouble = |e: io::Error| OnTheWay(format!("could not reach {}: {}", address.host, reason(&e)));
     let _resting = web::rest();
     let stream = connect(address, proxy.as_ref(), wait)?;
+    let _inwards = match &stream {
+        Stream::Plain(stream) => web::is_inwards(stream).map_err(OnTheWay)?,
+        Stream::Secure(_) => None,
+    };
     let mut reader = BufReader::new(stream);
     // A site may answer, and hang up, before it has read everything.
     let sent = reader.get_mut().write_all(message.as_bytes()).and_then(|()| reader.get_mut().flush());

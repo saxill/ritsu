@@ -1,0 +1,40 @@
+# Counts the tokens of the same programs in Python and in Ritsu's two syntaxes,
+# with Claude's own token counter. Counting is free. It needs your key:
+#
+#     ANTHROPIC_API_KEY=... ritsu run bench/tokens.rit bench/tokens
+#
+# The folder holds name.py, name.rit and name.rita for each program.
+
+MODEL = "claude-opus-5-6"
+
+group Counted(input_tokens is int)
+
+func count(text is str) -> int:
+    site = env("ANTHROPIC_BASE_URL")
+    url = (site if site != "" else "https://api.anthropic.com") + "/v1/messages/count_tokens"
+    headers = ["x-api-key: " + env("ANTHROPIC_API_KEY"), "anthropic-version: 2023-06-01"]
+    answer = http.post(url, (model = MODEL, messages = [(role = "user", content = text)]), headers)
+    return (answer -> Counted).input_tokens
+
+func saved(short is int, python is int) -> str:
+    return f"{100 - 100 * short / python:.1f}%"
+
+folder = args()[0] if len(args()) > 0 else "bench/tokens"
+names = sort([n[:-3] for n in file.list(folder) if n.ends_with(".py")])
+if len(names) == 0: fail("there are no .py programs in " + folder)
+if env("ANTHROPIC_API_KEY") == "": fail("put your key for Claude in ANTHROPIC_API_KEY first")
+
+# A message costs a few tokens of its own. Take those off.
+extra = count("x") - 1
+print(f"{'program':<22} {'python':>7} {'.rit':>7} {'.rita':>7}  .rita saves")
+python, long, short = 0, 0, 0
+for name in names:
+    path = folder + "/" + name
+    p = count(file.read(path + ".py")) - extra
+    l = count(file.read(path + ".rit")) - extra
+    s = count(file.read(path + ".rita")) - extra
+    python += p
+    long += l
+    short += s
+    print(f"{name:<22} {p:>7} {l:>7} {s:>7}  {saved(s, p)}")
+print(f"{'all':<22} {python:>7} {long:>7} {short:>7}  {saved(short, python)}")

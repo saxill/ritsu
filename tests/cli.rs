@@ -192,6 +192,8 @@ fn tests_in_a_program_are_run_by_ritsu_test() {
     let code = "func add(a is int, b is int) -> int:\n    return a + b\n\nprint(\"only when it runs\")\n\ntest \"adding\":\n    assert add(1, 2) == 3\n\ntest \"words\":\n    print(\"inside\")\n    word = \"a\" + (add(1, 1) -> str)\n    assert word == \"a3\"\n";
     fs::write(dir.join("t.rit"), code).unwrap();
     fs::write(dir.join("none.rit"), "print(1)\n").unwrap();
+    // A test may be called what a function is called.
+    fs::write(dir.join("same.rit"), "func add(a is int) -> int:\n    return a + 1\n\ntest \"add\":\n    assert add(1) == 2\n").unwrap();
     let ritsu = |args: &[&str]| {
         let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&dir).output().unwrap();
         let text = |bytes: &[u8]| String::from_utf8_lossy(bytes).replace("\r\n", "\n");
@@ -202,6 +204,7 @@ fn tests_in_a_program_are_run_by_ritsu_test() {
     let short = "inside\nfailed words: 12 assert failed: \"a2\" == \"a3\"\n1 passed, 1 failed\n";
     assert_eq!(ritsu(&["test", "t.rit", "--agent"]), (1, short.into(), String::new()));
     assert_eq!(ritsu(&["run", "t.rit"]), (0, "only when it runs\n".into(), String::new()));
+    assert_eq!(ritsu(&["test", "same.rit"]), (0, "ok      add\n\n1 passed\n".into(), String::new()));
     let (status, out, err) = ritsu(&["test", "none.rit"]);
     assert_eq!((status, out.as_str()), (1, ""));
     assert!(err.starts_with("none.rit has no tests yet."), "{err}");

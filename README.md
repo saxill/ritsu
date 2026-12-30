@@ -21,6 +21,20 @@ page "/hello/{name}":
 serve on 8080
 ```
 
+AI agents can write the same language in a shorter syntax, in `.rita` files. In a test of ten programs it took 8% fewer tokens than Python:
+
+```
+group City name temp:int
+
+hottest cities:[City]
+ return max cities by=.temp
+
+cities=[City('Delhi 31) City('Leh 4)]
+print f"It is hottest in {hottest(cities).name}"
+```
+
+`ritsu translate app.rita` shows it in the long form, and `ritsu translate app.rit` in the short one.
+
 ## Start
 
 You need [Rust](https://rustup.rs) to build the compiler. Programs made with Ritsu need nothing.
@@ -39,9 +53,11 @@ target/release/ritsu run examples/hello.rit
     ritsu test app.rit                 run its tests
     ritsu build app.rit                make the program ./app
     ritsu build app.rit --for windows  for another computer
+    ritsu translate app.rit            the other syntax of the same program
     ritsu guide                        the whole language on one page
+    ritsu guide --short                the short syntax, for AI agents
 
-- [The guide](src/guide.md)
+- [The guide](src/guide.md), and [the short syntax](src/short.md)
 - [Examples](examples)
 - [What changed, and when](UPDATES.md)
 - [Why it is the way it is](design.md)

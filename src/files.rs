@@ -1,5 +1,5 @@
 //! A program can be made of several files. "import helpers" loads helpers.rit
-//! from the same folder, and what is in it is used as helpers.name.
+//! or helpers.rita from the same folder, and what is in it is used as helpers.name.
 //!
 //! All files are joined into one program before it is checked. Whatever comes
 //! from helpers.rit then has "helpers." in front of its name everywhere, and
@@ -16,19 +16,28 @@ use std::rc::Rc;
 use crate::ast::{Agent, Constant, Expr, ExprKind, Func, Named, Program, Record, Stmt, StmtKind, Type};
 use crate::check::{BUILT_IN, did_you_mean};
 use crate::error::{Error, Result, Short, closest, err};
-use crate::{lexer, library, parser};
+use crate::forms::{self, Form};
+use crate::{library, parser};
 
 /// A line number holds the number of its file above this bit.
 const FILE: u32 = 32;
 
 pub struct File {
-    /// Without ".rit".
+    /// Without ".rit" or ".rita".
     pub name: String,
+    /// Which of the two syntaxes it is written in.
+    form: Form,
     text: String,
 }
 
 /// Every file of a program. The first one is what the user runs.
 pub struct Files(Vec<File>);
+
+impl File {
+    fn full_name(&self) -> String {
+        format!("{}.{}", self.name, self.form.ending())
+    }
+}
 
 impl Files {
     fn at(&self, line: usize) -> (usize, usize) {
@@ -41,7 +50,7 @@ impl Files {
         let (index, line) = self.at(line);
         let file = &self.0[index];
         let text = file.text.lines().nth(line.saturating_sub(1)).unwrap_or("");
-        ((index > 0).then(|| format!("{}.rit", file.name)), line, text)
+        ((index > 0).then(|| file.full_name()), line, text)
     }
 
     /// Names in a message the way they are written in the file it is about.
@@ -55,7 +64,7 @@ impl Files {
             let in_name = |c: char| c.is_alphanumeric() || c == '_';
             let starts = !before.chars().last().or(out.chars().last()).is_some_and(|c| in_name(c) || c == '.');
             let name = after.split(|c| !in_name(c)).next().unwrap_or("");
-            let is_name = !name.is_empty() && name != "rit";
+            let is_name = !name.is_empty() && name != "rit" && name != "rita";
             out += before;
             if !(starts && is_name) {
                 out += &own;
@@ -65,8 +74,14 @@ impl Files {
         out + rest
     }
 
+    /// What is in the file the user runs.
+    pub fn first_text(&self) -> &str {
+        &self.0[0].text
+    }
+
+    /// The names of the files, with their endings.
     pub fn names(&self) -> Vec<String> {
-        self.0.iter().map(|file| file.name.clone()).collect()
+        self.0.iter().map(File::full_name).collect()
     }
 }
 
@@ -85,7 +100,8 @@ type Names = HashMap<String, What>;
 pub fn open(source: &Path) -> std::result::Result<Files, String> {
     let text = read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy().to_string();
-    Ok(Files(vec![File { name, text }]))
+    let form = source.extension().and_then(|e| e.to_str()).and_then(Form::of).unwrap_or(Form::Human);
+    Ok(Files(vec![File { name, form, text }]))
 }
 
 fn read(path: &Path) -> std::result::Result<String, String> {
@@ -102,19 +118,24 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
         _ => Path::new("."),
     };
     let listed = std::fs::read_dir(folder).into_iter().flatten().flatten().map(|entry| entry.file_name().to_string_lossy().to_string());
-    let mut nearby: Vec<String> = listed.filter_map(|name| name.strip_suffix(".rit").map(str::to_string)).collect();
+    let found: Vec<(String, Form)> = listed
+        .filter_map(|name| name.rsplit_once('.').and_then(|(stem, ending)| Some((stem.to_string(), Form::of(ending)?))))
+        .collect();
+    let mut nearby: Vec<String> = found.iter().map(|(name, _)| name.clone()).collect();
     nearby.sort();
+    nearby.dedup();
 
     let (mut programs, mut errors) = (Vec::new(), Vec::new());
     let mut index = 0;
     while index < files.0.len() {
-        let read = lexer::lex(&files.0[index].text, index << FILE).map_err(|e| vec![e]).and_then(parser::parse);
+        let read = forms::lex(&files.0[index].text, files.0[index].form, index << FILE).and_then(parser::parse);
+        let form = files.0[index].form;
         let program = read.unwrap_or_else(|found| {
             errors.extend(found);
             Program::default()
         });
         for import in &program.imports {
-            match find(import, folder, &nearby, files) {
+            match find(import, form, folder, &found, &nearby, files) {
                 Ok(Some(file)) => files.0.push(file),
                 Ok(None) => {}
                 Err(e) => errors.push(e),
@@ -128,19 +149,21 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
     }
 
     let names: Vec<Names> = programs.iter().map(names_of).collect();
-    let mut whole = Program { files: files.names(), ..Default::default() };
+    let shown = files.names();
+    let mut whole = Program { files: shown.clone(), ..Default::default() };
     for (index, program) in programs.into_iter().enumerate() {
         let imports = program.imports.iter().filter_map(|i| Some((i.name.clone(), files.0.iter().skip(1).position(|f| f.name == i.name)? + 1)));
         let own = if index == 0 { String::new() } else { format!("{}.", files.0[index].name) };
         let file = &files.0[index].name;
-        let resolver = Resolver { index, file, own, nearby: &nearby, imports: imports.collect(), names: &names, constants: HashSet::new(), variables: HashSet::new(), errors: Vec::new() };
+        let resolver = Resolver { index, file, shown: &shown, own, nearby: &nearby, imports: imports.collect(), names: &names, constants: HashSet::new(), variables: HashSet::new(), errors: Vec::new() };
         errors.extend(resolver.add(program, &mut whole));
     }
     if errors.is_empty() { Ok(whole) } else { Err(errors) }
 }
 
-/// The file that is meant, unless it is loaded already.
-fn find(import: &Named, folder: &Path, nearby: &[String], files: &Files) -> Result<Option<File>> {
+/// The file that is meant, unless it is loaded already. `wanted` is the syntax
+/// of the file that imports it.
+fn find(import: &Named, wanted: Form, folder: &Path, found: &[(String, Form)], nearby: &[String], files: &Files) -> Result<Option<File>> {
     let Named { name, line, col } = import;
     if library::MODULES.contains(&name.as_str()) {
         return err(*line, *col, format!("\"{name}\" is built in, so it needs no import")).short(format!("{name} needs no import"));
@@ -149,24 +172,38 @@ fn find(import: &Named, folder: &Path, nearby: &[String], files: &Files) -> Resu
         return err(*line, *col, format!("\"{name}\" is built in; give the file another name")).short(format!("{name} is built in"));
     }
     if *name == files.0[0].name {
-        return err(*line, *col, format!("{name}.rit is the program itself; put what both files need in a third one"))
-            .short(format!("{name}.rit is the program itself"));
+        let own = files.0[0].full_name();
+        return err(*line, *col, format!("{own} is the program itself; put what both files need in a third one"))
+            .short(format!("{own} is the program itself"));
     }
     if files.0.iter().any(|file| file.name == *name) {
         return Ok(None);
     }
+    let asked = format!("{name}.{}", wanted.ending());
     if !nearby.contains(name) {
         if let Some(instead) = instead(name) {
             return err(*line, *col, format!("there is no \"{name}\" to import; {instead}")).short(format!("no {name}; {instead}"));
         }
         let meant = closest(name, nearby.iter().map(String::as_str));
-        return err(*line, *col, format!("there is no {name}.rit in this folder{}", did_you_mean(meant)))
-            .short(format!("no {name}.rit{}", meant.map_or(String::new(), |meant| format!("; {meant}?"))));
+        return err(*line, *col, format!("there is no {asked} in this folder{}", did_you_mean(meant)))
+            .short(format!("no {asked}{}", meant.map_or(String::new(), |meant| format!("; {meant}?"))));
     }
-    match read(&folder.join(format!("{name}.rit"))) {
-        Ok(text) => Ok(Some(File { name: name.clone(), text })),
-        Err(e) => err(*line, *col, format!("could not read {name}.rit: {e}")),
+    let there = |form| found.iter().any(|(stem, f)| stem == name && *f == form);
+    let form = if there(wanted) { wanted } else { wanted.other() };
+    let load = |form: Form| {
+        let full = format!("{name}.{}", form.ending());
+        read(&folder.join(&full)).or_else(|e| err(*line, *col, format!("could not read {full}: {e}")))
+    };
+    let text = load(form)?;
+    // With both there, they have to be the same program.
+    if form == wanted && there(wanted.other()) {
+        let other = load(wanted.other())?;
+        if forms::same((&text, wanted), (&other, wanted.other())) == Some(false) {
+            let msg = format!("{name}.rit and {name}.rita are not the same program; keep one, or make one again with ritsu translate");
+            return err(*line, *col, msg).short(format!("{name}.rit and {name}.rita differ"));
+        }
     }
+    Ok(Some(File { name: name.clone(), form, text }))
 }
 
 /// What does the work of something that Python programs import.
@@ -200,6 +237,8 @@ fn names_of(program: &Program) -> Names {
 struct Resolver<'a> {
     index: usize,
     file: &'a str,
+    /// The files that are loaded, with their endings.
+    shown: &'a [String],
     /// Every file that could be imported.
     nearby: &'a [String],
     /// What goes in front of this file's own names.
@@ -391,6 +430,11 @@ impl Resolver<'_> {
         self.note(found);
     }
 
+    /// The name of an imported file, with its ending.
+    fn full_name(&self, file: &str) -> &str {
+        &self.shown[self.imports[file]]
+    }
+
     /// What file.name is.
     fn inside(&self, file: &str, name: &str, line: usize, col: usize) -> Result<What> {
         let Some(index) = self.imports.get(file) else {
@@ -399,8 +443,9 @@ impl Resolver<'_> {
         let names = &self.names[*index];
         names.get(name).copied().ok_or_else(|| {
             let meant = closest(name, names.keys().map(String::as_str));
-            let short = format!("no {name} in {file}.rit{}", meant.map_or(String::new(), |meant| format!("; {meant}?")));
-            err::<()>(line, col, format!("there is no \"{name}\" in {file}.rit{}", did_you_mean(meant))).short(short).unwrap_err()
+            let file = self.full_name(file);
+            let short = format!("no {name} in {file}{}", meant.map_or(String::new(), |meant| format!("; {meant}?")));
+            err::<()>(line, col, format!("there is no \"{name}\" in {file}{}", did_you_mean(meant))).short(short).unwrap_err()
         })
     }
 
@@ -414,7 +459,7 @@ impl Resolver<'_> {
         match name.split_once('.') {
             Some((file, inner)) => match self.inside(file, inner, line, col)? {
                 What::Record | What::Agent => Ok(name.to_string()),
-                _ => err(line, col, format!("\"{inner}\" in {file}.rit is not a group")),
+                _ => err(line, col, format!("\"{inner}\" in {} is not a group", self.full_name(file))),
             },
             None if self.is_type(name) => Ok(format!("{}{name}", self.own)),
             None => Ok(name.to_string()),
@@ -479,7 +524,7 @@ impl Resolver<'_> {
                     Some(file) => {
                         let found = match self.inside(&file, name, base.line, base.col) {
                             Ok(What::Func | What::Record | What::Agent) => Ok(format!("{file}.{name}")),
-                            Ok(_) => err(line, col, format!("\"{name}\" in {file}.rit is not a function")),
+                            Ok(_) => err(line, col, format!("\"{name}\" in {} is not a function", self.full_name(&file))),
                             Err(e) => Err(e),
                         };
                         if let Some(name) = self.note(found) {

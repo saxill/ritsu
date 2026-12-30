@@ -11,12 +11,12 @@ fn ritsu(args: &[&str]) -> String {
 }
 
 /// The programs in the guide, each with the line it starts at.
-fn programs(guide: &str) -> Vec<(usize, String)> {
+fn programs(guide: &str, fence: &str) -> Vec<(usize, String)> {
     let mut found: Vec<(usize, String)> = Vec::new();
     let mut inside = false;
     for (i, line) in guide.lines().enumerate() {
         match line {
-            "```ritsu" => {
+            _ if line == fence => {
                 inside = true;
                 found.push((i + 1, String::new()));
             }
@@ -31,14 +31,23 @@ fn programs(guide: &str) -> Vec<(usize, String)> {
 /// After "# prints " in a program comes a line that it prints.
 #[test]
 fn every_program_in_the_guide_works() {
-    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("guide");
+    check(&["guide"], "```ritsu", "rit", 6, 4);
+}
+
+#[test]
+fn every_program_in_the_page_on_the_short_syntax_works() {
+    check(&["guide", "--short"], "```rita", "rita", 2, 1);
+}
+
+fn check(args: &[&str], fence: &str, ending: &str, programs_at_least: usize, run_at_least: usize) {
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("guide-{ending}"));
     fs::create_dir_all(&dir).unwrap();
-    let guide = ritsu(&["guide"]);
-    let programs = programs(&guide);
-    assert!(programs.len() >= 6, "only {} programs", programs.len());
+    let guide = ritsu(args);
+    let programs = programs(&guide, fence);
+    assert!(programs.len() >= programs_at_least, "only {} programs", programs.len());
     let mut run = 0;
     for (line, code) in programs {
-        let (source, exe) = (dir.join(format!("g{line}.rit")), dir.join(format!("g{line}.exe")));
+        let (source, exe) = (dir.join(format!("g{line}.{ending}")), dir.join(format!("g{line}.exe")));
         fs::write(&source, &code).unwrap();
         let built = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("build").arg(&source).arg("-o").arg(&exe).output().unwrap();
         assert!(built.status.success() && built.stderr.is_empty(), "guide line {line}: {}", String::from_utf8_lossy(&built.stderr));
@@ -49,7 +58,7 @@ fn every_program_in_the_guide_works() {
             run += 1;
         }
     }
-    assert!(run >= 4, "only {run} programs were run");
+    assert!(run >= run_at_least, "only {run} programs were run");
 }
 
 /// One page, so that a model can read all of it at the start of a task.
@@ -57,6 +66,8 @@ fn every_program_in_the_guide_works() {
 fn the_guide_is_short() {
     let length = ritsu(&["guide"]).chars().count();
     assert!(length < 9500, "{length} characters");
+    let short = ritsu(&["guide", "--short"]).chars().count();
+    assert!(short < 3500, "{short} characters");
 }
 
 #[test]
@@ -73,5 +84,5 @@ fn the_skill_file_is_the_guide_for_coding_agents() {
 fn a_wrong_word_after_guide_shows_how_to_use_it() {
     let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["guide", "--all"]).output().unwrap();
     assert!(!done.status.success());
-    assert!(String::from_utf8_lossy(&done.stderr).contains("ritsu guide [--skill]"));
+    assert!(String::from_utf8_lossy(&done.stderr).contains("ritsu guide [--short | --skill]"));
 }

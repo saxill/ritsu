@@ -19,7 +19,7 @@ pub struct Function {
 /// What can be used from one of the modules, for messages.
 pub fn names(module: &str) -> &'static [&'static str] {
     match module {
-        "file" => &["read", "write", "append", "exists", "list", "delete", "make_folder"],
+        "file" => &["read", "write", "append", "exists", "list", "real", "delete", "make_folder"],
         "math" => &["sqrt", "floor", "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log2", "log10", "exp", "pi", "e"],
         "random" => &["int", "float", "pick", "shuffle", "seed"],
         "time" => &["now", "sleep", "text"],
@@ -60,6 +60,7 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
         ("file", "append") => made(&[path, ("text", Str)], Nothing, "rt_file_append", true),
         ("file", "exists") => made(&[path], Bool, "rt_file_exists", false),
         ("file", "list") => made(&[path], texts(), "rt_file_list", true),
+        ("file", "real") => made(&[path], Str, "rt_file_real", true),
         ("file", "delete") => made(&[path], Nothing, "rt_file_delete", true),
         ("file", "make_folder") => made(&[path], Nothing, "rt_file_make_folder", true),
         // What a page can ask about a visitor, and say besides what it shows.

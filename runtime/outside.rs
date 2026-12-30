@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::values::{List, Str, items, list_of, new_text, rt_record_new, text};
+use crate::web::use_file;
 use crate::{fail, flush, or_fail};
 
 /// What went wrong, without the system's number for it.
@@ -28,6 +29,7 @@ pub unsafe extern "C" fn rt_file_read(path: *const Str, line: i64) -> *mut Str {
 }
 
 fn read(path: &str) -> Result<String> {
+    use_file(path)?;
     let bytes = std::fs::read(path).map_err(|e| {
         let is_folder = std::path::Path::new(path).is_dir();
         let why = if is_folder { "it is a folder; use file.list".into() } else { why(&e) };
@@ -37,6 +39,7 @@ fn read(path: &str) -> Result<String> {
 }
 
 fn write(path: &str, how: &mut std::fs::OpenOptions, what: &str) -> Result<()> {
+    use_file(path)?;
     how.create(true).open(path).and_then(|mut file| file.write_all(what.as_bytes())).map_err(|e| {
         let folder = std::path::Path::new(path).parent();
         let no_folder = e.kind() == ErrorKind::NotFound && folder.is_some_and(|f| !f.as_os_str().is_empty() && !f.is_dir());
@@ -57,6 +60,8 @@ pub unsafe extern "C" fn rt_file_append(path: *const Str, what: *const Str, line
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_exists(path: *const Str) -> u8 {
+    // It can't say why not, so then it only looks.
+    let _ = use_file(unsafe { text(path) });
     u8::from(std::path::Path::new(unsafe { text(path) }).exists())
 }
 
@@ -64,7 +69,7 @@ pub unsafe extern "C" fn rt_file_exists(path: *const Str) -> u8 {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_list(path: *const Str, line: i64) -> *mut List {
     let path = unsafe { text(path) };
-    let found = std::fs::read_dir(path).map_err(|e| format!("could not list {path:?}: {}", why(&e)));
+    let found = use_file(path).and_then(|()| std::fs::read_dir(path).map_err(|e| format!("could not list {path:?}: {}", why(&e))));
     let mut names: Vec<String> = or_fail(found, line).flatten().map(|entry| entry.file_name().to_string_lossy().into_owned()).collect();
     names.sort_unstable();
     list_of(names.iter().map(|name| new_text(name) as u64).collect())
@@ -74,6 +79,7 @@ pub unsafe extern "C" fn rt_file_list(path: *const Str, line: i64) -> *mut List 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_delete(path: *const Str, line: i64) {
     let path = unsafe { text(path) };
+    or_fail(use_file(path), line);
     // What a link points to is left alone.
     let is_folder = std::fs::symlink_metadata(path).is_ok_and(|about| about.is_dir());
     let done = if is_folder { std::fs::remove_dir(path) } else { std::fs::remove_file(path) };
@@ -85,10 +91,42 @@ pub unsafe extern "C" fn rt_file_delete(path: *const Str, line: i64) {
     or_fail(done, line);
 }
 
+/// Where a path really leads: all of it, after following links. The last part
+/// does not have to be there yet.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_file_real(path: *const Str, line: i64) -> *mut Str {
+    new_text(&or_fail(real(unsafe { text(path) }), line))
+}
+
+fn real(path: &str) -> Result<String> {
+    let problem = |why: String| format!("could not find out where {path:?} leads: {why}");
+    let whole = match std::fs::canonicalize(path) {
+        Err(e) if e.kind() == ErrorKind::NotFound => {
+            let own = std::path::Path::new(path);
+            let is_link = std::fs::symlink_metadata(path).is_ok();
+            // "a/" and "a/.." need an "a".
+            let name = own.file_name().filter(|_| !is_link && !path.ends_with(['/', std::path::MAIN_SEPARATOR]));
+            let name = name.ok_or_else(|| problem(why(&e)))?;
+            let folder = own.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+            std::fs::canonicalize(folder).map_err(|_| problem("its folder is not there".into()))?.join(name)
+        }
+        found => found.map_err(|e| problem(why(&e)))?,
+    };
+    let whole = whole.to_str().ok_or_else(|| problem("its name is not text".into()))?;
+    if !cfg!(windows) {
+        return Ok(whole.into());
+    }
+    // Windows has a way of its own to write these.
+    let plain = whole.strip_prefix(r"\\?\UNC\").map(|rest| format!(r"\\{rest}"));
+    let plain = plain.unwrap_or_else(|| whole.strip_prefix(r"\\?\").unwrap_or(whole).into());
+    Ok(plain.replace('\\', "/"))
+}
+
 /// Make a folder, and those around it. It may be there already.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_file_make_folder(path: *const Str, line: i64) {
     let path = unsafe { text(path) };
+    or_fail(use_file(path), line);
     or_fail(std::fs::create_dir_all(path).map_err(|e| format!("could not make the folder {path:?}: {}", why(&e))), line);
 }
 

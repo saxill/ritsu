@@ -3,18 +3,21 @@
 //! whatever is not exactly as it should be is refused.
 //!
 //! Pages that change files run one at a time, and those that read files not
-//! while one of them does. So nobody who writes a page has to think about two
-//! visitors at once. The compiler finds out which pages do what (src/pages.rs).
+//! while one of them does. A page that waits for an AI model, another site or
+//! the clock lets others go on, but not with the files it has used so far. So
+//! nobody who writes a page has to think about two visitors at once. The
+//! compiler finds out which pages do what (src/pages.rs).
 
+use std::borrow::Cow;
 use std::cell::Cell;
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt::Write as _;
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::ptr::null;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicU16, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -22,10 +25,9 @@ use crate::guard::{self, End, Way};
 use crate::json::{self, Json, write_text};
 use crate::tools::{Agent, Tool};
 use crate::values::{self, Kind, List, Str, items, new_text, text};
-use crate::{fail, http, or_fail, outside, pool, start};
+use crate::{complain, fail, http, or_fail, outside, parallel, pool, start};
 
-/// How many visitors are answered at the same time. Each needs an open file,
-/// of which some systems give a program only 256.
+/// How many visitors are answered at the same time.
 const MOST_CONNECTIONS: usize = 128;
 /// As much stack as the program's first thread has.
 const STACK: usize = 64 * 1024 * 1024;
@@ -34,10 +36,21 @@ const IDLE: Duration = Duration::from_secs(8);
 /// How long the start of a request may take to arrive, and what follows it.
 const HEAD: Duration = Duration::from_secs(10);
 const BODY: Duration = Duration::from_secs(60);
+/// How long someone may take nothing of an answer.
 const SEND: Duration = Duration::from_secs(30);
+/// Once others have to wait for a place, a visitor gets this long to send or
+/// take something, and more only if they are not slower than this many bytes
+/// per second.
+const PATIENCE: Duration = Duration::from_secs(10);
+const SLOWEST: u64 = 50_000;
+/// How often to look whether others have to wait. Windows does not say how
+/// much was sent before the time was up, so nothing can go on after that.
+const TICK: Duration = Duration::from_secs(if cfg!(windows) { 3600 } else { 1 });
 const BIGGEST_HEAD: usize = 64 * 1024;
 const MOST_HEADERS: usize = 100;
 const BIGGEST_BODY: usize = 10 * 1024 * 1024;
+/// How many fields a form can have, of those that the page knows.
+const MOST_FIELDS: usize = 10_000;
 /// Files up to this size are read at once, while no page can change them.
 const SMALL_FILE: u64 = 4 * 1024 * 1024;
 
@@ -86,8 +99,11 @@ fn words(status: u16) -> &'static str {
         200 => "OK",
         201 => "Created",
         202 => "Accepted",
+        203 => "Non-Authoritative Information",
         204 => "No Content",
+        205 => "Reset Content",
         206 => "Partial Content",
+        300 => "Multiple Choices",
         301 => "Moved Permanently",
         302 => "Found",
         303 => "See Other",
@@ -101,24 +117,40 @@ fn words(status: u16) -> &'static str {
         404 => "Not Found",
         405 => "Method Not Allowed",
         406 => "Not Acceptable",
+        407 => "Proxy Authentication Required",
         408 => "Request Timeout",
         409 => "Conflict",
         410 => "Gone",
+        411 => "Length Required",
+        412 => "Precondition Failed",
         413 => "Content Too Large",
+        414 => "URI Too Long",
         415 => "Unsupported Media Type",
         416 => "Range Not Satisfiable",
+        417 => "Expectation Failed",
         418 => "I'm a Teapot",
         421 => "Misdirected Request",
         422 => "Unprocessable Content",
+        423 => "Locked",
+        424 => "Failed Dependency",
+        425 => "Too Early",
+        426 => "Upgrade Required",
+        428 => "Precondition Required",
         429 => "Too Many Requests",
         431 => "Request Header Fields Too Large",
+        451 => "Unavailable For Legal Reasons",
         500 => "Internal Server Error",
         501 => "Not Implemented",
         502 => "Bad Gateway",
         503 => "Service Unavailable",
         504 => "Gateway Timeout",
         505 => "HTTP Version Not Supported",
-        _ => "Status",
+        507 => "Insufficient Storage",
+        511 => "Network Authentication Required",
+        200..300 => "Done",
+        300..400 => "Look Elsewhere",
+        400..500 => "Request Not Accepted",
+        _ => "Something Went Wrong",
     }
 }
 
@@ -145,6 +177,36 @@ struct More {
     headers: Headers,
     /// The name of each cookie, and all that is said about it.
     cookies: Headers,
+}
+
+/// One thing that a page says besides what it gives back.
+pub enum Change {
+    Status(u16),
+    Header(String, String),
+    /// The name, and all that is said about it.
+    Cookie(String, String),
+}
+
+/// Remember this for the page that is running. What pieces of parallel work
+/// say is kept until all are done, so that it counts in their order.
+pub fn change(what: Change) {
+    let Some(what) = parallel::keep(what) else { return };
+    let Some(visit) = current() else { return };
+    let mut more = lock(&visit.more);
+    match what {
+        Change::Status(status) => more.status = Some(status),
+        Change::Header(name, value) => {
+            // Every cookie has a header of its own.
+            if !name.eq_ignore_ascii_case("set-cookie") {
+                more.headers.retain(|(known, _)| !known.eq_ignore_ascii_case(&name));
+            }
+            more.headers.push((name, value));
+        }
+        Change::Cookie(name, about) => {
+            more.cookies.retain(|(known, _)| *known != name);
+            more.cookies.push((name, about));
+        }
+    }
 }
 
 thread_local! {
@@ -181,7 +243,7 @@ pub fn work_for(visit: *const Visit) -> Working {
 impl Drop for Working {
     fn drop(&mut self) {
         if let Some(turn) = current().and_then(|visit| visit.turn) {
-            GATE.leave(turn);
+            GATE.leave(turn, false);
         }
         VISIT.set(self.before);
     }
@@ -193,14 +255,52 @@ pub struct Resting(Option<u64>);
 
 pub fn rest() -> Resting {
     let turn = current().and_then(|visit| visit.turn);
-    turn.inspect(|turn| GATE.leave(*turn));
+    turn.inspect(|turn| GATE.leave(*turn, true));
     Resting(turn)
 }
 
 impl Drop for Resting {
     fn drop(&mut self) {
+        self.0.inspect(|turn| GATE.go_on(*turn));
+    }
+}
+
+/// This thread waits for others that work for the same page. The page keeps
+/// its turn unless all of those rest.
+pub struct Helped(Option<u64>);
+
+pub fn wait_for_helpers() -> Helped {
+    let turn = current().and_then(|visit| visit.turn);
+    turn.inspect(|turn| GATE.leave(*turn, false));
+    Helped(turn)
+}
+
+impl Drop for Helped {
+    fn drop(&mut self) {
         self.0.inspect(|turn| GATE.enter(*turn));
     }
+}
+
+/// The program is about to look at a file or to change it. If it does so for
+/// a page, and another one has used the file and is not done with it, this
+/// waits for that page.
+pub fn use_file(path: &str) -> Result<(), String> {
+    match current().and_then(|visit| visit.turn) {
+        Some(turn) => GATE.use_file(turn, path),
+        None => Ok(()),
+    }
+}
+
+/// The same name for a file however the program writes it.
+fn file_name(path: &str) -> String {
+    let path = Path::new(path);
+    let folder = path.parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let whole = match (std::fs::canonicalize(folder), path.file_name()) {
+        (Ok(folder), Some(name)) => folder.join(name),
+        _ => std::path::absolute(path).unwrap_or(path.into()),
+    };
+    // On some systems "A" and "a" are the same file.
+    whole.to_string_lossy().to_lowercase()
 }
 
 /// Print something for a page. Gives false if none is running.
@@ -221,7 +321,12 @@ pub fn show() {
 
 /// The page that is running, for messages.
 pub fn opened() -> Option<String> {
-    current().map(|visit| format!("{} {}", visit.method, visit.path))
+    opened_parts().map(|[method, path]| format!("{method} {path}"))
+}
+
+/// The same without needing any memory, for when there is none.
+pub fn opened_parts<'a>() -> Option<[&'a str; 2]> {
+    current().map(|visit| [visit.method.as_str(), visit.path.as_str()])
 }
 
 // ---- one page at a time
@@ -244,7 +349,13 @@ struct Turn {
     changes: bool,
     /// How many threads are working for the page and not waiting for something else.
     working: usize,
+    /// How many wait for something outside the program, or for another page.
+    resting: usize,
     is_inside: bool,
+    /// The files it has used so far, if it changes any.
+    files: HashSet<String>,
+    /// The pages that its threads wait for.
+    wants: Vec<u64>,
 }
 
 static GATE: Gate = Gate {
@@ -256,20 +367,34 @@ impl Gate {
     fn add(&self, changes: bool) -> u64 {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let turn = NEXT.fetch_add(1, Ordering::Relaxed);
-        lock(&self.state).pages.get_or_insert_default().insert(turn, Turn { changes, working: 0, is_inside: false });
+        lock(&self.state).pages.get_or_insert_default().insert(turn, Turn { changes, working: 0, resting: 0, is_inside: false, files: HashSet::new(), wants: Vec::new() });
         turn
     }
 
+    /// The page is done.
     fn remove(&self, turn: u64) {
-        lock(&self.state).pages.get_or_insert_default().remove(&turn);
+        let mut state = lock(&self.state);
+        state.let_out(turn);
+        state.pages.get_or_insert_default().remove(&turn);
+        self.changed.notify_all();
     }
 
-    /// A thread starts to work for a page, or goes on.
+    /// A thread starts to work for a page.
     fn enter(&self, turn: u64) {
+        drop(self.let_in(lock(&self.state), turn));
+    }
+
+    /// A thread goes on after resting.
+    fn go_on(&self, turn: u64) {
         let mut state = lock(&self.state);
+        state.page(turn).resting -= 1;
+        drop(self.let_in(state, turn));
+    }
+
+    fn let_in<'a>(&'a self, mut state: MutexGuard<'a, Inside>, turn: u64) -> MutexGuard<'a, Inside> {
         let page = state.page(turn);
         page.working += 1;
-        if page.working == 1 {
+        if !page.is_inside && !state.waiting.contains(&turn) {
             state.waiting.push_back(turn);
         }
         while !state.page(turn).is_inside {
@@ -279,28 +404,89 @@ impl Gate {
                 state.page(turn).is_inside = true;
                 state.waiting.retain(|other| *other != turn);
                 self.changed.notify_all();
-                return;
+                return state;
             }
             state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
         }
+        state
     }
 
-    fn leave(&self, turn: u64) {
+    /// A thread stops working for a page, for good or until it has rested. If
+    /// nobody is left and nobody rests, another thread is about to go on.
+    fn leave(&self, turn: u64, rests: bool) {
         let mut state = lock(&self.state);
         let page = state.page(turn);
         page.working -= 1;
-        if page.working == 0 {
-            page.is_inside = false;
-            let changes = page.changes;
-            *(if changes { &mut state.writers } else { &mut state.readers }) -= 1;
+        page.resting += usize::from(rests);
+        if page.working == 0 && page.resting > 0 {
+            state.let_out(turn);
             self.changed.notify_all();
         }
+    }
+
+    fn use_file(&self, turn: u64, path: &str) -> Result<(), String> {
+        let mut state = lock(&self.state);
+        // One that only reads would see the same before the others are done.
+        if !state.page(turn).changes {
+            return Ok(());
+        }
+        let file = file_name(path);
+        while let Some(other) = state.user_of(&file, turn) {
+            if state.waits_for(other, turn) {
+                return Err(format!("another visitor is changing {path:?} too, and waits for a file of this page"));
+            }
+            let page = state.page(turn);
+            page.wants.push(other);
+            page.working -= 1;
+            page.resting += 1;
+            if page.working == 0 {
+                state.let_out(turn);
+                self.changed.notify_all();
+            }
+            while state.user_of(&file, turn) == Some(other) {
+                state = self.changed.wait(state).unwrap_or_else(PoisonError::into_inner);
+            }
+            let page = state.page(turn);
+            page.resting -= 1;
+            if let Some(at) = page.wants.iter().position(|page| *page == other) {
+                page.wants.swap_remove(at);
+            }
+            state = self.let_in(state, turn);
+        }
+        state.page(turn).files.insert(file);
+        Ok(())
+    }
+
+    /// Let others use the files that this page has used so far.
+    fn let_go(&self, turn: u64) {
+        lock(&self.state).page(turn).files.clear();
+        self.changed.notify_all();
     }
 }
 
 impl Inside {
     fn page(&mut self, turn: u64) -> &mut Turn {
         self.pages.get_or_insert_default().get_mut(&turn).expect("a page stays here while it runs")
+    }
+
+    fn let_out(&mut self, turn: u64) {
+        let page = self.page(turn);
+        if std::mem::take(&mut page.is_inside) {
+            let changes = page.changes;
+            *(if changes { &mut self.writers } else { &mut self.readers }) -= 1;
+        }
+    }
+
+    /// Another page that has used a file and is not done.
+    fn user_of(&self, file: &str, turn: u64) -> Option<u64> {
+        let mut pages = self.pages.iter().flatten().filter(|(other, _)| **other != turn);
+        pages.find(|(_, page)| page.files.contains(file)).map(|(other, _)| *other)
+    }
+
+    /// Whether a page waits for another, or for one that waits for it.
+    fn waits_for(&self, page: u64, other: u64) -> bool {
+        let wants = self.pages.as_ref().and_then(|pages| pages.get(&page)).map_or(&[][..], |page| &page.wants);
+        wants.iter().any(|wanted| *wanted == other || self.waits_for(*wanted, other))
     }
 
     fn may_enter(&mut self, turn: u64) -> bool {
@@ -395,14 +581,13 @@ pub extern "C" fn rt_web_body(line: i64) -> *mut Str {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_web_set_status(status: i64, line: i64) {
-    let visit = here("set_status", line);
-    let status = right_status(status, line);
-    lock(&visit.more).status = Some(status);
+    here("set_status", line);
+    change(Change::Status(right_status(status, line)));
 }
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_web_set_header(name: *const Str, value: *const Str, line: i64) {
-    let visit = here("set_header", line);
+    here("set_header", line);
     let (name, value) = unsafe { (text(name), text(value).trim()) };
     if name.is_empty() || !name.bytes().all(is_name) {
         fail(line, format!("{name:?} is not the name of a header"));
@@ -413,12 +598,7 @@ pub unsafe extern "C" fn rt_web_set_header(name: *const Str, value: *const Str, 
     if ["content-length", "transfer-encoding", "connection", "date"].iter().any(|own| name.eq_ignore_ascii_case(own)) {
         fail(line, format!("the header {name} is always added for you"));
     }
-    let mut more = lock(&visit.more);
-    // Every cookie has a header of its own.
-    if !name.eq_ignore_ascii_case("set-cookie") {
-        more.headers.retain(|(known, _)| !known.eq_ignore_ascii_case(name));
-    }
-    more.headers.push((name.into(), value.into()));
+    change(Change::Header(name.into(), value.into()));
 }
 
 #[unsafe(no_mangle)]
@@ -441,6 +621,7 @@ pub unsafe extern "C" fn rt_web_set_cookie(name: *const Str, value: *const Str, 
         }
     }
     if cookie.len() > 4000 {
+        drop(cookie);
         fail(line, "this is too long for a cookie, which holds about 4000 letters; keep it in a file");
     }
     cookie += "; Path=/; HttpOnly; SameSite=Lax";
@@ -452,9 +633,7 @@ pub unsafe extern "C" fn rt_web_set_cookie(name: *const Str, value: *const Str, 
     } else if days > 0.0 {
         let _ = write!(cookie, "; Max-Age={}", (days * 86_400.0) as i64);
     }
-    let mut more = lock(&visit.more);
-    more.cookies.retain(|(known, _)| known != name);
-    more.cookies.push((name.into(), cookie));
+    change(Change::Cookie(name.into(), cookie));
 }
 
 /// Answer with a file, if it is really in this folder.
@@ -466,8 +645,13 @@ pub unsafe extern "C" fn rt_web_file(folder: *const Str, name: *const Str, line:
 }
 
 fn file(visit: &Visit, folder: &str, name: &str) -> Result<Reply, String> {
-    let inside = std::fs::canonicalize(folder).map_err(|_| format!("there is no folder {folder:?} to send files from"))?;
+    let inside = std::fs::canonicalize(folder).map_err(|e| match e.kind() {
+        io::ErrorKind::NotFound => format!("there is no folder {folder:?} to send files from"),
+        _ => format!("could not look into {folder:?}: {}", outside::why(&e)),
+    })?;
     let found = place_of(&inside, name).and_then(|path| {
+        // Opening something else, such as a pipe, can take for ever.
+        std::fs::metadata(&path).ok().filter(std::fs::Metadata::is_file)?;
         let file = File::open(&path).ok()?;
         let about = file.metadata().ok().filter(std::fs::Metadata::is_file)?;
         Some((path, file, about))
@@ -476,12 +660,14 @@ fn file(visit: &Visit, folder: &str, name: &str) -> Result<Reply, String> {
     let length = about.len();
     let moment = about.modified().ok().and_then(|time| time.duration_since(UNIX_EPOCH).ok()).map_or(0, |since| since.as_nanos());
     let mark = format!("\"{length:x}-{moment:x}\"");
-    let known = all(&visit.headers, "if-none-match").flat_map(|marks| marks.split(','));
+    // A page that has a status of its own, like 404, always sends the whole file.
+    let is_usual = lock(&visit.more).status.is_none();
+    let known = all(&visit.headers, "if-none-match").filter(|_| is_usual).flat_map(|marks| marks.split(','));
     if known.map(|known| known.trim().trim_start_matches("W/")).any(|known| known == mark || known == "*") {
         return Ok(Reply::text(304, "").with("ETag", mark));
     }
     let same = http::find(&visit.headers, "if-range").is_none_or(|known| known == mark);
-    let asked = http::find(&visit.headers, "range").filter(|_| same && visit.method == "GET").and_then(|range| part(range, length));
+    let asked = http::find(&visit.headers, "range").filter(|_| same && is_usual && visit.method == "GET").and_then(|range| part(range, length));
     let kind = path.extension().and_then(|e| e.to_str()).and_then(kind_of).unwrap_or("application/octet-stream");
     let (status, start, count) = match asked {
         None => (200, 0, length),
@@ -779,6 +965,8 @@ struct Request {
     path: String,
     query: String,
     headers: Headers,
+    /// HTTP/1.0
+    is_old: bool,
     /// Whether the next request can come on the same connection.
     can_stay: bool,
 }
@@ -818,17 +1006,67 @@ enum Size {
 /// A connection on which reading ends at some moment.
 struct Wire {
     stream: TcpStream,
-    until: Instant,
+    since: Instant,
+    most: Duration,
+}
+
+impl Wire {
+    fn wait(&mut self, most: Duration) {
+        (self.since, self.most) = (Instant::now(), most);
+    }
+}
+
+fn is_late(e: &io::Error) -> bool {
+    matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock)
 }
 
 impl Read for Wire {
     fn read(&mut self, into: &mut [u8]) -> io::Result<usize> {
-        let left = self.until.saturating_duration_since(Instant::now());
-        if left < Duration::from_millis(1) {
-            return Err(io::ErrorKind::TimedOut.into());
+        loop {
+            let most = if is_crowded() { self.most.min(PATIENCE) } else { self.most };
+            let left = most.saturating_sub(self.since.elapsed());
+            if left < Duration::from_millis(1) {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            self.stream.set_read_timeout(Some(left.min(TICK)))?;
+            match self.stream.read(into) {
+                Err(e) if is_late(&e) => {}
+                done => return done,
+            }
         }
-        self.stream.set_read_timeout(Some(left))?;
-        self.stream.read(into)
+    }
+}
+
+/// Sends an answer, unless that takes too long.
+struct Sender<'a> {
+    stream: &'a TcpStream,
+    start: Instant,
+    /// When something was last taken, and how much it is by now.
+    moved: Instant,
+    sent: u64,
+}
+
+impl Write for Sender<'_> {
+    fn write(&mut self, what: &[u8]) -> io::Result<usize> {
+        loop {
+            let time = self.start.elapsed();
+            if is_crowded() && time > PATIENCE && self.sent / time.as_secs() < SLOWEST {
+                return Err(io::ErrorKind::TimedOut.into());
+            }
+            match self.stream.write(what) {
+                Err(e) if is_late(&e) && !cfg!(windows) && self.moved.elapsed() < SEND => {}
+                Err(e) => return Err(e),
+                Ok(count) => {
+                    self.moved = Instant::now();
+                    self.sent += count as u64;
+                    return Ok(count);
+                }
+            }
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }
 
@@ -860,13 +1098,15 @@ fn read_line(from: &mut impl BufRead, left: &mut usize) -> Result<Vec<u8>, Troub
 }
 
 impl Site<'_> {
-    fn read_head(&self, from: &mut impl BufRead) -> Result<(Request, Size), Trouble> {
+    /// `only_head` becomes true if nothing may follow the start of the answer.
+    fn read_head(&self, from: &mut impl BufRead, only_head: &mut bool) -> Result<(Request, Size), Trouble> {
         let bad = |why: &str| refuse(400, why);
         let mut left = BIGGEST_HEAD;
         let mut first = read_line(from, &mut left)?;
         if first.is_empty() {
             first = read_line(from, &mut left)?;
         }
+        *only_head = first.starts_with(b"HEAD ");
         let first = String::from_utf8(first).ok().filter(|line| line.is_ascii()).ok_or_else(|| bad("this is not a request"))?;
         let mut words = first.split(' ');
         let (Some(method), Some(target), Some(version), None) = (words.next(), words.next(), words.next(), words.next()) else {
@@ -931,7 +1171,7 @@ impl Site<'_> {
         let closes = all(&headers, "connection").flat_map(|line| line.split(',')).any(|word| word.trim().eq_ignore_ascii_case("close"));
         let (method, path, query) = (method.into(), path.into(), query.into());
         drop(hosts);
-        Ok((Request { method, path, query, headers, can_stay: !is_old && !closes }, size))
+        Ok((Request { method, path, query, headers, is_old, can_stay: !is_old && !closes }, size))
     }
 }
 
@@ -967,7 +1207,8 @@ fn is_this_computer(host: &str) -> bool {
         Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) => name,
         _ => host,
     };
-    name.eq_ignore_ascii_case("localhost") || name == "127.0.0.1" || name == "[::1]"
+    let is_own = name.parse::<std::net::Ipv4Addr>().is_ok_and(|ip| ip.is_loopback());
+    name.eq_ignore_ascii_case("localhost") || is_own || name == "[::1]"
 }
 
 /// Whether a page of another site makes the browser send this. It would come
@@ -1014,7 +1255,9 @@ fn read_body(from: &mut impl BufRead, size: &Size) -> Result<Vec<u8>, Trouble> {
             return Err(too_big());
         }
         exactly(from, count)?;
-        if !read_line(from, &mut 2)?.is_empty() {
+        let mut end = [0; 2];
+        from.read_exact(&mut end)?;
+        if end != *b"\r\n" {
             return Err(bad());
         }
     }
@@ -1045,13 +1288,22 @@ enum Given<'a> {
     Unknown,
 }
 
-/// a=1&b=2
-fn read_form(text: &str, what: &str) -> Result<Vec<(String, String)>, Trouble> {
+/// a=1&b=2, without the names that the page does not know.
+fn read_form(text: &str, page: &Kind, what: &str) -> Result<Vec<(String, String)>, Trouble> {
     let plain = |part: &str| String::from_utf8(http::unescape(&part.replace('+', " "))).map_err(|_| refuse(400, format!("{what} is not proper text")));
-    text.split('&').filter(|pair| !pair.is_empty()).map(|pair| {
+    let mut found = Vec::new();
+    for pair in text.split('&').filter(|pair| !pair.is_empty()) {
         let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
-        Ok((plain(name)?, plain(value)?))
-    }).collect()
+        let name = if name.contains(['%', '+']) { Cow::from(plain(name)?) } else { name.into() };
+        if !(0..page.fields).any(|i| unsafe { page.field(i) }.0 == name) {
+            continue;
+        }
+        if found.len() == MOST_FIELDS {
+            return Err(refuse(413, format!("{what} has too many fields")));
+        }
+        found.push((name.into_owned(), plain(value)?));
+    }
+    Ok(found)
 }
 
 /// A form that files can be sent with.
@@ -1100,7 +1352,7 @@ fn setting(from: &str, wanted: &str) -> Option<String> {
 }
 
 impl<'a> Given<'a> {
-    fn read(body: &'a [u8], headers: &Headers) -> Result<Given<'a>, Trouble> {
+    fn read(body: &'a [u8], headers: &Headers, page: &Kind) -> Result<Given<'a>, Trouble> {
         if body.is_empty() {
             return Ok(Given::Form(Vec::new()));
         }
@@ -1116,7 +1368,7 @@ impl<'a> Given<'a> {
         }
         match plain.as_str() {
             "multipart/form-data" => read_parts(body, kind).map(Given::Form),
-            _ if is_form => read_form(&String::from_utf8_lossy(body), "the form").map(Given::Form),
+            _ if is_form => read_form(&String::from_utf8_lossy(body), page, "the form").map(Given::Form),
             _ => Ok(Given::Unknown),
         }
     }
@@ -1182,8 +1434,8 @@ impl Route<'_> {
         if from_address.iter().all(Option::is_some) {
             return Ok(self.group(from_address));
         }
-        let query = Given::Form(read_form(&request.query, "the address")?);
-        let body = Given::read(body, &request.headers)?;
+        let query = Given::Form(read_form(&request.query, kind, "the address")?);
+        let body = Given::read(body, &request.headers, kind)?;
         let mut found = Vec::new();
         for (i, known) in from_address.into_iter().enumerate() {
             let (name, of) = unsafe { kind.field(i) };
@@ -1255,9 +1507,9 @@ impl Route<'_> {
         unsafe { values::free(group, kind) };
         let after = pool::counts();
         if pool::is_checked() && after.0 - before.0 != after.1 - before.1 {
-            eprintln!("memory: {} {}: {} made, {} freed", visit.method, visit.path, after.0 - before.0, after.1 - before.1);
+            complain(&format!("memory: {} {}: {} made, {} freed", visit.method, visit.path, after.0 - before.0, after.1 - before.1));
         }
-        let more = visit.more.into_inner().unwrap_or_else(PoisonError::into_inner);
+        let mut more = visit.more.into_inner().unwrap_or_else(PoisonError::into_inner);
         match made {
             Ok(made) => {
                 let mut reply = Reply::text(more.status.unwrap_or(200), if self.result == Form::Html && is_browser { whole_page(made) } else { made });
@@ -1268,7 +1520,15 @@ impl Route<'_> {
                 (reply, more)
             }
             Err(failure) => match failure.end {
-                End::Stop(reply) => (*reply, more),
+                End::Stop(mut reply) => {
+                    match reply.body {
+                        // The status of a file is what the page said it is.
+                        Body::File(..) if reply.status == 200 => reply.status = more.status.unwrap_or(200),
+                        // What kind of text the page gives back says nothing about this one.
+                        _ => more.headers.retain(|(name, _)| !name.eq_ignore_ascii_case("content-type")),
+                    }
+                    (*reply, more)
+                }
                 // The reason is for whoever runs the site.
                 _ => (Reply::text(500, "Something went wrong here."), More::default()),
             },
@@ -1298,11 +1558,11 @@ struct Outcome {
 
 impl Site<'_> {
     /// Read one request and work out what to say.
-    fn answer(&self, wire: &mut BufReader<Wire>) -> Result<Outcome, Trouble> {
-        wire.get_mut().until = Instant::now() + HEAD;
-        let (request, size) = self.read_head(wire)?;
+    fn answer(&self, wire: &mut BufReader<Wire>, only_head: &mut bool) -> Result<Outcome, Trouble> {
+        wire.get_mut().wait(HEAD);
+        let (request, size) = self.read_head(wire, only_head)?;
         let has_body = !matches!(size, Size::Known(0));
-        let only_head = request.method == "HEAD";
+        let only_head = *only_head;
         let can_stay = request.can_stay && open_connections() < MOST_CONNECTIONS / 2;
         // What was not read is in the way of the next request.
         let early = |reply: Reply| Ok(Outcome { reply, more: More::default(), only_head, can_stay: can_stay && !has_body });
@@ -1328,10 +1588,10 @@ impl Site<'_> {
                 return early(Reply::text(404, words(404)));
             }
         };
-        if has_body && http::find(&request.headers, "expect").is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
+        if has_body && !request.is_old && http::find(&request.headers, "expect").is_some_and(|e| e.eq_ignore_ascii_case("100-continue")) {
             wire.get_mut().stream.write_all(b"HTTP/1.1 100 Continue\r\n\r\n")?;
         }
-        wire.get_mut().until = Instant::now() + BODY;
+        wire.get_mut().wait(BODY);
         let body = read_body(wire, &size)?;
         let (reply, more) = match route.inputs(&parts, &request, &body) {
             Ok(inputs) => route.open(request, body, &inputs),
@@ -1344,18 +1604,19 @@ impl Site<'_> {
     /// Answer someone until they hang up.
     fn talk(&self, stream: TcpStream) {
         let _ = stream.set_nodelay(true);
-        let _ = stream.set_write_timeout(Some(SEND));
-        let mut wire = BufReader::new(Wire { stream, until: Instant::now() });
+        let _ = stream.set_write_timeout(Some(SEND.min(TICK)));
+        let mut wire = BufReader::new(Wire { stream, since: Instant::now(), most: IDLE });
         loop {
             // Others may be waiting for this place.
-            wire.get_mut().until = Instant::now() + if open_connections() > MOST_CONNECTIONS / 2 { IDLE / 4 } else { IDLE };
+            wire.get_mut().wait(if open_connections() > MOST_CONNECTIONS / 2 { IDLE / 4 } else { IDLE });
             if wire.fill_buf().is_ok_and(<[u8]>::is_empty) || wire.buffer().is_empty() {
                 return;
             }
-            let outcome = match self.answer(&mut wire) {
+            let mut only_head = false;
+            let outcome = match self.answer(&mut wire, &mut only_head) {
                 Ok(outcome) => outcome,
                 Err(Trouble::Gone) => return,
-                Err(Trouble::Refused(reply)) => Outcome { reply, more: More::default(), only_head: false, can_stay: false },
+                Err(Trouble::Refused(reply)) => Outcome { reply, more: More::default(), only_head, can_stay: false },
             };
             let can_stay = outcome.can_stay;
             if send(&wire.get_ref().stream, outcome).is_err() {
@@ -1374,12 +1635,14 @@ fn hang_up(mut wire: BufReader<Wire>) {
     if wire.get_ref().stream.shutdown(Shutdown::Write).is_err() {
         return;
     }
-    wire.get_mut().until = Instant::now() + Duration::from_secs(3);
+    wire.get_mut().wait(Duration::from_secs(3));
     let mut room = [0; 16 * 1024];
     while wire.get_mut().read(&mut room).is_ok_and(|got| got > 0) {}
 }
 
-fn send(mut to: &TcpStream, outcome: Outcome) -> io::Result<()> {
+fn send(stream: &TcpStream, outcome: Outcome) -> io::Result<()> {
+    let now = Instant::now();
+    let mut to = Sender { stream, start: now, moved: now, sent: 0 };
     let Outcome { reply, more, only_head, can_stay } = outcome;
     let mut head = format!("HTTP/1.1 {} {}\r\n", reply.status, words(reply.status));
     let mut add = |name: &str, value: &str| {
@@ -1420,7 +1683,7 @@ fn send(mut to: &TcpStream, outcome: Outcome) -> io::Result<()> {
         Body::File(mut file, start, count) => {
             to.write_all(&message)?;
             file.seek(SeekFrom::Start(start))?;
-            let sent = io::copy(&mut file.take(count), &mut to)?;
+            let sent = io::copy(&mut BufReader::with_capacity(64 * 1024, file.take(count)), &mut to)?;
             if sent < count { Err(io::ErrorKind::UnexpectedEof.into()) } else { Ok(()) }
         }
     }
@@ -1434,6 +1697,45 @@ static OPEN: AtomicUsize = AtomicUsize::new(0);
 
 fn open_connections() -> usize {
     OPEN.load(Ordering::Relaxed)
+}
+
+/// How many doors have someone in front of them for whom there is no place.
+static WAITING: AtomicUsize = AtomicUsize::new(0);
+
+fn is_crowded() -> bool {
+    WAITING.load(Ordering::Relaxed) > 0
+}
+
+/// Where this program serves, or 0.
+static PORT: AtomicU16 = AtomicU16::new(0);
+/// How many pages of this site its own pages wait for.
+static OWN: AtomicUsize = AtomicUsize::new(0);
+
+/// A page waits for another page of the same site until this is dropped.
+pub struct Inwards(());
+
+/// To be called when something was connected to. If that is this same site,
+/// the other page gets a place of its own and can use the same files, or both
+/// would wait for each other.
+pub fn is_inwards(to: &TcpStream) -> Result<Option<Inwards>, String> {
+    let port = PORT.load(Ordering::Relaxed);
+    let ends = (to.local_addr(), to.peer_addr());
+    let is_own = matches!(ends, (Ok(from), Ok(to)) if port != 0 && to.port() == port && from.ip() == to.ip());
+    let Some(visit) = current().filter(|_| is_own) else { return Ok(None) };
+    if OWN.fetch_add(1, Ordering::Relaxed) >= MOST_CONNECTIONS {
+        OWN.fetch_sub(1, Ordering::Relaxed);
+        return Err("this site already waits for too many of its own pages".into());
+    }
+    visit.turn.inspect(|turn| GATE.let_go(*turn));
+    drop(lock(&CONNECTIONS));
+    ONE_LEFT.notify_all();
+    Ok(Some(Inwards(())))
+}
+
+impl Drop for Inwards {
+    fn drop(&mut self) {
+        OWN.fetch_sub(1, Ordering::Relaxed);
+    }
 }
 
 /// Serve on this port, for this computer only.
@@ -1453,12 +1755,15 @@ pub unsafe extern "C" fn rt_web_at(pages: &Agent, place: *const Str, line: i64) 
         rt_web_port(pages, port.into(), line);
     }
     let Ok(at) = place.parse::<SocketAddr>() else {
+        if place.bytes().all(|b| b.is_ascii_digit()) && !place.is_empty() {
+            fail(line, format!("write the port without quotes, like serve on {place}"));
+        }
         fail(line, format!("{place:?} is not an address to serve on; write it like \"0.0.0.0:8080\""))
     };
     let door = or_fail(TcpListener::bind(at).map_err(|e| not_free(&e, at.port())), line);
     let at = door.local_addr().unwrap_or(at);
     let shown = if at.ip().is_unspecified() { format!("http://localhost:{} (open to other computers too)", at.port()) } else { format!("http://{at}") };
-    serve(&Site::new(pages, false), vec![door], &shown)
+    serve(&Site::new(pages, at.ip().is_loopback()), vec![door], &shown)
 }
 
 /// Browsers go to either of the two addresses that "localhost" has.
@@ -1496,6 +1801,8 @@ fn serve(site: &Site, doors: Vec<TcpListener>, shown: &str) -> ! {
     let mut out = io::stdout();
     let _ = writeln!(out, "{shown}").and_then(|()| out.flush());
     start::ignore_hang_ups();
+    start::allow_many_files();
+    PORT.store(doors[0].local_addr().map_or(0, |at| at.port()), Ordering::Relaxed);
     std::thread::scope(|scope| {
         for door in &doors {
             scope.spawn(move || loop {
@@ -1505,8 +1812,13 @@ fn serve(site: &Site, doors: Vec<TcpListener>, shown: &str) -> ! {
                     continue;
                 };
                 let mut count = lock(&CONNECTIONS);
-                while *count >= MOST_CONNECTIONS {
-                    count = ONE_LEFT.wait(count).unwrap_or_else(PoisonError::into_inner);
+                let is_full = |count: usize| count >= MOST_CONNECTIONS + OWN.load(Ordering::Relaxed);
+                if is_full(*count) {
+                    WAITING.fetch_add(1, Ordering::Relaxed);
+                    while is_full(*count) {
+                        count = ONE_LEFT.wait(count).unwrap_or_else(PoisonError::into_inner);
+                    }
+                    WAITING.fetch_sub(1, Ordering::Relaxed);
                 }
                 *count += 1;
                 OPEN.store(*count, Ordering::Relaxed);

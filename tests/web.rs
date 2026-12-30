@@ -633,7 +633,8 @@ fn an_address_that_is_taken() {
     let (status, err) = serve(&port.to_string());
     assert!(status == Some(1) && err.contains(&format!("can't serve on port {port}: another program is using it")), "{err}");
     assert!(serve("99999").1.contains("99999 is not a port; use a number from 1 to 65535"));
-    for wrong in ["nowhere", "example.com:80", "8080", ""] {
+    assert!(serve("\"8080\"").1.contains("write the port without quotes, like serve on 8080"));
+    for wrong in ["nowhere", "example.com:80", ""] {
         let err = serve(&format!("{wrong:?}")).1;
         assert!(err.contains(&format!("{wrong:?} is not an address to serve on; write it like \"0.0.0.0:8080\"")), "{err}");
     }

@@ -338,7 +338,7 @@ impl Parser {
         loop {
             let (line, col) = self.here();
             if let Tok::Str(name) = self.peek() {
-                let name = name.trim_end_matches(".rit");
+                let name = name.trim_end_matches(".rita").trim_end_matches(".rit");
                 return self.fail(format!("leave out the quotes, like import {name}")).short(format!("import {name}"));
             }
             found.push(Named { name: self.name("the name of a file")?, line, col });

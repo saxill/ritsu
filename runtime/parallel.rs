@@ -78,6 +78,8 @@ struct State {
     results: Vec<Option<Result<*mut u64, Failure>>>,
     /// What was printed by pieces that are done, until it is their turn.
     said: Vec<Option<Vec<u8>>>,
+    /// What each piece says about the page it is for.
+    changes: Vec<Vec<web::Change>>,
     /// What was shown so far, for an inner team.
     shown: Vec<u8>,
     /// What the helpers made and freed.
@@ -95,6 +97,7 @@ struct Voice<'a> {
     team: &'a Team<'a>,
     piece: usize,
     said: Vec<u8>,
+    changes: Vec<web::Change>,
 }
 
 thread_local! {
@@ -113,6 +116,18 @@ pub fn is_piece() -> bool {
 pub fn say(what: std::fmt::Arguments) {
     if let Some(voice) = unsafe { VOICE.get().as_mut() } {
         let _ = voice.said.write_fmt(what);
+    }
+}
+
+/// Keep what a piece of work says about the page. Gives it back if this
+/// thread is not busy with one.
+pub fn keep(change: web::Change) -> Option<web::Change> {
+    match unsafe { VOICE.get().as_mut() } {
+        Some(voice) => {
+            voice.changes.push(change);
+            None
+        }
+        None => Some(change),
     }
 }
 
@@ -155,16 +170,18 @@ impl<'a> Team<'a> {
                 return;
             }
             numbers::use_row(self.random, piece as u64);
-            let mut voice = Voice { team: self, piece, said: Vec::new() };
+            let mut voice = Voice { team: self, piece, said: Vec::new(), changes: Vec::new() };
             let outside = VOICE.replace((&raw mut voice).cast());
             let result = (self.work)(piece);
             VOICE.set(outside);
-            self.done(piece, std::mem::take(&mut voice.said), result);
+            self.done(piece, voice, result);
         }
     }
 
-    fn done(&self, piece: usize, said: Vec<u8>, result: Result<*mut u64, Failure>) {
+    fn done(&self, piece: usize, voice: Voice, result: Result<*mut u64, Failure>) {
+        let Voice { said, changes, .. } = voice;
         let mut state = self.state();
+        state.changes[piece] = changes;
         if result.is_err() {
             self.failed.fetch_min(piece, Ordering::Relaxed);
         }
@@ -209,6 +226,7 @@ fn run_all(count: usize, work: &Work) -> Result<Vec<*mut u64>, Failure> {
     let mut state = State::default();
     state.results.resize_with(count, || None);
     state.said.resize_with(count, || None);
+    state.changes.resize_with(count, Vec::new);
     let team = Team {
         count,
         work,
@@ -221,7 +239,7 @@ fn run_all(count: usize, work: &Work) -> Result<Vec<*mut u64>, Failure> {
         random,
         visit: web::visit(),
     };
-    let mut resting = None;
+    let mut helped = None;
     let most = std::thread::available_parallelism().map_or(1, |n| n.get()).max(LEAST_THREADS);
     std::thread::scope(|scope| {
         for _ in 1..count.min(most) {
@@ -240,16 +258,17 @@ fn run_all(count: usize, work: &Work) -> Result<Vec<*mut u64>, Failure> {
             }
         }
         team.help();
-        // The helpers may have to wait for other pages of the same site.
-        resting = Some(web::rest());
+        helped = Some(web::wait_for_helpers());
     });
-    drop(resting);
+    drop(helped);
     numbers::go_on(row);
     let mut state = team.state.into_inner().unwrap_or_else(PoisonError::into_inner);
     pool::finished(state.counts);
     for ring in &state.rings {
         unsafe { pool::take_over(ring.0.get()) };
     }
+    let last = team.failed.into_inner();
+    state.changes.into_iter().take(last.saturating_add(1)).flatten().for_each(web::change);
     if team.is_inner {
         let shown = std::mem::take(&mut state.shown);
         say(format_args!("{}", String::from_utf8_lossy(&shown)));

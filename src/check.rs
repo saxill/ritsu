@@ -2551,6 +2551,7 @@ impl<'a> Checker<'a> {
             (Type::Str, "upper") => (0, Type::Str, "rt_str_upper", false),
             (Type::Str, "lower") => (0, Type::Str, "rt_str_lower", false),
             (Type::Str, "trim") => (0, Type::Str, "rt_str_trim", false),
+            (Type::Str, "visible") => (0, Type::Str, "rt_str_visible", false),
             (Type::Str, "lines") => (0, texts, "rt_str_lines", false),
             (Type::Str, "is_digit") => (0, Type::Bool, "rt_str_is_digit", false),
             (Type::Str, "is_letter") => (0, Type::Bool, "rt_str_is_letter", false),
@@ -2570,7 +2571,7 @@ impl<'a> Checker<'a> {
                 let has: &[&str] = match ty {
                     Type::Str => &[
                         "upper", "lower", "trim", "split", "lines", "replace", "starts_with", "ends_with", "find", "count", "is_digit", "is_letter",
-                        "is_space",
+                        "is_space", "visible",
                     ],
                     Type::List(_) => &["add", "insert", "pop", "join", "find", "count"],
                     _ => &[],

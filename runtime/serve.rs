@@ -95,10 +95,10 @@ impl Server<'_> {
     fn explain(&self) {
         let (path, before) = place();
         let path = std::path::absolute(&path).unwrap_or(path);
-        eprintln!("{} offers its tools to AI apps, and is waiting for one to say something.", self.name);
-        eprintln!("The app has to start it. In Claude Code, for example:");
-        eprintln!("  claude mcp add {} -- {before}\"{}\"", self.name.replace(' ', "-"), path.display());
-        eprintln!("Press Ctrl+C to stop.");
+        crate::complain(&format!("{} offers its tools to AI apps, and is waiting for one to say something.", self.name));
+        crate::complain("The app has to start it. In Claude Code, for example:");
+        crate::complain(&format!("  claude mcp add {} -- {before}\"{}\"", self.name.replace(' ', "-"), path.display()));
+        crate::complain("Press Ctrl+C to stop.");
     }
 
     fn info(&self) -> String {

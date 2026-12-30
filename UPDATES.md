@@ -2,6 +2,30 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2026-12-30: Token saving measured: 8%, short of the 30% aim
+
+Ten programs, each in Python and in the short syntax, both printing the same output. A tester who only had Ritsu's guide wrote them. Tokens as counted by `claude-opus-5-6`:
+
+- All ten: Python 2,979, Ritsu 2,736, which is **8.2% fewer**. Without blank lines it is the same.
+- One by one: from 23.3% fewer to 63% more. The worst is a word count, where Ritsu has no ready-made counter or `strip`.
+- The short syntax has 20% fewer characters than the Python, so characters are no guide to tokens.
+- Ritsu should not be advertised as saving tokens. The test programs and the counting script are not in the repository yet.
+
+## 2026-12-30: A short syntax for AI agents
+
+```
+half n:int -> int
+ if n%2==1: fail f"{n} is odd"
+ n//2
+```
+
+- **Two syntaxes, one language.** `.rit` files are for people, `.rita` files are a shorter form for AI agents. `ritsu run`, `test` and `build` take both.
+- **`ritsu translate app.rita`** prints the long form, and `ritsu translate app.rit` the short one. `-o file` writes it. It is checked each time: the result must read back as the same program.
+- A file may `import` one written in the other syntax. If both forms of a file are there and differ, you are told.
+- What could be read two ways is refused with a message, such as `print x -1`.
+- **`ritsu guide --short`** is one page on the short syntax, for agents. `ritsu guide --skill` holds both pages.
+- Fixed: a test called what a function is called, such as `test "add":` beside `func add`, stopped the build.
+
 ## 2026-12-30: Web pages, and agents that remember
 
 ```

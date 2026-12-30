@@ -605,5 +605,7 @@ func page(title is str, rows is list[html]) -> html:
     return h"<h1>{title}</h1><ul>{rows}</ul>"
 func raw(text is str) -> html:
     return html(text)
-=> 1
-!! line 2: write "import parts", and use what is in it as parts.name
+=> 0
+<h1>T</h1><ul><li>a&lt;b</li><li>c</li></ul>
+<hr>
+<li>z</li><br>

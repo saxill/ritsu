@@ -68,6 +68,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_str_upper", &[I], Some(I)),
     ("rt_str_lower", &[I], Some(I)),
     ("rt_str_trim", &[I], Some(I)),
+    ("rt_str_visible", &[I], Some(I)),
     ("rt_str_split", &[I, I, I], Some(I)),
     ("rt_str_replace", &[I, I, I], Some(I)),
     ("rt_str_starts_with", &[I, I], Some(B)),
@@ -176,6 +177,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_file_append", &[I, I, I], None),
     ("rt_file_exists", &[I], Some(B)),
     ("rt_file_list", &[I, I], Some(I)),
+    ("rt_file_real", &[I, I], Some(I)),
     ("rt_file_delete", &[I, I], None),
     ("rt_file_make_folder", &[I, I], None),
     ("rt_serving", &[], None),
@@ -248,10 +250,11 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
     }
 
     let mut funcs = Vec::new();
-    for f in &program.funcs {
+    for (i, f) in program.funcs.iter().enumerate() {
         let inputs: Vec<_> = f.locals[..f.params].iter().map(machine_type).collect();
         let sig = signature(&module, &inputs, f.returns.as_ref().map(machine_type));
-        let symbol = format!("rit_{}", f.name);
+        // Numbered, because a test may be called what a function is called.
+        let symbol = format!("rit_{i}_{}", f.name);
         let id = module.declare_function(&symbol, Linkage::Local, &sig).map_err(|e| e.to_string())?;
         funcs.push((id, sig));
     }

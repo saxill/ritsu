@@ -89,19 +89,27 @@ fn or_fail<T>(result: Result<T, String>, line: i64) -> T {
     }
 }
 
+/// Tell whoever runs the program. If nobody is there any more to read this, the
+/// program goes on all the same.
+fn complain(what: &str) {
+    let _ = std::io::Write::write_all(&mut std::io::stderr(), format!("{what}\n").as_bytes());
+}
+
 /// "ritsu run" says where the source is, so that the line can be shown too, or
 /// that an agent is reading.
 fn explain(line: i64, what: &str) {
     flush();
+    // Some of it can come from a visitor or an AI model.
+    let what = values::visible(what);
     let page = web::opened();
     if for_agent() {
         let page = page.map_or(String::new(), |page| page + " ");
-        eprintln!("{page}{} {what}", place(line));
+        complain(&format!("{page}{} {what}", place(line)));
     } else {
         let page = page.map_or(String::new(), |page| page + ", ");
         // All at once, because two pages can fail at the same time.
         let source = source_line(line).map_or(String::new(), |text| format!("\n  {text}"));
-        eprintln!("{page}{}: {what}{source}", place(line));
+        complain(&format!("{page}{}: {what}{source}", place(line)));
     }
 }
 
@@ -130,8 +138,8 @@ fn place(line: i64) -> String {
     match (file_and_line(line), for_agent()) {
         ((None, line), true) => format!("{line}"),
         ((None, line), false) => format!("line {line}"),
-        ((Some(file), line), true) => format!("{file}.rit:{line}"),
-        ((Some(file), line), false) => format!("{file}.rit, line {line}"),
+        ((Some(file), line), true) => format!("{file}:{line}"),
+        ((Some(file), line), false) => format!("{file}, line {line}"),
     }
 }
 
@@ -139,7 +147,7 @@ fn source_line(line: i64) -> Option<String> {
     let mut path = std::path::PathBuf::from(std::env::var_os("RITSU_SOURCE")?);
     let (file, line) = file_and_line(line);
     if let Some(file) = file {
-        path.set_file_name(format!("{file}.rit"));
+        path.set_file_name(file);
     }
     let source = std::fs::read_to_string(path).ok()?;
     source.lines().nth(line.checked_sub(1)?).map(str::to_string)

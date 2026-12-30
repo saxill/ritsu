@@ -87,7 +87,8 @@ Decisions I made (change any of them):
 - **Running things at once:** a `parallel:` block, each line on its own thread, and `parallel for`, whose rounds can only add to what is outside. That is checked before the program runs, so there are no races and the result is always the same.
 - **Guide inside the compiler:** `ritsu guide` prints a one-page reference for people and AI models, plus a skill file for coding agents. It works offline.
 - **Tests in the language:** `test "name":` blocks, run by `ritsu test`.
-- **One syntax, two error styles:** there is one way to write code. Errors read in full for people, and `--agent` prints a short form that costs a model fewer tokens. Both come from the same error, so they cannot disagree.
+- **Two syntaxes, one language:** `.rit` is for people and reads in full. `.rita` is for AI agents and costs fewer tokens: it leaves out `func`, `return` on a last line, most brackets, commas and quotes. Both are read into the same tree, and the compiler works from the long form made out of it, so the two cannot mean different things. `ritsu translate` goes either way and checks that what it wrote reads back as the same program. What could be read two ways is refused.
+- **Two error styles:** errors read in full for people, and `--agent` prints a short form that costs a model fewer tokens. Both come from the same error, so they cannot disagree.
 
 ```
 line 4: "totl" doesn't exist. Did you mean "total"?
@@ -108,6 +109,7 @@ Each step ends with something you can run.
 5. `tool`, `serve` and `agent`, with `ritsu guide`. **Done.**
 6. `parallel`, dictionaries, `try`, files, tests, `import`, and speed measurements against Rust and Python. **Done.**
 7. Web pages, and conversations with agents. **Done.**
+8. A short syntax for agents, and translation between the two. **Done.**
 
 Possible next steps: an editor plugin, databases, keeping small values inside others instead of apart (faster), opening pages in tests, tool servers that are reached over the web.
 
