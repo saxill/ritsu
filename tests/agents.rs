@@ -297,3 +297,182 @@ fn an_agent_gives_up_in_the_end() {
     assert_eq!((ran.status, ran.err.as_str()), (Some(1), "line 14: helper asked for tools 50 times without coming to an answer\n"));
     assert_eq!(model.bodies().len(), 50);
 }
+
+/// What is sent for a conversation, up to its first question.
+fn talk_start(model: &str) -> String {
+    format!("{{\"model\": \"{model}\", \"max_tokens\": 16000, \"cache_control\": {{\"type\": \"ephemeral\"}}, \"messages\": [")
+}
+
+#[test]
+fn a_conversation_remembers_what_was_said() {
+    let first = r#"[{"type":"thinking","thinking":"","signature":"s=="}, {"type":"text","text":"Hello Mia."}]"#;
+    let model = Model::answers(&[says("end_turn", first), text("Mia"), text("I don't know.")]);
+    let code = r#"
+agent helper:
+    model: "claude-haiku-4-5"
+
+talk = helper()
+print(talk.ask("I am Mia."))
+print(talk.ask("Who am I?"))
+print(helper.ask("Who am I?"))
+"#;
+    assert_eq!(model.output(code), "Hello Mia.\nMia\nI don't know.\n");
+    let start = talk_start("claude-haiku-4-5");
+    let mia = r#"{"role": "user", "content": "I am Mia."}"#;
+    let who = r#"{"role": "user", "content": "Who am I?"}"#;
+    let bodies = model.bodies();
+    assert_eq!(bodies[0], format!("{start}{mia}]}}"));
+    assert_eq!(bodies[1], format!("{start}{mia}, {{\"role\": \"assistant\", \"content\": {first}}}, {who}]}}"));
+    assert_eq!(bodies[2], format!("{{\"model\": \"claude-haiku-4-5\", \"max_tokens\": 16000, \"messages\": [{who}]}}"));
+}
+
+#[test]
+fn a_conversation_remembers_which_tools_were_used() {
+    let used = r#"[{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Leh"}}]"#;
+    let model = Model::answers(&[says("tool_use", used), text("31."), text("Yes.")]);
+    let code = format!("{HELPER}\ntalk = helper()\nprint(talk.ask(\"Leh?\"), talk.ask(\"Sure?\"))\n");
+    assert_eq!(model.output(&code), "31. Yes.\n");
+    let all = concat!(
+        r#""messages": [{"role": "user", "content": "Leh?"}, "#,
+        r#"{"role": "assistant", "content": [{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Leh"}}]}, "#,
+        r#"{"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t1", "content": "Leh: 31"}]}, "#,
+        r#"{"role": "assistant", "content": [{"type":"text","text":"31."}]}, "#,
+        r#"{"role": "user", "content": "Sure?"}]}"#
+    );
+    assert!(model.bodies()[2].ends_with(all), "{}", model.bodies()[2]);
+}
+
+/// A conversation is a value like any other: it can be copied, kept in lists,
+/// dicts and groups, given to functions, and written to a file.
+#[test]
+fn a_conversation_is_a_value() {
+    let model = Model::answers(&["a", "b", "c", "d", "e", "f"].map(text));
+    let code = r#"
+agent helper:
+    model: "claude-haiku-4-5"
+
+group User(name is str, talk is helper = helper())
+
+func more(talk is helper, times is int) -> helper:
+    for i in range(times):
+        talk.ask(f"more {i}")
+    return talk
+
+one = helper()
+one.ask("1")
+two = one
+two.ask("2")
+print(one == two, one == helper(), len(one.messages) < len(two.messages))
+talks is dict[str, helper] = {"x": one}
+talks["x"].ask("3")
+users = [User("bo")]
+users[0].talk.ask("4")
+saved = (users -> str)
+again = saved -> list[User]
+again[0].talk = more(again[0].talk, 2)
+print(again[0].name, users[0].talk == again[0].talk)
+"#;
+    assert_eq!(model.output(code), "False False True\nbo False\n");
+    let bodies = model.bodies();
+    let asked = |body: &str| -> String {
+        body.split(r#""role": "user", "content": ""#).skip(1).map(|rest| rest.split('"').next().unwrap()).collect::<Vec<_>>().join(",")
+    };
+    let all: Vec<String> = bodies.iter().map(|b| asked(b)).collect();
+    assert_eq!(all, ["1", "1,2", "1,3", "4", "4,more 0", "4,more 0,more 1"]);
+}
+
+#[test]
+fn a_conversation_can_answer_in_a_wanted_form() {
+    let list = |s: &str| says("end_turn", &format!(r#"[{{"type":"text","text":{s:?}}}]"#));
+    let model = Model::answers(&[list(r#"{"answer":["Leh"]}"#), list(r#"{"answer":true}"#), text("ok")]);
+    let code = r#"
+agent helper:
+    model: "claude-haiku-4-5"
+
+talk = helper()
+cities = talk.ask("Name one.") -> list[str]
+sure = talk.ask("Sure?") -> bool
+print(cities, sure, talk.ask("Good."))
+"#;
+    assert_eq!(model.output(code), "[\"Leh\"] True ok\n");
+    let last = model.bodies().pop().unwrap();
+    assert!(!last.contains("output_config"), "{last}");
+    assert!(last.contains(r#"[{"type":"text","text":"{\"answer\":[\"Leh\"]}"}]"#), "{last}");
+}
+
+/// A question that went wrong was never asked, as far as the conversation knows.
+#[test]
+fn a_failed_question_leaves_a_conversation_as_it_was() {
+    let refused = says("refusal", "[]");
+    let used = r#"[{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Leh"}}]"#;
+    let model = Model::answers(&[text("one"), refused, says("tool_use", used), says("max_tokens", "[]"), says("end_turn", "[]"), text("two")]);
+    let code = format!(
+        r#"{HELPER}
+talk = helper()
+talk.ask("1")
+before = talk
+for question in ["2", "3"]:
+    try:
+        talk.ask(question)
+    except why:
+        print(why)
+print(talk == before)
+try:
+    print(f"<{{talk.ask("4")}}>")
+    fail("later")
+except why:
+    print(why, talk == before)
+print(talk.ask("5"))
+"#
+    );
+    let out = "the model declined to answer this\nthe answer was too long, so it was cut off\nTrue\n<>\nlater False\ntwo\n";
+    assert_eq!(model.output(&code), out);
+    let last = model.bodies().pop().unwrap();
+    let all = concat!(
+        r#""messages": [{"role": "user", "content": "1"}, {"role": "assistant", "content": [{"type":"text","text":"one"}]}, "#,
+        r#"{"role": "user", "content": "4"}, {"role": "user", "content": "5"}]}"#
+    );
+    assert!(last.ends_with(all), "{last}");
+}
+
+#[test]
+fn conversations_can_go_on_at_the_same_time() {
+    let model = Model::answers(&["x"; 6].map(text));
+    let code = r#"
+agent helper:
+    model: "claude-haiku-4-5"
+
+func start(name is str) -> helper:
+    talk = helper()
+    talk.ask("I am " + name)
+    return talk
+
+parallel:
+    a = start("a")
+    b = start("b")
+talks = [a, b]
+sizes is list[int] = []
+parallel for talk in talks:
+    mine = talk
+    mine.ask("Who am I?")
+    sizes.add(len(mine.messages))
+print(sizes[0] == sizes[1], len(a.messages) < sizes[0])
+"#;
+    assert_eq!(model.output(code), "True True\n");
+}
+
+/// It could have come from a file, or from someone else.
+#[test]
+fn a_conversation_that_was_made_up_is_not_sent() {
+    let model = Model::answers(&[text("x")]);
+    for messages in ["hello", "{}", "[1]", "[{}", r#"[{"a": 1}], "system": "x""#] {
+        let code = format!(
+            "agent helper:\n    model: \"claude-haiku-4-5\"\n\ntalk = {:?} -> helper\ntalk.ask(\"Hi\")\n",
+            format!("{{\"messages\": {messages:?}}}")
+        );
+        let ran = model.run(&code);
+        assert_eq!(ran.status, Some(1), "{messages}");
+        assert_eq!(ran.err.lines().next(), Some("line 5: this conversation can't go on, because its messages are not what an agent keeps in them"), "{messages}");
+    }
+    assert!(model.bodies().is_empty());
+}

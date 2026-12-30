@@ -1324,6 +1324,10 @@ fn is_plain(expr: &Expr) -> bool {
         ExprKind::List(items) => items.iter().all(is_plain),
         ExprKind::Dict(items) => items.iter().all(|(k, v)| is_plain(k) && is_plain(v)),
         ExprKind::Group(items) => items.iter().all(|(_, value)| is_plain(value)),
+        // City("Leh", 4), also from another file. The checker turns down any other call.
+        ExprKind::Call(_, args, None) => args.iter().all(is_plain),
+        ExprKind::Method(file, _, args) => matches!(file.kind, ExprKind::Name(_)) && args.iter().all(is_plain),
+        ExprKind::Given(_, value) => is_plain(value),
         _ => false,
     }
 }

@@ -260,3 +260,64 @@ func f() -> int:
 print(f())
 => 0
 3
+---
+group Place(name is str, high is int = 2)
+group Trip(to is Place = Place("Leh"), via is list[Place] = [Place("Manali", high=1)])
+
+func go(trip is Trip = Trip(), more is Place = Place("Agra", 3)):
+    print(trip, more)
+
+go()
+print("{}" -> Trip)
+=> 0
+Trip(to=Place(name="Leh", high=2), via=[Place(name="Manali", high=1)]) Place(name="Agra", high=3)
+Trip(to=Place(name="Leh", high=2), via=[Place(name="Manali", high=1)])
+---
+func now() -> int:
+    return 5
+
+func go(n is int = now()):
+    print(n)
+
+go()
+=> 1
+!! line 4: what "n" falls back on has to be a plain value, like 0, "" or []
+---
+group Place(name is str)
+
+func go(at is Place = Place(5)):
+    print(at)
+
+go()
+=> 1
+!! line 3: "Place" needs a str for "name", not an int
+---
+group Place(name is str)
+
+x = "a"
+func go(at is Place = Place(x.upper())):
+    print(at)
+
+go()
+=> 1
+!! line 4: what "at" falls back on has to be a plain value, like 0, "" or []
+---
+group Node(name is str = "", next is list[Node] = [Node()])
+
+print(Node("a", []))
+=> 1
+!! line 1: what "next" falls back on is made with itself, so it would never end
+---
+func f(n is int = f()) -> int:
+    return n
+
+print(f())
+=> 1
+!! line 1: what "n" falls back on is made with itself, so it would never end
+---
+group A(b is list[B] = [B()])
+group B(a is list[A] = [A()])
+
+print(A())
+=> 1
+!! line 1: what "b" falls back on is made with itself, so it would never end

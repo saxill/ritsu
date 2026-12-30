@@ -1,0 +1,182 @@
+agent helper:
+    model: "claude-opus-5-6"
+
+talk = helper()
+print(talk.messages == "", talk)
+x is helper = helper()
+print(x == talk, (x -> str), ("{}" -> helper) == x)
+=> 0
+True helper(messages="")
+True {"messages": ""} True
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+helper("Hi")
+=> 1
+!! line 4: a conversation starts empty, like talk = helper(); ask one question with helper.ask("...")
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+print(helper().ask("Hi"))
+=> 1
+!! line 4: this conversation is gone after one question; keep it first, like talk = helper(), or write helper.ask("...")
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+talk = helper()
+talk.chat("Hi")
+=> 1
+!! line 5: a conversation has no "chat"; go on with talk.ask("...")
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+talk = helper()
+print(talk.ask())
+=> 1
+!! line 5: "ask" takes 1 input, not 0
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+talk = helper()
+ages = talk.ask("x") -> dict[str, int]
+=> 1
+!! line 5: an AI can't answer with a dict; ask for a list of groups, like list[(name is str, value is int)]
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+x = [1]
+x.ask("Hi")
+=> 1
+!! line 5: a list[int] has no "ask"; only agents and conversations with them do
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+"a".ask("Hi")
+=> 1
+!! line 4: this changes something nobody keeps; give it a name first
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+print(helper.chat())
+=> 1
+!! line 4: start a conversation with helper(), like: talk = helper()
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+for talk in [helper()]:
+    talk.ask("Hi")
+=> 1
+!! line 5: "talk" is a copy, so changing it would not change the list; use the position, like items[i]
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+func reply(talk is helper, question is str) -> str:
+    return talk.ask(question)
+
+talk = helper()
+try: print(reply(talk, " "))
+except why: print(why)
+=> 0
+an agent needs a key for Claude. Put yours in ANTHROPIC_API_KEY; it is made at https://platform.claude.com
+!! warning, line 5: "reply" goes on with its own copy of "talk", so the conversation outside does not remember this. Give back "talk" too, or ask a copy if this is meant, like aside = talk
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+func say(talk is helper, question is str):
+    print(talk.ask(question))
+    talk.ask("And?")
+
+talk = helper()
+try: say(talk, " ")
+except why: print(why)
+=> 0
+an agent needs a key for Claude. Put yours in ANTHROPIC_API_KEY; it is made at https://platform.claude.com
+!! warning, line 6: "say" changes only its own copy of "talk", and the change is lost. End it with "return talk", and call it like talk = say(talk, ...)
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+func aside(talk is helper) -> str:
+    copy = talk
+    return copy.ask(" ")
+
+func both(talk is helper) -> (answer is str, talk is helper):
+    return (answer = talk.ask(" "), talk = talk)
+
+func old(talk is helper) -> (talk is helper, answer is str):
+    return (talk = talk, answer = talk.ask(" "))
+
+func rounds(talk is helper):
+    for i in range(2):
+        print(talk.ask(" "))
+
+func kept(talk is helper) -> helper:
+    answer = talk.ask(" ")
+    print(answer)
+    return talk
+
+print("ok")
+=> 0
+ok
+!! warning, line 12: "old" goes on with its own copy of "talk", so the conversation outside does not remember this. Give back "talk" too, or ask a copy if this is meant, like aside = talk
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+talk = helper()
+
+func reply(question is str) -> str:
+    return talk.ask(question)
+
+print(reply("Hi"))
+=> 1
+!! line 7: "talk" is outside this function; pass it in as an input
+---
+agent int:
+    model: "claude-opus-5-6"
+=> 1
+!! line 1: "int" is built in; give this agent another name
+---
+agent helper:
+    model: "claude-opus-5-6"
+
+group helper(x is int)
+=> 1
+!! line 1: there are two things called "helper"
+---
+import bots
+
+talk = bots.guide()
+other is bots.guide = bots.guide()
+print(talk == other, talk)
+talks is list[bots.guide] = [bots.fresh()]
+print(len(talks))
+--- bots.rit
+agent guide:
+    model: "claude-opus-5-6"
+
+func fresh() -> guide:
+    return guide()
+=> 0
+True guide(messages="")
+1
+---
+import bots
+
+talk is bots.gude = bots.gude()
+--- bots.rit
+agent guide:
+    model: "claude-opus-5-6"
+=> 1
+!! line 3: there is no "gude" in bots.rit. Did you mean "guide"?

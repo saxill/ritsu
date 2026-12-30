@@ -63,6 +63,8 @@ pub enum ExprKind {
     Rearrange(Box<Expr>, &'static str),
     /// The last item of a list, or what is at a position or key.
     Pop(Box<Expr>, Option<Box<Expr>>),
+    /// Go on with a conversation: where it is kept, what to ask, and the agent.
+    Ask { talk: Box<Expr>, question: Box<Expr>, agent: Box<Expr> },
     /// item, list
     In(Box<Expr>, Box<Expr>),
     /// A runtime function that only reads its inputs. The flag adds the line number.
@@ -273,6 +275,7 @@ impl Expr {
             Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Rearrange(a, _) => vec![a],
             // The position comes first, in case working it out changes the list.
             Pop(a, at) => at.iter().map(|at| &**at).chain([&**a]).collect(),
+            Ask { talk, question, agent } => vec![question, agent, talk],
             Choose(a, b, c) | Get(a, b, c) => vec![a, b, c],
             Mixed(items) => items.iter().map(|(item, _)| item).collect(),
             Best { list, .. } => vec![list],
@@ -290,6 +293,7 @@ impl Expr {
             Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Rearrange(a, _) => vec![a],
             // The position comes first, in case working it out changes the list.
             Pop(a, at) => at.iter_mut().map(|at| &mut **at).chain([&mut **a]).collect(),
+            Ask { talk, question, agent } => vec![question, agent, talk],
             Choose(a, b, c) | Get(a, b, c) => vec![a, b, c],
             Mixed(items) => items.iter_mut().map(|(item, _)| item).collect(),
             Best { list, .. } => vec![list],
@@ -310,10 +314,19 @@ impl Expr {
         }
     }
 
-    /// Takes an item off a list somewhere inside.
+    /// What working this out changes: the list an item is taken off, or the
+    /// conversation that goes on.
+    pub fn changes(&self) -> Option<&Expr> {
+        match &self.kind {
+            ExprKind::Pop(place, _) | ExprKind::Ask { talk: place, .. } => Some(place),
+            _ => None,
+        }
+    }
+
+    /// Changes something somewhere inside, like taking an item off a list.
     pub fn pops(&self) -> bool {
         match &self.kind {
-            ExprKind::Pop(..) => true,
+            ExprKind::Pop(..) | ExprKind::Ask { .. } => true,
             // `parts` asks this too, which would double the work at each level of a[b[c[d]]].
             ExprKind::Index(a, b) => a.pops() || b.pops(),
             _ => self.parts().into_iter().any(Expr::pops),

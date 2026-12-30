@@ -36,19 +36,59 @@ pub unsafe extern "C" fn rt_agent_ask(agent: &Agent, question: *const Str, line:
     new_text(&or_fail(ask(agent, unsafe { text(question) }), line))
 }
 
+/// Go on with a conversation. `before` is its messages so far, and those that
+/// it has now are put in `after`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_agent_go_on(agent: &Agent, question: *const Str, before: *const Str, after: *mut *mut Str, line: i64) -> *mut Str {
+    let (messages, said) = or_fail(go_on(agent, unsafe { text(question) }, unsafe { text(before) }), line);
+    unsafe { *after = new_text(&messages) };
+    drop(messages);
+    new_text(&said)
+}
+
 fn senseless(why: impl std::fmt::Display) -> String {
     format!("Claude's answer makes no sense: {why}")
 }
 
 fn ask(agent: &Agent, question: &str) -> Result<String> {
     let headers = headers(agent)?;
+    talk(agent, &headers, &opening(agent, false), &mut String::new(), question)
+}
+
+/// Gives back all the messages there are now, and the answer.
+fn go_on(agent: &Agent, question: &str, before: &str) -> Result<(String, String)> {
+    let mut messages = earlier(before)?.to_string();
+    let headers = headers(agent)?;
+    let said = talk(agent, &headers, &opening(agent, true), &mut messages, question)?;
+    Ok((format!("[{messages}]"), said))
+}
+
+/// The messages in a conversation without the brackets around them. They can
+/// come from a file or from someone else, so they may be anything.
+fn earlier(messages: &str) -> Result<&str> {
+    if messages.is_empty() {
+        return Ok("");
+    }
+    let known = |message: &Json| message.get("role").is_some() && message.get("content").is_some();
+    let whole = Json::new(messages).ok().filter(|all| all.source().starts_with('[') && all.items().iter().all(known));
+    let inside = whole.and_then(|all| all.source().strip_prefix('[')?.strip_suffix(']'));
+    inside.map(str::trim).ok_or_else(|| "this conversation can't go on, because its messages are not what an agent keeps in them".into())
+}
+
+/// Ask the next question, and add it to the messages with all that comes after it.
+fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, question: &str) -> Result<String> {
     if question.trim().is_empty() {
         return Err("there is nothing to ask; this text is empty".into());
     }
-    let mut talk = opening(agent, question);
+    if !messages.is_empty() {
+        messages.push_str(", ");
+    }
+    messages.push_str("{\"role\": \"user\", \"content\": ");
+    write_text(question, messages);
+    messages.push('}');
     let mut asked_again = false;
     for round in 1..=MOST_ROUNDS {
-        let reply = send(&headers, &format!("{talk}]}}"))?;
+        let reply = send(headers, &format!("{opening}{messages}]}}"))?;
         let reply = Json::new(&reply).map_err(senseless)?;
         let content = reply.get("content");
         let blocks = content.map(Json::items).unwrap_or_default();
@@ -58,10 +98,10 @@ fn ask(agent: &Agent, question: &str) -> Result<String> {
                 let (Some(content), true) = (content, round < MOST_ROUNDS) else { break };
                 // What the model said has to come back exactly as it was.
                 let (said, blocks) = keep(content, blocks);
-                talk.push_str(&format!(", {{\"role\": \"assistant\", \"content\": {said}}}"));
+                add(messages, "assistant", &said);
                 if why == "tool_use" {
                     let results = use_tools(agent, &blocks)?;
-                    talk.push_str(&format!(", {{\"role\": \"user\", \"content\": [{results}]}}"));
+                    add(messages, "user", &format!("[{results}]"));
                 }
             }
             "refusal" => {
@@ -73,10 +113,21 @@ fn ask(agent: &Agent, question: &str) -> Result<String> {
             // Another try can work.
             "schema_enforcement_failed" if !asked_again => asked_again = true,
             "schema_enforcement_failed" => return Err("the model could not give its answer in the wanted form".into()),
-            _ => return answer(agent, &blocks),
+            _ => {
+                let answer = answer(agent, &blocks)?;
+                // Claude does not take back a message with nothing in it.
+                if let (Some(content), false) = (content, blocks.is_empty()) {
+                    add(messages, "assistant", &keep(content, blocks).0);
+                }
+                return Ok(answer);
+            }
         }
     }
     Err(format!("{} asked for tools {MOST_ROUNDS} times without coming to an answer", agent.name()))
+}
+
+fn add(messages: &mut String, role: &str, content: &str) {
+    messages.push_str(&format!(", {{\"role\": \"{role}\", \"content\": {content}}}"));
 }
 
 fn headers(agent: &Agent) -> Result<Headers> {
@@ -99,9 +150,8 @@ fn can_decline(agent: &Agent) -> bool {
     CAN_DECLINE.iter().any(|name| agent.model().starts_with(name))
 }
 
-/// Everything up to and including the question. Only the end is missing, so
-/// that what is said next can be added.
-fn opening(agent: &Agent, question: &str) -> String {
+/// Everything up to the messages, which are added each time.
+fn opening(agent: &Agent, goes_on: bool) -> String {
     let mut out = String::from("{\"model\": ");
     write_text(agent.model(), &mut out);
     out.push_str(&format!(", \"max_tokens\": {LONGEST}"));
@@ -112,8 +162,10 @@ fn opening(agent: &Agent, question: &str) -> String {
     if !agent.tools().is_empty() {
         out.push_str(", \"tools\": ");
         agent.describe_tools("input_schema", &mut out);
-        // The whole talk is sent again after each use of a tool. This makes
-        // the part that was sent before much cheaper.
+    }
+    if goes_on || !agent.tools().is_empty() {
+        // The whole talk is sent again after each use of a tool, and with each
+        // question. This makes the part that was sent before much cheaper.
         out.push_str(", \"cache_control\": {\"type\": \"ephemeral\"}");
     }
     if can_decline(agent) {
@@ -125,9 +177,7 @@ fn opening(agent: &Agent, question: &str) -> String {
         if kind.tag == 5 { describe(kind, true, &mut out) } else { describe_group(&[("answer", kind, true)], true, &mut out) }
         out.push_str("}}");
     }
-    out.push_str(", \"messages\": [{\"role\": \"user\", \"content\": ");
-    write_text(question, &mut out);
-    out.push('}');
+    out.push_str(", \"messages\": [");
     out
 }
 

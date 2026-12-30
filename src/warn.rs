@@ -10,12 +10,23 @@ pub fn warnings(program: &Program) -> Vec<Error> {
     let mut found = Vec::new();
     for (index, f) in program.funcs.iter().enumerate() {
         for slot in 0..f.params {
-            let mut lost = Lost { slot, loops: Vec::new(), sites: Vec::new() };
+            let mut lost = Lost { slot, loops: Vec::new(), sites: Vec::new(), asks: Vec::new() };
             lost.block(&f.body, false, true);
             // A function that gives nothing back and shows nothing can only
             // have been written for its change to be seen.
             if f.returns.is_none() && !effects[index] {
                 lost.sites.extend(changes(f, slot));
+            }
+            if let (Some((line, col)), []) = (lost.asks.into_iter().min(), &lost.sites[..]) {
+                let (func, input) = (&f.name, &f.names[slot]);
+                found.push(Error {
+                    line,
+                    col,
+                    msg: format!(
+                        "\"{func}\" goes on with its own copy of \"{input}\", so the conversation outside does not remember this. Give back \"{input}\" too, or ask a copy if this is meant, like aside = {input}"
+                    ),
+                    short: Some(format!("{func}: {input} forgets this; return {input} too")),
+                });
             }
             if let Some((line, col)) = lost.sites.into_iter().min() {
                 let (func, input) = (&f.name, &f.names[slot]);
@@ -62,6 +73,7 @@ fn effects(program: &Program) -> Vec<bool> {
                         match &e.kind {
                             ExprKind::Call(other, _) => out[index] |= before[*other],
                             ExprKind::Runtime(name, ..) => out[index] |= acts_outside(name),
+                            ExprKind::Ask { .. } => out[index] = true,
                             _ => {}
                         }
                     });
@@ -89,7 +101,7 @@ fn changes(f: &Func, slot: usize) -> Vec<(usize, usize)> {
 fn changed_by(stmt: &Stmt) -> Option<usize> {
     match &stmt.kind {
         StmtKind::Set(place, _) | StmtKind::Add(place, _) | StmtKind::Insert(place, ..) => place.root(),
-        StmtKind::Expr(Expr { kind: ExprKind::Pop(list, _), .. }) => list.root(),
+        StmtKind::Expr(e) => e.changes()?.root(),
         _ => None,
     }
 }
@@ -100,6 +112,8 @@ struct Lost {
     /// Whether it is read after a "break" and after a "continue", for each loop.
     loops: Vec<(bool, bool)>,
     sites: Vec<(usize, usize)>,
+    /// The same for conversations that go on, where the answer is used.
+    asks: Vec<(usize, usize)>,
 }
 
 impl Lost {
@@ -126,6 +140,21 @@ impl Lost {
                 StmtKind::Insert(place, at, value) => after || reads(value) || reads(at) || positions(place, &reads),
                 _ => after,
             };
+        }
+        if stmt.bodies().is_empty() && note {
+            // Whether it is read again once the last question was asked.
+            let read_after = after && !matches!(&stmt.kind, StmtKind::Return(_)) && !matches!(&stmt.kind, StmtKind::Assign(to, _) if *to == slot);
+            let (mut asked, mut again) = (None, read_after);
+            for e in stmt.exprs() {
+                e.visit(&mut |e| match &e.kind {
+                    ExprKind::Ask { talk, .. } if talk.root() == Some(slot) => (asked, again) = (Some(e.line), read_after),
+                    ExprKind::Local { slot: s, .. } if *s == slot => again = true,
+                    _ => {}
+                });
+            }
+            if let (Some(line), false) = (asked, again) {
+                self.asks.push((line, stmt.col));
+            }
         }
         match &stmt.kind {
             StmtKind::Assign(to, value) => (after && *to != slot) || reads(value),
@@ -253,7 +282,7 @@ fn unused(program: &Program, f: &Func, stmt: &Stmt, value: &Expr, tried: bool) -
             let mut acts = tried;
             value.visit(&mut |e| {
                 acts |= match &e.kind {
-                    ExprKind::Call(..) | ExprKind::Pop(..) => true,
+                    ExprKind::Call(..) | ExprKind::Pop(..) | ExprKind::Ask { .. } => true,
                     ExprKind::Runtime(name, ..) => acts_outside(name),
                     _ => false,
                 }

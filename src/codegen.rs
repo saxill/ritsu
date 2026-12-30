@@ -126,6 +126,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_http_request", &[I, I, I, I, B, I], Some(I)),
     ("rt_print_value", &[I, I], None),
     ("rt_agent_ask", &[I, I, I], Some(I)),
+    ("rt_agent_go_on", &[I, I, I, I, I], Some(I)),
     ("rt_int_power", &[I, I, I], Some(I)),
     ("rt_float_power", &[F, F, I], Some(F)),
     ("rt_int_abs", &[I, I], Some(I)),
@@ -1796,6 +1797,22 @@ impl Body<'_, '_, '_> {
                     return Some(Val { word: self.call_runtime("rt_adopt", &[word, kind]).unwrap(), owned });
                 }
                 self.from_word(word, &expr.ty)
+            }
+            ExprKind::Ask { talk, question, agent } => {
+                let asked = self.look(question);
+                let agent = self.look(agent).word;
+                // A conversation is a group with all its messages in one text.
+                let talk_word = self.look(talk).word;
+                let before = self.load(talk_word, 0, &Type::Str);
+                let room = self.builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
+                let after = self.builder.ins().stack_addr(I, room, 0);
+                let line = self.number(line);
+                let said = self.call_runtime("rt_agent_go_on", &[agent, asked.word, before, after, line]).unwrap();
+                self.release(asked, &question.ty);
+                let messages = self.builder.ins().load(types::I64, TRUSTED, after, 0);
+                self.keep(talk.root(), messages, &Type::Str);
+                self.replace(messages, &Type::Str, talk_word);
+                said
             }
             ExprKind::Dict(items) => {
                 let exprs: Vec<&Expr> = items.iter().collect();

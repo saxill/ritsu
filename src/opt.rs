@@ -118,10 +118,8 @@ impl Known {
     /// Anything in this expression that takes items off lists.
     fn after_pops(&mut self, e: &Expr) {
         e.visit(&mut |e| {
-            if let ExprKind::Pop(list, _) = &e.kind {
-                if let Some(root) = list.root() {
-                    self.forget_lengths(|(slot, _)| *slot == root);
-                }
+            if let Some(root) = e.changes().and_then(Expr::root) {
+                self.forget_lengths(|(slot, _)| *slot == root);
             }
         });
     }
@@ -384,10 +382,8 @@ impl Optimizer<'_> {
         // With an item taken off somewhere inside, the parts were worked out at
         // different moments, and what is known now may not fit all of them.
         if e.pops() {
-            if let ExprKind::Pop(list, _) = &e.kind {
-                if let Some(root) = list.root() {
-                    known.forget_lengths(|(slot, _)| *slot == root);
-                }
+            if let Some(root) = e.changes().and_then(Expr::root) {
+                known.forget_lengths(|(slot, _)| *slot == root);
             }
             return;
         }

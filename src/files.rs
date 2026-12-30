@@ -399,13 +399,19 @@ impl Resolver<'_> {
         })
     }
 
+    /// Whether a name in this file can be used as a type. An agent's name is
+    /// the type of a conversation with it.
+    fn is_type(&self, name: &str) -> bool {
+        matches!(self.names[self.index].get(name), Some(What::Record | What::Agent))
+    }
+
     fn type_name(&self, name: &str, line: usize, col: usize) -> Result<String> {
         match name.split_once('.') {
             Some((file, inner)) => match self.inside(file, inner, line, col)? {
-                What::Record => Ok(name.to_string()),
+                What::Record | What::Agent => Ok(name.to_string()),
                 _ => err(line, col, format!("\"{inner}\" in {file}.rit is not a group")),
             },
-            None if self.names[self.index].get(name) == Some(&What::Record) => Ok(format!("{}{name}", self.own)),
+            None if self.is_type(name) => Ok(format!("{}{name}", self.own)),
             None => Ok(name.to_string()),
         }
     }
@@ -413,7 +419,7 @@ impl Resolver<'_> {
     /// Mistakes in these are found by `type_name`, which knows where they are.
     fn ty(&self, ty: &mut Type) {
         match ty {
-            Type::Record(name) if !name.contains('.') && self.names[self.index].get(name) == Some(&What::Record) => {
+            Type::Record(name) if !name.contains('.') && self.is_type(name) => {
                 *name = format!("{}{name}", self.own);
             }
             Type::List(of) => self.ty(of),
@@ -467,7 +473,7 @@ impl Resolver<'_> {
                 match self.file(base) {
                     Some(file) => {
                         let found = match self.inside(&file, name, base.line, base.col) {
-                            Ok(What::Func | What::Record) => Ok(format!("{file}.{name}")),
+                            Ok(What::Func | What::Record | What::Agent) => Ok(format!("{file}.{name}")),
                             Ok(_) => err(line, col, format!("\"{name}\" in {file}.rit is not a function")),
                             Err(e) => Err(e),
                         };
@@ -479,7 +485,7 @@ impl Resolver<'_> {
                 }
             }
             ExprKind::Call(name, args, _) => {
-                if matches!(self.names[self.index].get(name), Some(What::Func | What::Record)) {
+                if matches!(self.names[self.index].get(name), Some(What::Func | What::Record | What::Agent)) {
                     *name = format!("{}{name}", self.own);
                 }
                 args.iter_mut().for_each(|arg| self.expr(arg));
@@ -598,7 +604,7 @@ fn each_change(body: &[Stmt], found: &mut dyn FnMut(&str, bool)) {
         for expr in exprs {
             expr.each(&mut |e| match &e.kind {
                 // These change what they belong to.
-                ExprKind::Method(place, name, _) if matches!(name.as_str(), "add" | "insert" | "pop") => {
+                ExprKind::Method(place, name, _) if matches!(name.as_str(), "add" | "insert" | "pop" | "ask") => {
                     base(place).into_iter().for_each(|name| found(name, false));
                 }
                 _ => {}

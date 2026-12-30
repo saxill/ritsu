@@ -65,6 +65,8 @@ struct Checker<'a> {
     asks: Option<(usize, usize)>,
     /// Lines that have to run right before the one that is being checked.
     before: Vec<typed::Stmt>,
+    /// Where the values are that inputs fall back on, of those being checked now.
+    defaults: Vec<(usize, usize)>,
     /// What each unknown type turned out to be, where it came from, and
     /// whether that was a dict.
     unknowns: Vec<(Option<Type>, usize, usize, bool)>,
@@ -73,6 +75,12 @@ struct Checker<'a> {
     /// Those that functions read from memory: type and value, in the order
     /// they have to be made in.
     constants: Vec<(Type, typed::Expr)>,
+}
+
+/// An agent, by its number, and the conversation that goes on if there is one.
+struct Asked {
+    agent: usize,
+    talk: Option<typed::Expr>,
 }
 
 enum Fixed {
@@ -255,17 +263,17 @@ impl<'a> Checker<'a> {
             if BUILT_IN.contains(&bare(&f.name).as_str()) {
                 return err(f.line, f.col, format!("\"{}\" is built in; give this function another name", f.name));
             }
-            if by_name.insert(f.name.as_str(), i).is_some() || records.contains_key(&f.name) {
+            if by_name.insert(f.name.as_str(), i).is_some() || source.records.iter().any(|r| r.name == f.name) {
                 return err(f.line, f.col, format!("there are two things called \"{}\"", f.name));
             }
         }
         let mut names = HashSet::new();
         for a in &source.agents {
             let name = bare(&a.name);
-            if BUILT_IN.contains(&name.as_str()) || crate::library::MODULES.contains(&name.as_str()) {
+            if is_built_in_type(&name) || BUILT_IN.contains(&name.as_str()) || crate::library::MODULES.contains(&name.as_str()) {
                 return err(a.line, a.col, format!("\"{}\" is built in; give this agent another name", a.name));
             }
-            if !names.insert(&a.name) || by_name.contains_key(a.name.as_str()) || records.contains_key(&a.name) {
+            if !names.insert(&a.name) || by_name.contains_key(a.name.as_str()) || source.records.iter().any(|r| r.name == a.name) {
                 return err(a.line, a.col, format!("there are two things called \"{}\"", a.name));
             }
         }
@@ -293,6 +301,7 @@ impl<'a> Checker<'a> {
             serves: false,
             asks: None,
             before: Vec::new(),
+            defaults: Vec::new(),
             unknowns: Vec::new(),
             fixed: source.constants.iter().map(|_| Fixed::NotYet).collect(),
             constants: Vec::new(),
@@ -300,12 +309,16 @@ impl<'a> Checker<'a> {
     }
 }
 
+fn is_built_in_type(name: &str) -> bool {
+    matches!(name, "int" | "float" | "bool" | "str" | "list" | "dict")
+}
+
 /// Check the types made with "group" and every use of their names.
 fn records(source: &ast::Program) -> Result<typed::Records> {
     let mut records = typed::Records::new();
     for r in &source.records {
         let name = bare(&r.name);
-        if matches!(name.as_str(), "int" | "float" | "bool" | "str" | "list" | "dict") || BUILT_IN.contains(&name.as_str()) {
+        if is_built_in_type(&name) || BUILT_IN.contains(&name.as_str()) {
             return err(r.line, r.col, format!("\"{}\" is built in; give this type another name", r.name));
         }
         let mut seen = HashSet::new();
@@ -315,6 +328,10 @@ fn records(source: &ast::Program) -> Result<typed::Records> {
         if records.insert(r.name.clone(), r.fields.clone()).is_some() {
             return err(r.line, r.col, format!("there are two types called \"{}\"", r.name));
         }
+    }
+    // A conversation with an agent has the agent's name as its type.
+    for a in &source.agents {
+        records.entry(a.name.clone()).or_insert_with(|| vec![("messages".into(), Type::Str)]);
     }
     for (name, line, col) in &source.named_types {
         if !records.contains_key(name) {
@@ -560,12 +577,41 @@ impl<'a> Checker<'a> {
         self.source.agents.iter().position(|a| a.name == *name && !scope.names.contains_key(name))
     }
 
+    /// The agent that this type is a conversation with.
+    fn talks_with(&self, ty: &Type) -> Option<usize> {
+        let Type::Record(name) = ty else { return None };
+        self.source.agents.iter().position(|a| a.name == *name)
+    }
+
+    /// What is asked something: the agent itself, or a conversation with it.
+    fn asked(&mut self, scope: &mut Scope, base: &ast::Expr, method: &str, line: usize, col: usize) -> Result<Option<Asked>> {
+        if let Some(agent) = self.agent(scope, base) {
+            return Ok(Some(Asked { agent, talk: None }));
+        }
+        if method != "ask" || module(scope, base).is_some() {
+            return Ok(None);
+        }
+        if let A::Call(name, ..) = &base.kind {
+            if self.source.agents.iter().any(|a| a.name == *name) {
+                let msg = format!("this conversation is gone after one question; keep it first, like talk = {name}(), or write {name}.ask(\"...\")");
+                return err(line, col, msg).short(format!("{name}().ask -> {name}.ask, or talk = {name}()"));
+            }
+        }
+        let talk = self.place(scope, base)?;
+        let Some(agent) = self.talks_with(&self.resolve(&talk.ty)) else {
+            let ty = self.resolve(&talk.ty);
+            return err(line, col, format!("{} has no \"ask\"; only agents and conversations with them do", ty.a())).short(format!("{} has no ask", ty.name()));
+        };
+        Ok(Some(Asked { agent, talk: Some(talk) }))
+    }
+
     /// helper.ask("..."). If the answer is turned into another type, the model
     /// is told to answer in that form.
+    #[allow(clippy::too_many_arguments)]
     fn ask(
         &mut self,
         scope: &mut Scope,
-        agent: usize,
+        Asked { agent, talk }: Asked,
         method: &str,
         args: &[ast::Expr],
         answer: Option<&Type>,
@@ -575,6 +621,9 @@ impl<'a> Checker<'a> {
         let made = |ty, kind| typed::Expr { ty, line, kind, proof: Proof::default() };
         if method != "ask" {
             let name = &self.source.agents[agent].name;
+            if matches!(method, "start" | "chat" | "talk" | "new" | "conversation" | "session") {
+                return err(line, col, format!("start a conversation with {name}(), like: talk = {name}()")).short(format!("{name}.{method} -> {name}()"));
+            }
             return err(line, col, format!("an agent has no \"{method}\"; ask it something with {name}.ask(\"...\")"))
                 .short(format!("{name}.{method} -> {name}.ask"));
         }
@@ -594,7 +643,10 @@ impl<'a> Checker<'a> {
             }
         }
         let described = made(Type::Int, T::Agent(agent, answer.cloned()));
-        Ok(made(Type::Str, T::Runtime("rt_agent_ask", vec![described, value], true)))
+        Ok(made(Type::Str, match talk {
+            Some(talk) => T::Ask { talk: Box::new(talk), question: Box::new(value), agent: Box::new(described) },
+            None => T::Runtime("rt_agent_ask", vec![described, value], true),
+        }))
     }
 
     fn holds_dict(&self, ty: &Type) -> bool {
@@ -1647,17 +1699,20 @@ impl<'a> Checker<'a> {
                 made(ty, T::Binary(op, Box::new(a), Box::new(b)))
             }
             A::Convert(inner, to) => {
-                let inner = match &inner.kind {
-                    A::Method(base, name, args) if *to != Type::Str && self.agent(scope, base).is_some() => {
-                        let agent = self.agent(scope, base).unwrap();
-                        let answer = self.ask(scope, agent, name, args, Some(to), line, col)?;
+                let asked = match &inner.kind {
+                    A::Method(base, name, args) if *to != Type::Str => self.asked(scope, base, name, inner.line, inner.col)?.map(|asked| (asked, name, args)),
+                    _ => None,
+                };
+                let inner = match asked {
+                    Some((asked, name, args)) => {
+                        let answer = self.ask(scope, asked, name, args, Some(to), line, col)?;
                         if *to == Type::Bool {
                             let yes = typed::Expr { ty: Type::Str, line, kind: T::Str("true".into()), proof: Proof::default() };
                             return made(Type::Bool, T::Binary(BinOp::Eq, Box::new(answer), Box::new(yes)));
                         }
                         answer
                     }
-                    _ => self.value(scope, inner)?,
+                    None => self.value(scope, inner)?,
                 };
                 // Lists and groups become JSON.
                 let to_text = *to == Type::Str && inner.ty != Type::Str;
@@ -1676,6 +1731,10 @@ impl<'a> Checker<'a> {
                 }
                 if by.is_some() {
                     return err(line, col, "\"by=\" only works in max, min and sort");
+                }
+                if let (Some(_), Some(first)) = (self.source.agents.iter().find(|a| a.name == *name), args.first()) {
+                    return err(first.line, first.col, format!("a conversation starts empty, like talk = {name}(); ask one question with {name}.ask(\"...\")"))
+                        .short(format!("{name}(...) -> {name}.ask(...)"));
                 }
                 if let Some(fields) = self.records.get(name).cloned() {
                     let defaults = self.defaults_of(&Type::Record(name.clone()));
@@ -1849,8 +1908,8 @@ impl<'a> Checker<'a> {
                     }
                     return self.library(scope, module, name, args, line, col);
                 }
-                if let Some(agent) = self.agent(scope, base) {
-                    return self.ask(scope, agent, name, args, None, line, col);
+                if let Some(asked) = self.asked(scope, base, name, line, col)? {
+                    return self.ask(scope, asked, name, args, None, line, col);
                 }
                 self.method(scope, base, name, args, line, col)
             }
@@ -2256,6 +2315,9 @@ impl<'a> Checker<'a> {
             (Type::Str, "find") => (1, Type::Int, "rt_str_find", false),
             (Type::Str, "count") => (1, Type::Int, "rt_str_count", false),
             (Type::List(of), "join") if **of == Type::Str => (1, Type::Str, "rt_list_join", false),
+            (ty, _) if self.talks_with(ty).is_some() => {
+                return err(line, col, format!("a conversation has no \"{name}\"; go on with {list}.ask(\"...\")")).short(format!("{list}.{name} -> {list}.ask"));
+            }
             (ty, _) => {
                 let has: &[&str] = match ty {
                     Type::Str => &[
@@ -2439,6 +2501,9 @@ impl Checker<'_> {
     /// What the values of a group are if they are left out.
     fn defaults_of(&self, ty: &Type) -> Vec<Option<ast::Expr>> {
         let Type::Record(name) = ty else { return Vec::new() };
+        if self.talks_with(ty).is_some() {
+            return vec![Some(ast::Expr { kind: A::Str(String::new()), line: 0, col: 0 })];
+        }
         self.source.records.iter().find(|r| r.name == *name).map_or(Vec::new(), |r| r.defaults.clone())
     }
 
@@ -2446,7 +2511,15 @@ impl Checker<'_> {
         // A plain value, so there is nothing around it that it could use.
         let mut is_variable = false;
         names_in(value, &mut |e| is_variable |= matches!(&e.kind, A::Name(name) if self.top_level_names.contains(name)));
-        let typed = if is_variable { None } else { Some(self.value_for(&mut Scope::new(None), value, Some(want))?) };
+        let place = (value.line, value.col);
+        if self.defaults.contains(&place) {
+            return err(value.line, value.col, format!("what \"{name}\" falls back on is made with itself, so it would never end"))
+                .short(format!("default of {name} needs itself"));
+        }
+        self.defaults.push(place);
+        let typed = if is_variable { Ok(None) } else { self.value_for(&mut Scope::new(None), value, Some(want)).map(Some) };
+        self.defaults.pop();
+        let typed = typed?;
         let Some(typed) = typed.filter(is_written_out) else {
             let msg = format!("what \"{name}\" falls back on has to be a plain value, like 0, \"\" or []");
             return err(value.line, value.col, msg).short(format!("default of {name}: plain value only"));
@@ -2471,7 +2544,7 @@ impl Checker<'_> {
 
     fn record_defaults(&mut self) -> HashMap<String, Vec<Option<String>>> {
         let source = self.source;
-        let mut out = HashMap::new();
+        let mut out: HashMap<_, _> = source.agents.iter().map(|a| (a.name.clone(), vec![Some("\"\"".to_string())])).collect();
         for r in &source.records {
             let texts = self.default_texts(&r.fields, &r.defaults);
             if let Some(texts) = self.note(texts) {

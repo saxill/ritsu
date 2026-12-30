@@ -138,9 +138,7 @@ fn changed(body: &[Stmt]) -> Slots {
         }
         for e in s.exprs() {
             e.visit(&mut |e| {
-                if let ExprKind::Pop(list, _) = &e.kind {
-                    out.extend(list.root());
-                }
+                out.extend(e.changes().and_then(Expr::root));
             });
         }
     });
