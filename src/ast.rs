@@ -147,6 +147,48 @@ pub enum ExprKind {
     Convert(Box<Expr>, Type),
 }
 
+impl Expr {
+    /// The expressions right inside this one.
+    pub fn parts(&self) -> Vec<&Expr> {
+        use ExprKind::*;
+        match &self.kind {
+            Int(_) | Float(_) | Bool(_) | Str(_) | Name(_) => vec![],
+            Neg(a) | Not(a) | Field(a, _) | Convert(a, _) | Given(_, a) => vec![a],
+            Binary(_, a, b) | And(a, b) | Or(a, b) | Power(a, b) | Index(a, b) | In(a, b) => vec![a, b],
+            Choose(a, b, c) => vec![a, b, c],
+            Part(a, from, to) => [Some(a), from.as_ref(), to.as_ref()].into_iter().flatten().map(|part| &**part).collect(),
+            Method(a, _, args) => [&**a].into_iter().chain(args).collect(),
+            Call(_, items, _) | List(items) => items.iter().collect(),
+            Dict(items) => items.iter().flat_map(|(key, value)| [key, value]).collect(),
+            Mixed(items) => items.iter().map(|(item, _)| item).collect(),
+            Group(items) => items.iter().map(|(_, item)| item).collect(),
+            Each(each) => [Some(&each.over), each.key.as_ref(), Some(&each.item), each.only.as_ref()].into_iter().flatten().collect(),
+        }
+    }
+
+    pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
+        use ExprKind::*;
+        match &mut self.kind {
+            Int(_) | Float(_) | Bool(_) | Str(_) | Name(_) => vec![],
+            Neg(a) | Not(a) | Field(a, _) | Convert(a, _) | Given(_, a) => vec![a],
+            Binary(_, a, b) | And(a, b) | Or(a, b) | Power(a, b) | Index(a, b) | In(a, b) => vec![a, b],
+            Choose(a, b, c) => vec![a, b, c],
+            Part(a, from, to) => [Some(a), from.as_mut(), to.as_mut()].into_iter().flatten().map(|part| &mut **part).collect(),
+            Method(a, _, args) => [&mut **a].into_iter().chain(args).collect(),
+            Call(_, items, _) | List(items) => items.iter_mut().collect(),
+            Dict(items) => items.iter_mut().flat_map(|(key, value)| [key, value]).collect(),
+            Mixed(items) => items.iter_mut().map(|(item, _)| item).collect(),
+            Group(items) => items.iter_mut().map(|(_, item)| item).collect(),
+            Each(each) => [Some(&mut each.over), each.key.as_mut(), Some(&mut each.item), each.only.as_mut()].into_iter().flatten().collect(),
+        }
+    }
+
+    pub fn each(&self, found: &mut dyn FnMut(&Expr)) {
+        found(self);
+        self.parts().into_iter().for_each(|part| part.each(found));
+    }
+}
+
 /// How to show a value, from what follows ":" in f"{price:>8.2f}".
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Look {
@@ -250,6 +292,16 @@ pub struct Record {
     pub col: usize,
 }
 
+/// A line outside all functions like LIMIT = 10, whose value never changes.
+#[derive(Debug)]
+pub struct Constant {
+    pub name: String,
+    pub ty: Option<Type>,
+    pub value: Expr,
+    pub line: usize,
+    pub col: usize,
+}
+
 #[derive(Debug, Default)]
 pub struct Program {
     pub records: Vec<Record>,
@@ -261,5 +313,9 @@ pub struct Program {
     pub tests: Vec<Rc<Func>>,
     /// The other files this one uses.
     pub imports: Vec<Named>,
+    /// Filled in by files.rs, as is the rest: what functions can read.
+    pub constants: Vec<Constant>,
+    /// The name of every file this was made of.
+    pub files: Vec<String>,
     pub main: Vec<Stmt>,
 }

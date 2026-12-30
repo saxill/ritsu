@@ -178,9 +178,16 @@ fn run_snippet(code: &str, name: &str) -> String {
     let folder = Path::new(env!("CARGO_TARGET_TMPDIR")).join("snippets").join(name);
     let _ = fs::remove_dir_all(&folder);
     fs::create_dir_all(&folder).unwrap();
-    fs::write(folder.join("main.rit"), format!("{code}\n")).unwrap();
+    let (args, code) = match code.strip_prefix("$ ") {
+        Some(rest) => rest.split_once('\n').unwrap(),
+        None => ("run main.rit", code),
+    };
+    for (i, file) in code.split("\n--- ").enumerate() {
+        let (name, code) = if i == 0 { ("main.rit", file) } else { file.split_once('\n').unwrap() };
+        fs::write(folder.join(name), format!("{code}\n")).unwrap();
+    }
     let mut command = Command::new(env!("CARGO_BIN_EXE_ritsu"));
-    command.args(["run", "main.rit"]).current_dir(&folder).env("RITSU_MEMORY", "1").env("MallocScribble", "1");
+    command.args(args.split(' ')).current_dir(&folder).env("RITSU_MEMORY", "1").env("MallocScribble", "1");
     let ran = command.stdin(std::process::Stdio::null()).output().unwrap();
     let status = ran.status.code().unwrap_or(-1);
     let (out, err) = (String::from_utf8_lossy(&ran.stdout).replace("\r\n", "\n"), String::from_utf8_lossy(&ran.stderr).into_owned());

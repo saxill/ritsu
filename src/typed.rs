@@ -72,6 +72,8 @@ pub enum ExprKind {
     Agent(usize, Option<Type>),
     /// The description of a type, for the runtime.
     Kind(Type),
+    /// A value that is the same all the time, which every function can read.
+    Constant(usize),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -113,6 +115,11 @@ pub enum StmtKind {
     Expr(Expr),
     /// What to print, and what comes after it if that is not a new line.
     Print(Vec<Expr>, Option<Expr>),
+    /// Let every function read this value: the number of a constant. The first
+    /// and the last lines of a program, so that it exists all that time.
+    Share(usize, Expr),
+    /// Run the tests of the program.
+    Tests,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -247,6 +254,10 @@ pub struct Program {
     /// Talks to an AI app over its normal output, so nothing else may go there.
     pub serves: bool,
     pub main: Func,
+    /// The type of each value that every function can read.
+    pub constants: Vec<Type>,
+    /// The name of every file this was made of, without ".rit".
+    pub files: Vec<String>,
     /// If the program is only being tested: the name of each test, and its
     /// function. They run instead of `main`.
     pub tests: Option<Vec<(String, usize)>>,
@@ -257,7 +268,7 @@ impl Expr {
     pub fn parts(&self) -> Vec<&Expr> {
         use ExprKind::*;
         match &self.kind {
-            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) | Kind(_) => vec![],
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Constant(_) | Agent(..) | Kind(_) => vec![],
             Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Rearrange(a, _) => vec![a],
             // The position comes first, in case working it out changes the list.
             Pop(a, at) => at.iter().map(|at| &**at).chain([&**a]).collect(),
@@ -274,7 +285,7 @@ impl Expr {
     pub fn parts_mut(&mut self) -> Vec<&mut Expr> {
         use ExprKind::*;
         match &mut self.kind {
-            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Agent(..) | Kind(_) => vec![],
+            Int(_) | Float(_) | Bool(_) | Str(_) | Local { .. } | Constant(_) | Agent(..) | Kind(_) => vec![],
             Neg(a) | Not(a) | Convert(a) | Field(a, _) | Len(a) | Sort(a, _) | Rearrange(a, _) => vec![a],
             // The position comes first, in case working it out changes the list.
             Pop(a, at) => at.iter_mut().map(|at| &mut **at).chain([&mut **a]).collect(),
@@ -285,6 +296,16 @@ impl Expr {
             Index(a, b) => if b.pops() { vec![b, a] } else { vec![a, b] },
             Binary(_, a, b) | And(a, b) | Or(a, b) | In(a, b) | Pick { a, b, .. } => vec![a, b],
             Call(_, items) | List(items) | Dict(items) | Record(items) | Runtime(_, items, _) => items.iter_mut().collect(),
+        }
+    }
+
+    /// Whether this is a constant or a part of one, which nothing changes.
+    pub fn is_fixed(&self) -> bool {
+        match &self.kind {
+            ExprKind::Constant(_) => true,
+            ExprKind::Field(a, _) => a.is_fixed(),
+            ExprKind::Index(a, b) => a.ty != Type::Str && a.is_fixed() && !b.ty.on_heap(),
+            _ => false,
         }
     }
 
@@ -335,7 +356,8 @@ impl Stmt {
             StmtKind::Return(value) => value.iter().collect(),
             StmtKind::Print(items, end) => items.iter().chain(end).collect(),
             StmtKind::Parallel(p) => p.exprs(),
-            StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
+            StmtKind::Share(_, value) => vec![value],
+            StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Tests | StmtKind::Nothing => vec![],
         }
     }
 
@@ -349,7 +371,8 @@ impl Stmt {
             StmtKind::Return(value) => value.iter_mut().collect(),
             StmtKind::Print(items, end) => items.iter_mut().chain(end).collect(),
             StmtKind::Parallel(p) => p.exprs_mut(),
-            StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Nothing => vec![],
+            StmtKind::Share(_, value) => vec![value],
+            StmtKind::Try(_) | StmtKind::Break | StmtKind::Continue | StmtKind::Tests | StmtKind::Nothing => vec![],
         }
     }
 

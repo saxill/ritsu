@@ -2,6 +2,7 @@ mod ast;
 mod check;
 mod codegen;
 mod error;
+mod files;
 mod lexer;
 mod library;
 mod opt;
@@ -102,9 +103,7 @@ fn build_command(args: &[String]) -> Result<ExitCode, String> {
     });
     let copies = build(source, &out, &target, false, reader)?;
     if list_copies {
-        for (line, what) in copies {
-            println!("line {line}: copies {what}");
-        }
+        copies.iter().for_each(|copy| println!("{copy}"));
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -127,7 +126,7 @@ impl Drop for Scratch {
     }
 }
 
-fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Reader) -> Result<Vec<codegen::Copied>, String> {
+fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Reader) -> Result<Vec<String>, String> {
     if source.extension().is_none_or(|e| e != "rit") {
         return Err(format!("{} is not a .rit file", source.display()));
     }
@@ -135,19 +134,17 @@ fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Read
     if same(source, out) {
         return Err("the program would overwrite its own source; give -o another name".into());
     }
-    let text = std::fs::read_to_string(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
-    let mut program = lexer::lex(&text)
-        .map_err(|e| vec![e])
-        .and_then(parser::parse)
-        .and_then(|parsed| check::check(&parsed, testing))
-        .map_err(|found| error::show(&found, "", &text, reader))?;
+    let mut files = files::open(source)?;
+    let mut program = files::join(source, &mut files)
+        .and_then(|joined| check::check(&joined, testing))
+        .map_err(|found| error::show(&found, "", &files, reader))?;
     if program.tests.as_ref().is_some_and(Vec::is_empty) {
         let name = source.display();
         return Err(format!("{name} has no tests yet. One looks like this:\n\ntest \"adding\":\n    assert 1 + 1 == 2"));
     }
     let warnings = warn::warnings(&program);
     if !warnings.is_empty() {
-        eprintln!("{}", error::show(&warnings, "warning", &text, reader));
+        eprintln!("{}", error::show(&warnings, "warning", &files, reader));
     }
     own::analyze(&mut program);
     opt::optimize(&mut program);
@@ -155,7 +152,11 @@ fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Read
 
     let scratch = Scratch::new()?;
     target.link(&scratch.0, &object, out)?;
-    Ok(copies)
+    let place = |line| {
+        let (file, line, _) = files.line(line);
+        file.map_or(String::new(), |file| file + ", ") + &format!("line {line}")
+    };
+    Ok(copies.into_iter().map(|(line, what)| format!("{}: copies {what}", place(line))).collect())
 }
 
 fn run(source: &Path, args: &[String], testing: bool, reader: Reader) -> Result<ExitCode, String> {

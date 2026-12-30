@@ -533,13 +533,13 @@ impl Optimizer<'_> {
                 p.results().for_each(|slot| known.assign(slot, Fact::any()));
             }
             StmtKind::Break | StmtKind::Continue => return None,
-            StmtKind::Expr(value) => self.expr(value, &mut known),
+            StmtKind::Expr(value) | StmtKind::Share(_, value) => self.expr(value, &mut known),
             StmtKind::Print(items, end) => {
                 for item in items.iter_mut().chain(end) {
                     self.expr(item, &mut known);
                 }
             }
-            StmtKind::Nothing => {}
+            StmtKind::Tests | StmtKind::Nothing => {}
         }
         debug_assert!(known.0.keys().all(|slot| *slot < self.func.locals.len()));
         Some(known)
@@ -561,7 +561,7 @@ mod tests {
 
     /// Which positions and sums in a program still need a check, as (line, "position" or "math").
     fn checked(source: &str) -> Vec<(usize, &'static str)> {
-        let parsed = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap();
+        let parsed = crate::parser::parse(crate::lexer::lex(source, 0).unwrap()).unwrap();
         let mut program = crate::check::check(&parsed, false).unwrap();
         crate::own::analyze(&mut program);
         optimize(&mut program);
@@ -593,7 +593,7 @@ mod tests {
 
     /// What is known about each number at the end of a program.
     fn at_the_end(source: &str) -> Vec<Fact> {
-        let parsed = crate::parser::parse(crate::lexer::lex(source).unwrap()).unwrap();
+        let parsed = crate::parser::parse(crate::lexer::lex(source, 0).unwrap()).unwrap();
         let mut program = crate::check::check(&parsed, false).unwrap();
         crate::own::analyze(&mut program);
         let mut body = std::mem::take(&mut program.main.body);

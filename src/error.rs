@@ -1,5 +1,7 @@
 //! Mistakes in the user's program, and how they are shown.
 
+use crate::files::Files;
+
 /// A mistake, or something that looks like one, and the place it was found.
 #[derive(Debug, Clone)]
 pub struct Error {
@@ -49,21 +51,26 @@ pub enum Reader {
 const MOST: usize = 10;
 
 /// Everything found in one program. `what` goes in front: "" or "warning".
-pub fn show(found: &[Error], what: &str, source: &str, reader: Reader) -> String {
+pub fn show(found: &[Error], what: &str, files: &Files, reader: Reader) -> String {
     let mut parts: Vec<String> = found
         .iter()
         .take(MOST)
-        .map(|e| match reader {
-            Reader::Agent => {
-                let space = if what.is_empty() { "" } else { " " };
-                format!("{what}{space}{}:{} {}", e.line, e.col, e.short.as_ref().unwrap_or(&e.msg))
-            }
-            Reader::Person => {
-                let comma = if what.is_empty() { "" } else { ", " };
-                let text = source.lines().nth(e.line.saturating_sub(1)).unwrap_or("");
-                let gap = " ".repeat(e.col.saturating_sub(1));
-                let mark = "^".repeat(width(text, e.col));
-                format!("{what}{comma}line {}: {}\n  {text}\n  {gap}{mark}", e.line, e.msg)
+        .map(|e| {
+            let (file, line, text) = files.line(e.line);
+            let sep = |sign: &str| if what.is_empty() { "" } else { sign }.to_string();
+            match reader {
+                Reader::Agent => {
+                    let file = file.map_or(String::new(), |file| file + ":");
+                    let msg = files.as_written(e.line, e.short.as_ref().unwrap_or(&e.msg));
+                    format!("{what}{}{file}{line}:{} {msg}", sep(" "), e.col)
+                }
+                Reader::Person => {
+                    let file = file.map_or(String::new(), |file| file + ", ");
+                    let msg = files.as_written(e.line, &e.msg);
+                    let gap = " ".repeat(e.col.saturating_sub(1));
+                    let mark = "^".repeat(width(text, e.col));
+                    format!("{what}{}{file}line {line}: {msg}\n  {text}\n  {gap}{mark}", sep(", "))
+                }
             }
         })
         .collect();
@@ -89,16 +96,17 @@ fn width(text: &str, col: usize) -> usize {
     found.max(1)
 }
 
-/// The name that was probably meant, if one is close enough.
+/// The name that was probably meant, if one is close enough. For things from
+/// another file, like helpers.size, "size" is close too.
 pub fn closest<'a>(wrong: &str, names: impl IntoIterator<Item = &'a str>) -> Option<&'a str> {
     let length = wrong.chars().count();
-    if length < 3 {
-        return None;
-    }
+    let last = |name: &'a str| name.rsplit('.').next().unwrap_or(name);
+    let far = |name: &str| distance(&wrong.to_lowercase(), &name.to_lowercase());
+    let most = if length < 3 { 0 } else { (length / 3).max(1) };
     names
         .into_iter()
-        .map(|name| (distance(&wrong.to_lowercase(), &name.to_lowercase()), name))
-        .filter(|(far, name)| *far <= (length / 3).max(1) && *name != wrong)
+        .map(|name| (far(name).min(far(last(name))), name))
+        .filter(|(far, name)| *far <= most && *name != wrong)
         .min()
         .map(|(_, name)| name)
 }

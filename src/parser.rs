@@ -162,10 +162,16 @@ impl Parser {
                 Ok(Type::dict(key, value))
             }
             other => {
-                self.named_types.push((other.to_string(), line, col));
-                Ok(Type::Record(other.to_string()))
+                let name = self.from_file(other.to_string())?;
+                self.named_types.push((name.clone(), line, col));
+                Ok(Type::Record(name))
             }
         }
+    }
+
+    /// The rest of a name like helpers.City.
+    fn from_file(&mut self, name: String) -> Result<String> {
+        if self.eat(".") { Ok(format!("{name}.{}", self.name("a name")?)) } else { Ok(name) }
     }
 
     /// Starts with "func" or "tool".
@@ -294,6 +300,7 @@ impl Parser {
         while !self.eat("]") {
             let (line, col) = self.here();
             let name = self.name("the name of a tool")?;
+            let name = self.from_file(name)?;
             names.push(Named { name, line, col });
             if !self.eat(",") {
                 self.expect("]")?;
@@ -1099,6 +1106,9 @@ fn read_look(text: &str, line: usize, col: usize) -> Result<Look> {
 /// Written out in full, so that it is the same wherever it is used.
 fn is_plain(expr: &Expr) -> bool {
     match &expr.kind {
+        // The checker makes sure that this is a fixed value like LIMIT = 10.
+        ExprKind::Name(_) => true,
+        ExprKind::Field(file, _) => matches!(file.kind, ExprKind::Name(_)),
         ExprKind::Int(_) | ExprKind::Float(_) | ExprKind::Bool(_) | ExprKind::Str(_) => true,
         ExprKind::Neg(a) => matches!(a.kind, ExprKind::Int(_) | ExprKind::Float(_)),
         ExprKind::List(items) => items.iter().all(is_plain),

@@ -1,0 +1,572 @@
+import helpers
+print(helpers.double(4))
+print(helpers.LIMIT)
+print(helpers.NAMES)
+c = helpers.City(name = "Pune", people = 3)
+print(c, c.name)
+print(helpers.bigger(c))
+xs is list[helpers.City] = [c]
+print(xs, len(xs))
+--- helpers.rit
+import shapes
+LIMIT = 10
+NAMES = ["a", "b"]
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2 + shapes.zero()
+func bigger(c is City) -> City:
+    return City(c.name, c.people + LIMIT)
+--- shapes.rit
+func zero() -> int:
+    return 0
+=> 0
+8
+10
+["a", "b"]
+City(name="Pune", people=3) Pune
+City(name="Pune", people=13)
+[City(name="Pune", people=3)] 1
+---
+import helpers
+print(helpers.dubble(4))
+--- helpers.rit
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 2: there is no "dubble" in helpers.rit. Did you mean "double"?
+---
+import helper
+print(1)
+--- helpers.rit
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 1: there is no helper.rit in this folder. Did you mean "helpers"?
+---
+print(helpers.double(2))
+--- helpers.rit
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 1: "helpers" is not imported; write "import helpers" at the top
+---
+import helpers
+print(helpers.double(0))
+--- helpers.rit
+func double(n is int) -> int:
+    return 2 // n
+=> 1
+!! helpers.rit, line 2: division by zero
+---
+import helpers
+print(helpers.double(0))
+--- helpers.rit
+func double(n is int) -> int:
+    return n + "a"
+=> 1
+!! helpers.rit, line 2: "+" joins text to text; put the int inside the text, like f"... {x}"
+---
+import helpers
+print(1)
+--- helpers.rit
+print("hello")
+x = input()
+y = 1
+y = 2
+=> 1
+!! helpers.rit, line 1: this file is imported, so nothing would run this line; put it in a func. Outside a func, it can only have fixed values like LIMIT = 10
+---
+import helpers
+print(helpers)
+helpers = 3
+--- helpers.rit
+A = 1
+=> 1
+!! line 3: "helpers" is a file that is imported here; give this another name
+---
+import main
+print(1)
+=> 1
+!! line 1: main.rit is the program itself; put what both files need in a third one
+---
+import file
+import print
+print(1)
+=> 1
+!! line 1: "file" is built in, so it needs no import
+---
+import helpers
+import helpers
+print(helpers.A)
+--- helpers.rit
+A = 1
+=> 0
+1
+---
+import a
+print(a.even(10))
+--- a.rit
+import b
+func even(n is int) -> bool:
+    if n == 0:
+        return True
+    return b.odd(n - 1)
+--- b.rit
+import a
+func odd(n is int) -> bool:
+    if n == 0:
+        return False
+    return a.even(n - 1)
+=> 0
+True
+---
+import helpers
+print(double(4))
+c = City(name = "x", people = 1)
+print(LIMIT)
+y is City = 1
+--- helpers.rit
+LIMIT = 10
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 5: there is no type called "City". Did you mean "helpers.City"?
+---
+import helpers
+c = helpers.City("x", "y")
+print(c.nme)
+print(helpers.City)
+print(helpers.double)
+print(helpers.LIMIT())
+x is helpers.Town = 1
+y is helpers.double = 2
+helpers.LIMIT = 3
+z = helpers.City(name = "a", people = 1, size = 3)
+print(z + 1)
+--- helpers.rit
+LIMIT = 10
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 7: there is no "Town" in helpers.rit
+---
+import helpers
+print(1)
+--- helpers.rit
+group City(name is str, people is int)
+func bad(c is City) -> int:
+    d = City("a")
+    print(c + 1, c.nam)
+    return c
+func worse(c is Town) -> Cty:
+    return c
+LIMIT = 10
+func set():
+    LIMIT = 11
+    print(LIMIT)
+func add():
+    LIMIT += 1
+func change():
+    XS.add(1)
+XS = [1]
+=> 1
+!! helpers.rit, line 6: there is no type called "Town"
+---
+import b
+print(b.X)
+--- b.rit
+X = [1][3]
+=> 1
+!! b.rit, line 1: position 3 is outside a list of 1
+---
+import other
+print(other.f(2))
+print(other.f())
+print(other.f(n = 5))
+print(other.Q())
+--- other.rit
+LIMIT = 4
+group Q(n is int = 3, name is str = "x")
+func f(n is int = 1) -> int:
+    return n + LIMIT
+=> 0
+6
+5
+9
+Q(n=3, name="x")
+---
+import a
+import b
+x is a.P = b.make()
+print(x)
+print(b.show(x))
+print((x -> str))
+print((json(x) -> a.P))
+--- a.rit
+group P(x is int)
+--- b.rit
+import a
+func make() -> a.P:
+    return a.P(3)
+func show(p is a.P) -> str:
+    return f"{p}!"
+=> 1
+!! line 7: there is no function called "json"
+---
+import other
+func f(n is int = other.MAX) -> int:
+    return n
+group G(n is int = other.MAX, s is str = NAME)
+NAME = "bob"
+print(f(), G())
+print(("{}" -> G))
+--- other.rit
+MAX = 60 * 2
+=> 0
+120 G(n=120, s="bob")
+G(n=120, s="bob")
+---
+import helpers
+c = helpers.City("x", 1)
+print(c.nme)
+print(helpers.City)
+print(helpers.double)
+print(helpers.LIMIT())
+helpers.LIMIT = 3
+z = helpers.City(name = "a", people = 1, size = 3)
+print(z + 1)
+--- helpers.rit
+LIMIT = 10
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 4: "City" is a group; make one with helpers.City(...)
+---
+import helpers
+c = helpers.City("x", 1)
+print(c.nme)
+print(helpers.double("a"))
+helpers.LIMIT = 3
+helpers.XS.add(3)
+helpers.XS[0] = 3
+z = helpers.City(name = "a", people = 1, size = 3)
+print(c + 1)
+print(double(3))
+q = City("a", 1)
+helpers.City = 3
+--- helpers.rit
+LIMIT = 10
+XS = [1, 2]
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 12: "City" is a group; make one with helpers.City(...)
+---
+import helpers
+print(1)
+--- helpers.rit
+group City(name is str, people is int)
+func bad(c is City) -> int:
+    d = City("a")
+    print(c + 1, c.nam)
+    return c
+LIMIT = 10
+func set():
+    LIMIT = 11
+    print(LIMIT)
+func add():
+    LIMIT += 1
+func change():
+    XS.add(1)
+XS = [1]
+=> 1
+!! helpers.rit, line 3: "City" takes 2 inputs, not 1
+---
+import helpers
+c = helpers.City("x", 1)
+print(c.nme)
+print(helpers.City)
+print(helpers.double)
+helpers.LIMIT = 3
+print(1)
+--- helpers.rit
+LIMIT = 10
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 4: "City" is a group; make one with helpers.City(...)
+---
+import helpers
+c = helpers.City("x", 1)
+print(c.nme)
+print(helpers.double("a"))
+helpers.LIMIT = 3
+helpers.XS.add(3)
+helpers.XS[0] = 3
+z = helpers.City(name = "a", people = 1, size = 3)
+print(c + 1)
+print(double(3))
+q = City("a", 1)
+for x in helpers.XS:
+    helpers.XS.pop()
+print(helpers.XS + 1)
+print(helpers.LIMIT())
+--- helpers.rit
+LIMIT = 10
+XS = [1, 2]
+group City(name is str, people is int)
+func double(n is int) -> int:
+    return n * 2
+=> 1
+!! line 15: "LIMIT" in helpers.rit is not a function
+---
+$ test main.rit
+import helpers
+LIMIT = 3
+XS = [1, 2]
+print("not run")
+test "limit":
+    assert LIMIT == 3
+    assert helpers.f(XS) == 5
+test "bad":
+    assert helpers.f([1]) == XS
+test "worse":
+    helpers.g()
+--- helpers.rit
+YS = [1, 2, 3]
+func f(xs is list[int]) -> int:
+    return len(xs) + len(YS)
+func g():
+    print(YS[9])
+test "not this one":
+    assert False
+=> 1
+!! line 9: "==" needs two values of the same kind, not int and list[int]
+---
+$ test main.rit --agent
+import helpers
+XS = [1, 2]
+test "bad":
+    assert helpers.f([1]) == 5
+test "worse":
+    helpers.g()
+--- helpers.rit
+YS = [1, 2, 3]
+func f(xs is list[int]) -> int:
+    return len(xs) + len(YS)
+func g():
+    print(YS[9])
+=> 1
+failed bad: 4 assert failed: 4 == 5
+failed worse: helpers.rit:5 position 9 is outside a list of 3
+0 passed, 2 failed
+---
+$ run main.rit --agent
+import helpers
+helpers.g()
+--- helpers.rit
+YS = [1, 2, 3]
+func g():
+    print(YS[9])
+=> 1
+!! helpers.rit:3 position 9 is outside a list of 3
+---
+$ run main.rit --agent
+import helpers
+helpers.g()
+helpers.nope()
+x is helpers.Pp = 3
+import nope
+--- helpers.rit
+YS = [1, 2, 3]
+func g():
+    print(YS[9])
+group P(x is int)
+=> 1
+!! 5:8 no nope.rit
+---
+$ run main.rit --agent
+import helpers
+print(helpers.P(3) + 1)
+--- helpers.rit
+YS = [1, 2, 3]
+func g():
+    print(YS + 9, P(3) + 1)
+group P(x is int)
+=> 1
+!! 2:20 +: helpers.P, int
+---
+$ build main.rit --copies
+import helpers
+xs = [3, 4]
+ys = helpers.g(xs)
+ys.add(1)
+print(xs, ys, helpers.XS)
+UNUSED = 5
+--- helpers.rit
+XS = [1]
+UNUSED = 5
+func g(xs is list[int]) -> list[int]:
+    a = XS
+    a.add(1)
+    return xs + a
+func unused():
+    x = 5
+=> 0
+line 3: copies a list[int]
+helpers.rit, line 4: copies a list[int]
+---
+$ run main.rit
+import helpers
+xs = [3, 4]
+func f():
+    helpers.used()
+    y = 5
+f()
+xs + [1]
+--- helpers.rit
+XS = [1]
+func used():
+    x = 5
+    XS + [1]
+=> 0
+!! warning, line 7: this line does nothing, because its result is not used
+---
+import helpers
+print(1)
+--- helpers.rit
+func print(x is int):
+    return
+=> 1
+!! helpers.rit, line 1: "print" is built in; give this function another name
+---
+import helpers
+print(1)
+--- helpers.rit
+A = 1
+func A() -> int:
+    return 1
+=> 1
+!! helpers.rit, line 1: there are two things called "A"
+---
+import helpers
+print(1)
+--- helpers.rit
+group int(x is str)
+=> 1
+!! helpers.rit, line 1: "int" is built in; give this type another name
+---
+import helpers
+print(1)
+--- helpers.rit
+func a():
+    b(
+func c()
+    d()
+=> 1
+!! helpers.rit, line 4: a "(", "[" or "{" was never closed
+---
+import helpers
+import nope
+print(helpers.a() +)
+--- helpers.rit
+func a() -> int:
+    b(
+=> 1
+!! line 3: expected a value here
+---
+import helpers
+helpers.City.x()
+helpers.f().g()
+print(helpers.f().x, helpers.CITY.x, helpers.CITY.up())
+--- helpers.rit
+group City(x is int)
+CITY = City(3)
+func f() -> City:
+    return CITY
+=> 1
+!! line 2: "City" is a group; make one with helpers.City(...)
+---
+import helpers
+print(helpers.f().x, helpers.CITY.x)
+print([helpers.f() for i in range(2)])
+print([c.x for c in helpers.CITIES], helpers.CITIES[1].x)
+for c in helpers.CITIES:
+    print(c)
+for i, c in helpers.CITIES:
+    print(i, c)
+xs = helpers.CITIES
+xs[0].x = 9
+print(xs, helpers.CITIES)
+assert xs != helpers.CITIES
+func use(helpers is int) -> int:
+    return helpers
+--- helpers.rit
+group City(x is int)
+CITY = City(3)
+CITIES = [City(1), City(2), CITY]
+func f() -> City:
+    return CITY
+=> 1
+!! line 13: "helpers" is a file that is imported here; give this another name
+---
+import helpers
+print(helpers.f().x, helpers.CITY.x)
+print([helpers.f() for i in range(2)])
+print([c.x for c in helpers.CITIES], helpers.CITIES[1].x)
+for c in helpers.CITIES:
+    print(c)
+for i, c in helpers.CITIES:
+    print(i, c)
+xs = helpers.CITIES
+xs[0].x = 9
+print(xs, helpers.CITIES)
+assert xs != helpers.CITIES
+print(helpers.CITIES[7])
+--- helpers.rit
+group City(x is int)
+CITY = City(3)
+CITIES = [City(1), City(2), CITY]
+func f() -> City:
+    return CITY
+=> 1
+3 3
+[City(x=3), City(x=3)]
+[1, 2, 3] 2
+City(x=1)
+City(x=2)
+City(x=3)
+0 City(x=1)
+1 City(x=2)
+2 City(x=3)
+[City(x=9), City(x=2), City(x=3)] [City(x=1), City(x=2), City(x=3)]
+!! line 13: position 7 is outside a list of 3
+---
+import weather
+import more
+agent helper:
+    model: "claude-opus-5-6"
+    tools: [weather.hot, more.hot]
+print(weather.hot(weather.Place("a")))
+--- weather.rit
+LIMIT = 30
+group Place(name is str, temp is int = LIMIT)
+tool hot(p is Place) -> str:
+    "Is it hot?"
+    if p.temp > LIMIT:
+        return f"{p.name} is hot"
+    return f"{p} is fine"
+tool look(names is list[str]) -> list[Place]:
+    "Look up places."
+    return [Place(n) for n in names]
+--- more.rit
+tool hot() -> str:
+    "x"
+    return "y"
+=> 1
+!! line 5: this list has another tool called "hot", and a model can't tell them apart

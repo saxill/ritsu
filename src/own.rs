@@ -38,7 +38,7 @@ pub fn analyze(program: &mut Program) {
         each_stmt_mut(&mut f.body, &mut |s| {
             if let StmtKind::For(l) = &mut s.kind {
                 let inside = self::changed(&l.body);
-                l.own_list = l.over.root().is_none_or(|root| inside.contains(&root));
+                l.own_list = !l.over.is_fixed() && l.over.root().is_none_or(|root| inside.contains(&root));
             }
         });
     }
@@ -341,8 +341,8 @@ impl Flow<'_> {
                 }
                 return live;
             }
-            StmtKind::Nothing => {}
-            StmtKind::Expr(value) => self.expr(value, &mut live),
+            StmtKind::Tests | StmtKind::Nothing => {}
+            StmtKind::Expr(value) | StmtKind::Share(_, value) => self.expr(value, &mut live),
             StmtKind::Print(items, end) => {
                 for item in items.iter_mut().chain(end).rev() {
                     self.expr(item, &mut live);

@@ -90,9 +90,9 @@ fn or_fail<T>(result: Result<T, String>, line: i64) -> T {
 fn explain(line: i64, what: &str) {
     flush();
     if for_agent() {
-        eprintln!("{line} {what}");
+        eprintln!("{} {what}", place(line));
     } else {
-        eprintln!("line {line}: {what}");
+        eprintln!("{}: {what}", place(line));
         if let Some(text) = source_line(line) {
             eprintln!("  {text}");
         }
@@ -104,9 +104,39 @@ fn for_agent() -> bool {
     std::env::var_os("RITSU_AGENT").is_some()
 }
 
+/// The names of the files the program was made of, if there is more than one.
+static FILES: std::sync::OnceLock<Vec<&'static str>> = std::sync::OnceLock::new();
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_files(names: *const values::Str) {
+    let _ = FILES.set(unsafe { values::text(names) }.lines().collect());
+}
+
+/// The file a line is in if that is not the first one, and its number there.
+/// Must match src/files.rs.
+fn file_and_line(line: i64) -> (Option<&'static str>, usize) {
+    let file = FILES.get().filter(|_| line >> 32 > 0).and_then(|names| names.get((line >> 32) as usize));
+    (file.copied(), line as u32 as usize)
+}
+
+/// Where a line is, for messages.
+fn place(line: i64) -> String {
+    match (file_and_line(line), for_agent()) {
+        ((None, line), true) => format!("{line}"),
+        ((None, line), false) => format!("line {line}"),
+        ((Some(file), line), true) => format!("{file}.rit:{line}"),
+        ((Some(file), line), false) => format!("{file}.rit, line {line}"),
+    }
+}
+
 fn source_line(line: i64) -> Option<String> {
-    let source = std::fs::read_to_string(std::env::var_os("RITSU_SOURCE")?).ok()?;
-    source.lines().nth(line as usize - 1).map(str::to_string)
+    let mut path = std::path::PathBuf::from(std::env::var_os("RITSU_SOURCE")?);
+    let (file, line) = file_and_line(line);
+    if let Some(file) = file {
+        path.set_file_name(format!("{file}.rit"));
+    }
+    let source = std::fs::read_to_string(path).ok()?;
+    source.lines().nth(line.checked_sub(1)?).map(str::to_string)
 }
 
 #[unsafe(no_mangle)]

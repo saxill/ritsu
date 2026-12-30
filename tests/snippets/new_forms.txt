@@ -146,10 +146,11 @@ func f(a is int = "x"):
 !! line 1: "a" is an int, so it can't be given a str
 ---
 x = 5
+x += 1
 func f(a is int = x):
     print(a)
 => 1
-!! line 2: what "a" falls back on has to be a plain value, like 0, "" or []
+!! line 3: what "a" falls back on has to be a plain value, like 0, "" or []
 ---
 func f(a is int, b is int = 1):
     print(a, b)

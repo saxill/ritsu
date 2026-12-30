@@ -7,11 +7,10 @@ use crate::ast::{self, BinOp, ExprKind as A, StmtKind as S, Type};
 use crate::error::{Error, Result, Short, already_reported, closest, err};
 use crate::typed::{self, ExprKind as T, Proof, StmtKind as TS};
 
-const BUILT_IN: &[&str] = &[
+pub const BUILT_IN: &[&str] = &[
     "print", "len", "max", "min", "sort", "reverse", "range", "env", "abs", "round", "sum", "any", "all", "input", "args", "run", "exit",
     "fail",
 ];
-
 
 /// Slots that certainly hold a value here. `None` means this point is never reached.
 type Known = Option<HashSet<usize>>;
@@ -69,6 +68,22 @@ struct Checker<'a> {
     /// What each unknown type turned out to be, where it came from, and
     /// whether that was a dict.
     unknowns: Vec<(Option<Type>, usize, usize, bool)>,
+    /// What is known about each of the program's fixed values.
+    fixed: Vec<Fixed>,
+    /// Those that functions read from memory: type and value, in the order
+    /// they have to be made in.
+    constants: Vec<(Type, typed::Expr)>,
+}
+
+enum Fixed {
+    NotYet,
+    /// Being checked right now.
+    Busy,
+    Failed,
+    /// A number, True, False or text, which is put wherever it is used.
+    Plain(typed::Expr),
+    /// Its place in `constants`.
+    Shared(usize),
 }
 
 /// The tests in it are always checked, but only made part of the program if
@@ -77,6 +92,10 @@ pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed:
     let mut checker = Checker::new(source).map_err(|e| vec![e])?;
     let defaults = checker.record_defaults();
     checker.check_tools();
+    // Those of the program itself are looked at again where they are used.
+    for (i, constant) in source.constants.iter().enumerate().filter(|(_, c)| c.line >> 32 > 0) {
+        checker.constant(i, constant.line, constant.col).ok();
+    }
     for i in 0..source.funcs.len() {
         if !checker.started[i] {
             checker.func(i);
@@ -109,17 +128,89 @@ pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed:
         return Err(checker.errors);
     }
     let main = typed::Func { name: "main".into(), locals: scope.locals, names: scope.slot_names, body, ..Default::default() };
-    let main = if testing { typed::Func { name: "main".into(), ..Default::default() } } else { main };
+    let mut main = if testing {
+        typed::Func { name: "main".into(), body: vec![typed::Stmt::new(TS::Tests)], ..Default::default() }
+    } else {
+        main
+    };
+    let constants = std::mem::take(&mut checker.constants);
     if !testing {
         checker.done.truncate(without_tests);
     }
     let mut funcs: Vec<typed::Func> = std::mem::take(&mut checker.done).into_iter().map(Option::unwrap).collect();
+    let types = constants.iter().map(|(ty, _)| ty.clone()).collect();
+    share(&mut main, constants);
     let mut tools: Vec<typed::Tool> = checker.tools.iter().map(|index| tool(source, &mut funcs, *index)).collect();
     for (tool, index) in tools.iter_mut().zip(checker.tools.clone()) {
         let f = &source.funcs[index];
         tool.defaults = checker.default_texts(&f.params, &f.defaults).map_err(|e| vec![e])?;
     }
-    Ok(typed::Program { records: checker.records, defaults, funcs, tools, agents: checker.agents, serves: checker.serves, main, tests: testing.then_some(tests) })
+    Ok(typed::Program { records: checker.records, defaults, funcs, tools, agents: checker.agents, serves: checker.serves, main, constants: types, files: source.files.clone(), tests: testing.then_some(tests) })
+}
+
+/// Make these values before anything else, and keep them until the end.
+fn share(main: &mut typed::Func, constants: Vec<(Type, typed::Expr)>) {
+    let (mut first, mut last) = (Vec::new(), Vec::new());
+    for (i, (ty, value)) in constants.into_iter().enumerate() {
+        let (slot, line) = (main.locals.len(), value.line);
+        main.locals.push(ty.clone());
+        main.names.push(String::new());
+        first.push(TS::Assign(slot, value));
+        first.push(TS::Share(i, local(ty.clone(), line, slot)));
+        last.push(TS::Share(i, local(ty, line, slot)));
+    }
+    let body = std::mem::take(&mut main.body);
+    main.body = first.into_iter().map(typed::Stmt::new).chain(body).chain(last.into_iter().map(typed::Stmt::new)).collect();
+}
+
+/// A value with nothing left to work out in it.
+fn is_written_out(value: &typed::Expr) -> bool {
+    match &value.kind {
+        T::Int(_) | T::Float(_) | T::Bool(_) | T::Str(_) => true,
+        T::Neg(_) | T::Convert(_) | T::List(_) | T::Dict(_) | T::Record(_) => value.parts().into_iter().all(is_written_out),
+        _ => false,
+    }
+}
+
+/// Work out the simple sums in a fixed value like DAY = 24 * 60 * 60 now, so
+/// that functions can use the number itself.
+fn folded(mut value: typed::Expr) -> typed::Expr {
+    for part in value.parts_mut() {
+        let whole = std::mem::replace(&mut part.kind, T::Bool(false));
+        let new = folded(typed::Expr { ty: part.ty.clone(), line: part.line, kind: whole, proof: part.proof });
+        part.kind = new.kind;
+    }
+    let new = match &value.kind {
+        T::Neg(a) => match a.kind {
+            T::Int(n) => n.checked_neg().map(T::Int),
+            T::Float(n) => Some(T::Float(-n)),
+            _ => None,
+        },
+        T::Convert(a) => match (&a.kind, &value.ty) {
+            (T::Int(n), Type::Float) => Some(T::Float(*n as f64)),
+            _ => None,
+        },
+        T::Binary(op, a, b) => match (op, &a.kind, &b.kind) {
+            (BinOp::Add, T::Int(a), T::Int(b)) => a.checked_add(*b).map(T::Int),
+            (BinOp::Sub, T::Int(a), T::Int(b)) => a.checked_sub(*b).map(T::Int),
+            (BinOp::Mul, T::Int(a), T::Int(b)) => a.checked_mul(*b).map(T::Int),
+            (BinOp::Add, T::Float(a), T::Float(b)) => Some(T::Float(a + b)),
+            (BinOp::Sub, T::Float(a), T::Float(b)) => Some(T::Float(a - b)),
+            (BinOp::Mul, T::Float(a), T::Float(b)) => Some(T::Float(a * b)),
+            (BinOp::Add, T::Str(a), T::Str(b)) => Some(T::Str(format!("{a}{b}"))),
+            _ => None,
+        },
+        _ => None,
+    };
+    if let Some(new) = new {
+        value.kind = new;
+    }
+    value
+}
+
+/// The name of something without the file it is from.
+fn bare(name: &str) -> String {
+    name.rsplit('.').next().unwrap_or(name).to_string()
 }
 
 /// Describe a tool, and add the function that an AI model uses it through: it
@@ -148,7 +239,7 @@ fn tool(source: &ast::Program, funcs: &mut Vec<typed::Func>, index: usize) -> ty
         body: body.into_iter().map(typed::Stmt::new).collect(),
         ..Default::default()
     });
-    typed::Tool { name: f.name.clone(), about: f.about.clone(), input, defaults: Vec::new(), run: funcs.len() - 1 }
+    typed::Tool { name: bare(&f.name), about: f.about.clone(), input, defaults: Vec::new(), run: funcs.len() - 1 }
 }
 
 impl<'a> Checker<'a> {
@@ -156,7 +247,7 @@ impl<'a> Checker<'a> {
         let records = records(source)?;
         let mut by_name = HashMap::new();
         for (i, f) in source.funcs.iter().enumerate() {
-            if BUILT_IN.contains(&f.name.as_str()) {
+            if BUILT_IN.contains(&bare(&f.name).as_str()) {
                 return err(f.line, f.col, format!("\"{}\" is built in; give this function another name", f.name));
             }
             if by_name.insert(f.name.as_str(), i).is_some() || records.contains_key(&f.name) {
@@ -165,11 +256,17 @@ impl<'a> Checker<'a> {
         }
         let mut names = HashSet::new();
         for a in &source.agents {
-            if BUILT_IN.contains(&a.name.as_str()) || crate::library::MODULES.contains(&a.name.as_str()) {
+            let name = bare(&a.name);
+            if BUILT_IN.contains(&name.as_str()) || crate::library::MODULES.contains(&name.as_str()) {
                 return err(a.line, a.col, format!("\"{}\" is built in; give this agent another name", a.name));
             }
             if !names.insert(&a.name) || by_name.contains_key(a.name.as_str()) || records.contains_key(&a.name) {
                 return err(a.line, a.col, format!("there are two things called \"{}\"", a.name));
+            }
+        }
+        for c in source.constants.iter().filter(|c| c.line >> 32 > 0) {
+            if names.contains(&c.name) || by_name.contains_key(c.name.as_str()) || records.contains_key(&c.name) {
+                return err(c.line, c.col, format!("there are two things called \"{}\"", c.name));
             }
         }
         let mut top_level_names = HashSet::new();
@@ -192,6 +289,8 @@ impl<'a> Checker<'a> {
             asks: None,
             before: Vec::new(),
             unknowns: Vec::new(),
+            fixed: source.constants.iter().map(|_| Fixed::NotYet).collect(),
+            constants: Vec::new(),
         })
     }
 }
@@ -200,7 +299,8 @@ impl<'a> Checker<'a> {
 fn records(source: &ast::Program) -> Result<typed::Records> {
     let mut records = typed::Records::new();
     for r in &source.records {
-        if matches!(r.name.as_str(), "int" | "float" | "bool" | "str" | "list" | "dict") || BUILT_IN.contains(&r.name.as_str()) {
+        let name = bare(&r.name);
+        if matches!(name.as_str(), "int" | "float" | "bool" | "str" | "list" | "dict") || BUILT_IN.contains(&name.as_str()) {
             return err(r.line, r.col, format!("\"{}\" is built in; give this type another name", r.name));
         }
         let mut seen = HashSet::new();
@@ -238,7 +338,7 @@ fn records(source: &ast::Program) -> Result<typed::Records> {
     Ok(records)
 }
 
-fn did_you_mean(meant: Option<&str>) -> String {
+pub fn did_you_mean(meant: Option<&str>) -> String {
     meant.map_or(String::new(), |m| format!(". Did you mean \"{m}\"?"))
 }
 
@@ -363,7 +463,7 @@ impl<'a> Checker<'a> {
         }
         for a in &source.agents {
             let tools = self.tool_list(&a.tools);
-            self.agents.push(typed::Agent { name: a.name.clone(), about: a.about.clone(), model: a.model.clone(), tools });
+            self.agents.push(typed::Agent { name: bare(&a.name), about: a.about.clone(), model: a.model.clone(), tools });
         }
     }
 
@@ -372,7 +472,7 @@ impl<'a> Checker<'a> {
             let msg = format!("say what \"{}\" does on its first line, like: \"Current weather for a city.\"", f.name);
             return err(f.line, f.col, msg).short(format!("{} needs a first line of text saying what it does", f.name));
         }
-        if !is_plain(&f.name) {
+        if !is_plain(&bare(&f.name)) {
             return self.not_plain(&f.name, f.line, f.col);
         }
         self.can_be_told(&Type::Group(f.params.clone()), &format!("give \"{}\" something simpler", f.name), f.line, f.col)
@@ -422,6 +522,11 @@ impl<'a> Checker<'a> {
                 if found.contains(&tool) {
                     return err(wanted.line, wanted.col, format!("\"{}\" is in this list twice", wanted.name))
                         .short(format!("{} twice", wanted.name));
+                }
+                let same = |other: &&usize| bare(&self.source.funcs[self.tools[**other]].name) == bare(&wanted.name);
+                if found.iter().find(same).is_some() {
+                    return err(wanted.line, wanted.col, format!("this list has another tool called \"{}\", and a model can't tell them apart", bare(&wanted.name)))
+                        .short(format!("two tools called {}", bare(&wanted.name)));
                 }
                 Ok(tool)
             });
@@ -534,6 +639,55 @@ impl<'a> Checker<'a> {
         self.done.push(None);
         self.func(index);
         index
+    }
+
+    /// A line outside all functions like LIMIT = 10, for a function to read.
+    fn constant(&mut self, at: usize, line: usize, col: usize) -> Result<typed::Expr> {
+        let source = &self.source.constants[at];
+        if let Fixed::NotYet = self.fixed[at] {
+            self.fixed[at] = Fixed::Busy;
+            let waiting = std::mem::take(&mut self.before);
+            let checked = self.constant_value(source);
+            self.before = waiting;
+            self.fixed[at] = match self.note(checked) {
+                None => Fixed::Failed,
+                Some(value) => match value.kind {
+                    T::Int(_) | T::Float(_) | T::Bool(_) | T::Str(_) => Fixed::Plain(value),
+                    _ => {
+                        self.constants.push((value.ty.clone(), value));
+                        Fixed::Shared(self.constants.len() - 1)
+                    }
+                },
+            };
+        }
+        let made = |ty: &Type, kind| Ok(typed::Expr { ty: ty.clone(), line, kind, proof: Proof::default() });
+        match &self.fixed[at] {
+            Fixed::Plain(value) => match &value.kind {
+                T::Int(n) => made(&value.ty, T::Int(*n)),
+                T::Float(n) => made(&value.ty, T::Float(*n)),
+                T::Bool(b) => made(&value.ty, T::Bool(*b)),
+                T::Str(text) => made(&value.ty, T::Str(text.clone())),
+                _ => unreachable!("only these are plain"),
+            },
+            Fixed::Shared(index) => made(&self.constants[*index].0, T::Constant(*index)),
+            Fixed::Busy => err(line, col, format!("\"{}\" needs itself to be worked out", bare(&source.name))),
+            Fixed::Failed | Fixed::NotYet => already_reported(),
+        }
+    }
+
+    fn constant_value(&mut self, source: &ast::Constant) -> Result<typed::Expr> {
+        let mut scope = Scope::new(None);
+        let mut value = self.value_for(&mut scope, &source.value, source.ty.as_ref())?;
+        if let Some(ty) = &source.ty {
+            value = self.given(&bare(&source.name), value, ty, source.line, source.col)?;
+        }
+        let mut lines = vec![typed::Stmt::new(TS::Expr(value))];
+        self.finish(&mut lines, &mut scope.locals)?;
+        match lines.pop() {
+            Some(typed::Stmt { kind: TS::Expr(value), .. }) => Ok(value),
+            _ => unreachable!("made right above"),
+        }
+        .map(folded)
     }
 
     fn note<T>(&mut self, result: Result<T>) -> Option<T> {
@@ -1172,6 +1326,11 @@ impl<'a> Checker<'a> {
         let A::Name(name) = &base.kind else {
             return err(expr.line, expr.col, "this changes something nobody keeps; give it a name first");
         };
+        if self.source.constants.iter().any(|c| c.name == *name) {
+            let own = bare(name);
+            return err(base.line, base.col, format!("\"{own}\" is a fixed value, so it can't be changed here; change a copy, like x = {name}"))
+                .short(format!("{own} is fixed"));
+        }
         let slot = scope.names.get(name).copied();
         if let Some(hint) = slot.and_then(|slot| scope.loop_slots.get(&slot)) {
             return err(base.line, base.col, format!("\"{name}\" is a copy, so changing it would not change {hint}"));
@@ -1318,6 +1477,9 @@ impl<'a> Checker<'a> {
                     if let Some((msg, short)) = foreign_name(name) {
                         return err(line, col, msg).short(short);
                     }
+                    if let Some(at) = self.source.constants.iter().position(|c| c.name == *name) {
+                        return self.constant(at, line, col);
+                    }
                     if self.agent(scope, expr).is_some() {
                         return err(line, col, format!("\"{name}\" is an agent; ask it something with {name}.ask(\"...\")"))
                             .short(format!("{name} -> {name}.ask(...)"));
@@ -1330,7 +1492,10 @@ impl<'a> Checker<'a> {
                     let known = scope.names.keys().map(String::as_str).chain(self.source.agents.iter().map(|a| a.name.as_str()));
                     let meant = closest(name, known.chain(self.by_name.keys().copied()).chain(BUILT_IN.iter().copied()));
                     let hidden = scope.func.is_some_and(|index| self.funcs[index].name.starts_with('.'));
-                    let msg = if scope.func.is_some() && !hidden && self.top_level_names.contains(name) {
+                    // The same for the lines around the functions of an imported file.
+                    let around = |c: &ast::Constant| c.line >> 32 == line >> 32 && bare(&c.name) == *name && line >> 32 > 0;
+                    let is_outside = self.top_level_names.contains(name) && line >> 32 == 0 || self.source.constants.iter().any(around);
+                    let msg = if scope.func.is_some() && !hidden && is_outside {
                         format!("\"{name}\" is outside this function; pass it in as an input")
                     } else if let Some(what) = scope.ended.get(name) {
                         format!("\"{name}\" only exists inside its {what}")
@@ -2174,7 +2339,13 @@ impl Checker<'_> {
 
     fn default(&mut self, value: &ast::Expr, name: &str, want: &Type) -> Result<typed::Expr> {
         // A plain value, so there is nothing around it that it could use.
-        let typed = self.value_for(&mut Scope::new(None), value, Some(want))?;
+        let mut is_variable = false;
+        names_in(value, &mut |e| is_variable |= matches!(&e.kind, A::Name(name) if self.top_level_names.contains(name)));
+        let typed = if is_variable { None } else { Some(self.value_for(&mut Scope::new(None), value, Some(want))?) };
+        let Some(typed) = typed.filter(is_written_out) else {
+            let msg = format!("what \"{name}\" falls back on has to be a plain value, like 0, \"\" or []");
+            return err(value.line, value.col, msg).short(format!("default of {name}: plain value only"));
+        };
         self.given(name, typed, want, value.line, value.col)
     }
 
@@ -2354,29 +2525,8 @@ fn module<'e>(scope: &Scope, base: &'e ast::Expr) -> Option<&'e str> {
 pub fn names_in(expr: &ast::Expr, found: &mut dyn FnMut(&ast::Expr)) {
     match &expr.kind {
         A::Name(_) => found(expr),
-        A::Int(_) | A::Float(_) | A::Bool(_) | A::Str(_) => {}
-        A::Neg(a) | A::Not(a) | A::Field(a, _) | A::Convert(a, _) | A::Given(_, a) => names_in(a, found),
-        A::Binary(_, a, b) | A::And(a, b) | A::Or(a, b) | A::Power(a, b) | A::Index(a, b) | A::In(a, b) => {
-            names_in(a, found);
-            names_in(b, found);
-        }
-        A::Choose(a, b, c) => [a, b, c].into_iter().for_each(|e| names_in(e, found)),
-        A::Part(a, from, to) => {
-            names_in(a, found);
-            [from, to].into_iter().flatten().for_each(|e| names_in(e, found));
-        }
-        A::Method(a, _, args) => {
-            names_in(a, found);
-            args.iter().for_each(|e| names_in(e, found));
-        }
-        A::Call(_, items, _) | A::List(items) => items.iter().for_each(|e| names_in(e, found)),
-        A::Dict(items) => items.iter().for_each(|(k, v)| {
-            names_in(k, found);
-            names_in(v, found);
-        }),
-        A::Mixed(items) => items.iter().for_each(|(e, _)| names_in(e, found)),
-        A::Group(items) => items.iter().for_each(|(_, e)| names_in(e, found)),
         A::Each(each) => names_in_each(each, found),
+        _ => expr.parts().into_iter().for_each(|part| names_in(part, found)),
     }
 }
 

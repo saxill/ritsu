@@ -42,6 +42,8 @@ class Gen:
         self.tried = 0
         # What is outside a "parallel for": it can be read, but not changed.
         self.frozen, self.inside = set(), 0
+        # Lines outside all functions, which every function can read.
+        self.constants = {}
 
     def name(self):
         self.count += 1
@@ -60,7 +62,7 @@ class Gen:
         if self.tried and ty in ('str', 'P', 'list[str]') and r.random() < 0.12:
             v = self.pick(scope, f'list[{ty}]'); n = r.randrange(-2, 4)
             if v: return f'{v}[{n}]', f'{v}[{n}]'
-        fs = [f for f in self.funcs if f[2] == ty and (self.tried or not f[3])]
+        fs = [f for f in self.funcs or [] if f[2] == ty and (self.tried or not f[3])]
         if fs and d < 3 and r.random() < 0.3:
             f = r.choice(fs)
             args = [self.given(scope, t, d + 1) for t in f[1]]
@@ -89,7 +91,7 @@ class Gen:
                 a = self.expr(scope, 'list[str]', d + 1); return f'{a[0]}.join("-")', f'"-".join({a[1]})'
             s = r.choice(['"a"', '"bc"', '""', '"xyz"']); return s, s
         if ty == 'P':
-            if d < 3 and r.random() < 0.35:
+            if d < 3 and self.funcs is not None and r.random() < 0.35:
                 a = self.expr(scope, 'list[P]', d + 1); f = r.choice(['max', 'min']); by = r.choice(['n', 't'])
                 e = self.expr({}, 'P', 3)
                 return (f'{f}(plus({a[0]}, {e[0]}), by=.{by})', f'best(plus(c({a[1]}), c({e[1]})), lambda x: x.{by}, {f == "max"})')
@@ -266,17 +268,23 @@ class Gen:
             if w: self.put(ind, f'print({w}[{n}])', f'out({w}[{n}])')
 
     def program(self):
+        # Nothing here may call one of the program's own functions.
+        self.funcs = None
+        for i in range(self.r.randrange(4)):
+            ty = self.r.choice(TYPES); a = self.expr(self.constants, ty); name = f'C{self.seed}_{i}'
+            self.put(0, f'{name} = {a[0]}', f'{name} = c({a[1]})'); self.constants[name] = ty
+        self.funcs = []; self.frozen = set(self.constants)
         for i in range(self.r.randrange(1, 4)):
             f = f'f{self.seed}_{i}'
             params = [(self.name(), self.r.choice(TYPES)) for _ in range(self.r.randrange(1, 4))]; ret = self.r.choice(TYPES)
             self.put(0, f'func {f}({", ".join(f"{n} is {t}" for n, t in params)}) -> {ret}:', f'def {f}({", ".join(n for n, _ in params)}):')
             self.tried = int(self.r.random() < 0.4); risky = self.tried > 0
-            scope = dict(params); self.block(scope, 1, self.r.randrange(1, 7), False, ret, set())
+            scope = {**self.constants, **dict(params)}; self.block(scope, 1, self.r.randrange(1, 7), False, ret, set())
             a = self.given(scope, ret, 0); self.put(1, f'return {a[0]}', f'return c({a[1]})')
             self.funcs.append((f, [t for _, t in params], ret, risky)); self.tried = 0
         self.put(0, f'func main{self.seed}():', f'def main{self.seed}():')
         self.put(1, f'print("seed", {self.seed})', f'print("seed", {self.seed})')
-        scope = {}
+        scope = dict(self.constants)
         self.block(scope, 1, self.r.randrange(8, 22), False, None, set())
         # Not all of them, so that many values are read for the last time earlier on.
         for v in scope:
@@ -315,6 +323,11 @@ def run(seeds):
     rit, py = whole(seeds)
     base = os.path.join(folder, f's{seeds[0]}_{len(seeds)}')
     exe = base + ('.exe' if os.name == 'nt' else '')
+    if seeds[0] % (2 * SIZE) >= SIZE:
+        # The same in two files, where one only starts what is in the other.
+        part = os.path.basename(base) + '_part'
+        open(base + '_part.rit', 'w').write(rit.split('\nmain')[0] + '\n')
+        rit = f'import {part}\n' + ''.join(f'{part}.main{s}()\n' for s in seeds)
     open(base + '.rit', 'w').write(rit); open(base + '.py', 'w').write(py)
     try:
         want = subprocess.run([sys.executable, '-I', base + '.py'], capture_output=True, text=True, timeout=60)
@@ -336,7 +349,7 @@ def run(seeds):
             elif plain.returncode or plain.stdout != want.stdout: result = f'different when memory is used again: {plain.returncode} {plain.stderr[:200]}'
             elif leaks(got.stderr) or leaks(plain.stderr): result = 'leak: ' + got.stderr + plain.stderr
             else: result = 'ok'
-    for end in ['', '.exe', '.rit', '.py']:
+    for end in ['', '.exe', '.rit', '.py', '_part.rit']:
         if (result in ('ok', 'skipped') or end in ('', '.exe')) and os.path.exists(base + end): os.remove(base + end)
     return result
 

@@ -158,6 +158,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_parallel_for", &[I, I], None),
     ("rt_test", &[I, I], None),
     ("rt_tests_done", &[], Some(I)),
+    ("rt_files", &[I], None),
     ("rt_file_read", &[I, I], Some(I)),
     ("rt_file_write", &[I, I, I], None),
     ("rt_file_append", &[I, I, I], None),
@@ -196,6 +197,8 @@ struct Shared<'a> {
     copies: Vec<Copied>,
     /// The lines of each "try", which are functions of their own.
     tries: Vec<(FuncId, Context)>,
+    /// Where each value is that every function can read.
+    constants: Vec<DataId>,
 }
 
 /// Produce the bytes of an object file for one kind of computer, and the copies it makes.
@@ -229,8 +232,18 @@ pub fn object_file(program: &Program, triple: &str) -> Result<(Vec<u8>, Vec<Copi
     let main_sig = signature(&module, &[types::I32, I], Some(types::I32));
     let main_id = module.declare_function("main", Linkage::Export, &main_sig).map_err(|e| e.to_string())?;
 
+    let mut constants = Vec::new();
+    for _ in &program.constants {
+        let id = module.declare_anonymous_data(true, false).map_err(|e| e.to_string())?;
+        let mut data = DataDescription::new();
+        data.define_zeroinit(8);
+        data.set_align(8);
+        module.define_data(id, &data).map_err(|e| e.to_string())?;
+        constants.push(id);
+    }
+
     let ids = funcs.iter().map(|(id, _)| *id).collect();
-    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new(), tries: Vec::new() };
+    let mut shared = Shared { module, runtime, funcs: ids, program, kinds: HashMap::new(), copies: Vec::new(), tries: Vec::new(), constants };
     let mut made: Vec<(&Func, FuncId, Context)> = Vec::new();
     for (f, (id, sig)) in program.funcs.iter().zip(funcs) {
         let context = define(&mut shared, f, sig, false);
@@ -314,7 +327,8 @@ impl Shared<'_> {
                 addresses.push((8, self.kind(value)));
                 count = if **key == Type::Str { 3 } else { 0 };
             }
-            Type::Record(name) => addresses.push((8, self.text(name))),
+            // Without the file it is from.
+            Type::Record(name) => addresses.push((8, self.text(name.rsplit('.').next().unwrap_or(name)))),
             // Without a name it is shown as just the brackets.
             Type::Group(_) => addresses.push((8, self.text(""))),
             _ => {}
@@ -425,12 +439,14 @@ fn define(shared: &mut Shared, f: &Func, sig: Signature, is_main: bool) -> Conte
             body.put(slot, *input);
         }
     }
-    if let (true, Some(tests)) = (is_main, &body.shared.program.tests) {
-        for (name, index) in tests {
-            let (name, func) = (body.shared.text(name), body.reference(body.shared.funcs[*index]));
-            let inputs = [body.data(name), body.builder.ins().func_addr(I, func)];
-            body.call_runtime("rt_test", &inputs);
-        }
+    if is_main && body.shared.program.files.len() > 1 {
+        let files = body.shared.program.files.join("\n");
+        let files = body.shared.text(&files);
+        let files = body.data(files);
+        body.call_runtime("rt_files", &[files]);
+    }
+    if is_main && body.shared.program.tests.is_some() {
+        body.block(&f.body);
         let status = body.call_runtime("rt_tests_done", &[]).unwrap();
         let status = body.builder.ins().ireduce(types::I32, status);
         body.builder.ins().return_(&[status]);
@@ -928,6 +944,21 @@ impl Body<'_, '_, '_> {
     fn stmt(&mut self, stmt: &Stmt) -> bool {
         match &stmt.kind {
             StmtKind::Nothing => {}
+            StmtKind::Share(index, value) => {
+                let val = self.look(value);
+                let word = self.to_word(val.word, &value.ty);
+                let place = self.data(self.shared.constants[*index]);
+                self.builder.ins().store(TRUSTED, word, place, 0);
+                self.release(val, &value.ty);
+            }
+            StmtKind::Tests => {
+                let program = self.shared.program;
+                for (name, index) in program.tests.iter().flatten() {
+                    let (name, func) = (self.shared.text(name), self.reference(self.shared.funcs[*index]));
+                    let inputs = [self.data(name), self.builder.ins().func_addr(I, func)];
+                    self.call_runtime("rt_test", &inputs);
+                }
+            }
             StmtKind::Assign(slot, value) => {
                 if !self.join_in_place(*slot, value) {
                     let word = self.own(value);
@@ -1472,6 +1503,11 @@ impl Body<'_, '_, '_> {
             ExprKind::Local { slot, .. } => {
                 owned = false;
                 self.get(*slot)
+            }
+            ExprKind::Constant(index) => {
+                owned = false;
+                let place = self.data(self.shared.constants[*index]);
+                self.builder.ins().load(machine_type(&expr.ty), TRUSTED, place, 0)
             }
             ExprKind::Neg(inner) => {
                 let value = self.look(inner).word;

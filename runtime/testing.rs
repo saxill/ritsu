@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::guard::{self, Run, Way};
 use crate::values::{Str, rt_finish, text};
-use crate::{for_agent, source_line};
+use crate::{for_agent, place, source_line};
 
 static PASSED: AtomicU64 = AtomicU64::new(0);
 static FAILED: AtomicU64 = AtomicU64::new(0);
@@ -23,10 +23,10 @@ pub unsafe extern "C" fn rt_test(name: *const Str, test: Run) {
             FAILED.fetch_add(1, Ordering::Relaxed);
             let guard::Failure { line, what, .. } = failure;
             if for_agent() {
-                println!("failed {name}: {line} {what}");
+                println!("failed {name}: {} {what}", place(line));
                 return;
             }
-            println!("failed  {name}\n        line {line}: {what}");
+            println!("failed  {name}\n        {}: {what}", place(line));
             if let Some(text) = source_line(line) {
                 println!("          {}", text.trim_start());
             }

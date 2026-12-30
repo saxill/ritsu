@@ -65,14 +65,15 @@ fn foreign_sign(rest: &str, before: Option<&Token>) -> Option<(String, String)> 
     }
 }
 
-pub fn lex(source: &str) -> Result<Vec<Token>> {
+/// `before` is added to each line number.
+pub fn lex(source: &str, before: usize) -> Result<Vec<Token>> {
     let mut out: Vec<Token> = Vec::new();
     let mut indents = vec![0usize];
     let mut open_brackets = 0usize;
-    let mut last_line = 1;
+    let mut last_line = before + 1;
 
     for (number, text) in source.lines().enumerate() {
-        let line = number + 1;
+        let line = before + number + 1;
         let body = text.trim_start_matches([' ', '\t']);
         if body.is_empty() || body.starts_with('#') {
             continue;
