@@ -177,3 +177,12 @@ fn translate_does_not_write_over_its_source() {
     let (ok, out, _) = ritsu(&["translate", "a.ri"], &folder);
     assert!(ok && out == "print 1\n", "{out}");
 }
+
+#[test]
+fn an_agents_rounds_are_kept_in_both_syntaxes() {
+    let folder = folder("rounds");
+    let code = "tool ping() -> str:\n    \"Ping.\"\n    return \"pong\"\n\nagent helper:\n    \"Be brief.\"\n    model: \"claude-opus-5-6\"\n    rounds: 12\n    tools: [ping]\n";
+    let (there, back) = there_and_back(&folder, code, "ri");
+    assert!(there.contains("agent helper claude-opus-5-6 12 ping \"Be brief.\""), "{there}");
+    assert_eq!(back, code);
+}

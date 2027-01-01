@@ -1,6 +1,6 @@
 1:1 missing model: "claude-opus-5-6"
 5:5 model: "claude-opus-5-6"
-6:5 agent has model, tools; no modle
+6:5 agent has model, tools, rounds; no modle
 9:11 missing : after model
 10:12 tools go in [ ]
 12:1 serve [weather]

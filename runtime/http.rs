@@ -51,6 +51,32 @@ pub unsafe extern "C" fn rt_http_post(url: *const Str, body: *const Str, headers
     page(url, unsafe { ask("POST", url, headers, Some(body), json != 0) }, line)
 }
 
+/// Gives back (status, body, where it points), without going there.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_http_once(url: *const Str, headers: *const List, line: i64) -> *mut u64 {
+    let url = unsafe { text(url) };
+    let answer = unsafe { headers_from(headers) }.and_then(|given| {
+        let address = Address::read(url).map_err(Mistake)?;
+        let (answer, answered) = send("GET", &address, &given, None, WAIT)?;
+        let location = match (answer.status, find(&answered, "location")) {
+            (301 | 302 | 303 | 307 | 308, Some(to)) => {
+                let next = address.moved_to(to).map_err(|_| OnTheWay(format!("{} sent this request to a place that makes no sense", address.host)))?;
+                format!("{}://{}{}", if next.secure { "https" } else { "http" }, next.for_host_header(), next.path)
+            }
+            _ => String::new(),
+        };
+        Ok((answer.status, answer.body, location))
+    });
+    let (status, body, location) = or_fail(answer.map_err(|(Mistake(why) | OnTheWay(why))| why), line);
+    let record = rt_record_new(3);
+    unsafe {
+        record.write(u64::from(status));
+        record.add(1).write(new_text(&body) as u64);
+        record.add(2).write(new_text(&location) as u64);
+    }
+    record
+}
+
 /// Gives back (status, body). Trouble on the way is status 0, with the reason.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_http_request(
@@ -101,7 +127,7 @@ fn read_page(url: &str, answer: Result<Answer>) -> std::result::Result<String, S
     }
 }
 
-unsafe fn ask(method: &str, url: &str, headers: *const List, body: Option<&str>, json: bool) -> Result<Answer> {
+unsafe fn headers_from(headers: *const List) -> Result<Headers> {
     let mut given = Headers::new();
     for header in unsafe { items(headers) } {
         let header = unsafe { text(*header as *const Str) };
@@ -114,6 +140,11 @@ unsafe fn ask(method: &str, url: &str, headers: *const List, body: Option<&str>,
             _ => return Err(Mistake(format!("{header:?} is not a header; write it like \"Name: value\""))),
         }
     }
+    Ok(given)
+}
+
+unsafe fn ask(method: &str, url: &str, headers: *const List, body: Option<&str>, json: bool) -> Result<Answer> {
+    let mut given = unsafe { headers_from(headers) }?;
     if body.is_some() && !has(&given, "content-type") {
         let kind = if json { "application/json" } else { "text/plain; charset=utf-8" };
         given.push(("Content-Type".into(), kind.into()));
@@ -197,7 +228,9 @@ impl Address {
     /// Where a "Location" header points, seen from here.
     fn moved_to(&self, to: &str) -> std::result::Result<Address, String> {
         let scheme = if self.secure { "https:" } else { "http:" };
-        if to.contains("://") {
+        // "://" further on, as in "/login?next=http://…", is not a scheme.
+        let has_scheme = |(s, _): (&str, &str)| !s.is_empty() && s.bytes().all(|b| b.is_ascii_alphanumeric() || b"+-.".contains(&b));
+        if to.split_once("://").is_some_and(has_scheme) {
             return Address::read(to);
         }
         if to.starts_with("//") {

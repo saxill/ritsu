@@ -304,6 +304,8 @@ pub struct Agent {
     pub about: String,
     pub model: String,
     pub tools: Vec<Named>,
+    /// How many times it may use tools for one question; 0 is the usual 50.
+    pub rounds: i64,
     pub line: usize,
     pub col: usize,
 }
@@ -345,5 +347,7 @@ pub struct Program {
     pub constants: Vec<Constant>,
     /// The name of every file this was made of.
     pub files: Vec<String>,
+    /// Which of those files are libraries that come with ritsu.
+    pub libraries: Vec<bool>,
     pub main: Vec<Stmt>,
 }

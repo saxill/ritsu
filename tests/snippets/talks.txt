@@ -6,8 +6,8 @@ print(talk.messages == "", talk)
 x is helper = helper()
 print(x == talk, (x -> str), ("{}" -> helper) == x)
 => 0
-True helper(messages="")
-True {"messages": ""} True
+True helper(messages="", used=0)
+True {"messages": "", "used": 0} True
 ---
 agent helper:
     model: "claude-opus-5-6"
@@ -169,7 +169,7 @@ agent guide:
 func fresh() -> guide:
     return guide()
 => 0
-True guide(messages="")
+True guide(messages="", used=0)
 1
 ---
 import bots

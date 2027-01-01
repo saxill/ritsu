@@ -588,3 +588,72 @@ fn the_coder_example_asks_before_it_acts() {
     }
     common::assert_nothing_leaked(&err);
 }
+
+#[test]
+fn an_agent_stops_after_its_rounds() {
+    let used = r#"[{"type":"tool_use","id":"t","name":"weather","input":{"city":"Leh"}}]"#;
+    let model = Model::answers(&[says("tool_use", used), says("tool_use", used), says("tool_use", used)]);
+    let code = format!("{}\nprint(helper.ask(\"x\"))\n", HELPER.replace("    tools: [weather]", "    rounds: 2\n    tools: [weather]"));
+    let ran = model.run(&code);
+    assert_eq!(ran.status, Some(1), "{}", ran.out);
+    assert!(ran.err.contains("helper asked for tools 2 times without coming to an answer"), "{}", ran.err);
+    assert_eq!(model.bodies().len(), 2);
+}
+
+/// A reply that says what it cost: 20 tokens in all.
+fn costs(stop: &str, content: &str) -> String {
+    let usage = r#"{"input_tokens":10,"cache_creation_input_tokens":5,"cache_read_input_tokens":2,"output_tokens":3,"service_tier":"standard"}"#;
+    answer("200 OK", "", &format!(r#"{{"content":{content},"stop_reason":"{stop}","usage":{usage}}}"#))
+}
+
+#[test]
+fn a_conversation_counts_the_tokens_it_used() {
+    let said = r#"[{"type":"text","text":"ok"}]"#;
+    let used = r#"[{"type":"tool_use","id":"t","name":"weather","input":{"city":"Leh"}}]"#;
+    let model = Model::answers(&[costs("end_turn", said), costs("tool_use", used), costs("end_turn", said), costs("tool_use", used)]);
+    let code = format!(
+        "{HELPER}{}",
+        r#"
+talk = helper()
+print(talk.used)
+talk.ask("a")
+print(talk.used)
+talk.ask("b")
+print(talk.used)
+again = (talk -> str) -> helper
+print(again.used)
+old = "{\"messages\": \"\"}" -> helper
+print(old.used)
+try:
+    talk.ask("c")
+except why:
+    print("failed")
+print(talk.used)
+"#
+    );
+    // What was used before a question failed was still used.
+    assert_eq!(model.output(&code), "0\n20\n60\n60\n0\nfailed\n80\n");
+}
+
+#[test]
+fn rounds_has_to_be_a_number_of_rounds() {
+    for wrong in ["0", "-1", "\"five\"", "1.5"] {
+        let code = format!("agent helper:\n    model: \"claude-opus-5-6\"\n    rounds: {wrong}\nprint(1)\n");
+        let dir = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("rounds-wrong.ri");
+        std::fs::write(&dir, &code).unwrap();
+        let done = std::process::Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("run").arg(&dir).output().unwrap();
+        let err = String::from_utf8_lossy(&done.stderr);
+        assert!(!done.status.success() && err.contains("rounds"), "{wrong}: {err}");
+    }
+}
+
+#[test]
+fn an_empty_answer_does_not_break_a_conversation() {
+    // Claude does not take back a text with nothing in it.
+    let nothing = r#"[{"type":"thinking","thinking":"","signature":"s"},{"type":"text","text":""}]"#;
+    let model = Model::answers(&[says("end_turn", nothing), text("ok")]);
+    let code = format!("{HELPER}\ntalk = helper()\nprint(\"<\" + talk.ask(\"a\") + \">\")\nprint(talk.ask(\"b\"))\n");
+    assert_eq!(model.output(&code), "<>\nok\n");
+    let last = model.bodies().pop().unwrap();
+    assert!(!last.contains(r#""text":"""#) && !last.contains(r#""role": "assistant""#), "{last}");
+}

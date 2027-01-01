@@ -398,7 +398,7 @@ fn records(source: &ast::Program) -> Result<typed::Records> {
     records.insert("html".into(), vec![("text".into(), Type::Str)]);
     // A conversation with an agent has the agent's name as its type.
     for a in &source.agents {
-        records.entry(a.name.clone()).or_insert_with(|| vec![("messages".into(), Type::Str)]);
+        records.entry(a.name.clone()).or_insert_with(|| vec![("messages".into(), Type::Str), ("used".into(), Type::Int)]);
     }
     for (name, line, col) in &source.named_types {
         if !records.contains_key(name) {
@@ -552,7 +552,7 @@ impl<'a> Checker<'a> {
         }
         for a in &source.agents {
             let tools = self.tool_list(&a.tools);
-            self.agents.push(typed::Agent { name: bare(&a.name), about: a.about.clone(), model: a.model.clone(), tools });
+            self.agents.push(typed::Agent { name: bare(&a.name), about: a.about.clone(), model: a.model.clone(), tools, rounds: a.rounds });
         }
     }
 
@@ -733,7 +733,7 @@ impl<'a> Checker<'a> {
         }
         self.serves = true;
         let tools = self.tool_list(names);
-        self.agents.push(typed::Agent { name: "serve".into(), about: String::new(), model: String::new(), tools });
+        self.agents.push(typed::Agent { name: "serve".into(), about: String::new(), model: String::new(), tools, rounds: 0 });
         let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
         let serve = T::Runtime("rt_serve", vec![described], false);
         Ok(typed::Stmt::new(TS::Expr(typed::Expr { ty: Type::Int, line, kind: serve, proof: Proof::default() })))
@@ -765,7 +765,7 @@ impl<'a> Checker<'a> {
             }
         };
         let tools = (0..self.source.pages.len()).map(|i| self.tools.len() + i).collect();
-        self.agents.push(typed::Agent { name: "web".into(), about: String::new(), model: String::new(), tools });
+        self.agents.push(typed::Agent { name: "web".into(), about: String::new(), model: String::new(), tools, rounds: 0 });
         let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
         let serve = T::Runtime(function, vec![described, value], true);
         scope.known = None;
@@ -2751,7 +2751,8 @@ impl Checker<'_> {
     fn defaults_of(&self, ty: &Type) -> Vec<Option<ast::Expr>> {
         let Type::Record(name) = ty else { return Vec::new() };
         if self.talks_with(ty).is_some() {
-            return vec![Some(ast::Expr { kind: A::Str(String::new()), line: 0, col: 0 })];
+            let start = |kind| Some(ast::Expr { kind, line: 0, col: 0 });
+            return vec![start(A::Str(String::new())), start(A::Int(0))];
         }
         self.source.records.iter().find(|r| r.name == *name).map_or(Vec::new(), |r| r.defaults.clone())
     }
@@ -2793,7 +2794,7 @@ impl Checker<'_> {
 
     fn record_defaults(&mut self) -> HashMap<String, Vec<Option<String>>> {
         let source = self.source;
-        let mut out: HashMap<_, _> = source.agents.iter().map(|a| (a.name.clone(), vec![Some("\"\"".to_string())])).collect();
+        let mut out: HashMap<_, _> = source.agents.iter().map(|a| (a.name.clone(), vec![Some("\"\"".to_string()), Some("0".to_string())])).collect();
         out.insert("html".into(), vec![None]);
         for r in &source.records {
             let texts = self.default_texts(&r.fields, &r.defaults);
@@ -2883,7 +2884,8 @@ impl Checker<'_> {
         line: usize,
         col: usize,
     ) -> Result<typed::Expr> {
-        if name == "input" {
+        // A library asks a person only when there is one: see approval.ri.
+        if name == "input" && self.source.libraries.get(line >> crate::files::FILE) != Some(&true) {
             self.asks.get_or_insert((line, col));
         }
         let other = |default: &Option<A>| default.clone().map(|kind| ast::Expr { kind, line, col });

@@ -24,8 +24,6 @@ words is list[str] = []         # an empty list or dict can say its type
 
 print(7 / 2, 7 // 2, 7 % 2, 2 ** 5, 6 & 3, 1 << 4, 0xff) # prints 3.5 3 1 32 2 16 255
 print(f"{name}: {price:.2f} {temp:>5} {temp:05} {1234567:,}") # prints Delhi: 2.50    31 00031 1,234,567
-print(name[0], name[-1], name[1:3], temps[:2], name[::-1], "lh" in name) # prints D i el [31, 4] ihleD True
-print(len(temps), max(temps), min(2, 5, 1), sum(temps), round(2.567, 1)) # prints 3 31 1 63 2.6
 print(sort(temps), sort(temps, reverse=True), reverse(temps)) # prints [4, 28, 31] [31, 28, 4] [28, 4, 31]
 
 temps.add(9)                    # also insert(0, 9) and temps += [9]
@@ -33,7 +31,6 @@ temps[0] = temps.pop() + 1      # pop() takes the last one off, pop(0) the first
 ages["cat"] = 5                 # also ages.pop("cat")
 print(temps, temps.find(28), temps.count(4)) # prints [10, 4, 28] 2 1
 print(ages.get("dan", 0), "amy" in ages, ages.keys(), ages.values()) # prints 0 True ["bob", "amy", "cat"] [3, 4, 5]
-print([t * 2 for t in temps if t > 4], {t: t > 4 for t in temps}) # prints [20, 56] {10: True, 4: False, 28: True}
 
 print(" a,b ".trim().split(","), "a  b".split(), ["x", "y"].join("-")) # prints ["a", "b"] ["a", "b"] x-y
 print("Hi".upper(), "Hi".replace("i", "o"), "Hi".starts_with("H"), "Hi".find("i"), "7".is_digit()) # prints HI Ho True 1 True
@@ -177,7 +174,7 @@ While a program serves, `print` goes to the error output. A tool that fails tell
 
 ## Agents
 
-An agent is a Claude model with tools. It uses them as often as it needs to, then answers.
+An agent is a Claude model with tools, which it uses until it can answer.
 
 ```ritsu
 tool weather(city is str) -> str:
@@ -190,24 +187,30 @@ agent helper:
     tools: [weather]
 
 print(helper.ask("Do I need an umbrella in Delhi?"))
-cities = helper.ask("Name three rainy cities.") -> list[str]
-print(cities[0])
-```
+print(helper.ask("Name three rainy cities.") -> list[str])
 
-The first texts (optional) are what the agent is told before every question. `-> type` makes the model answer in that form: an int, a list, a group. The key for Claude is read from `ANTHROPIC_API_KEY`; never write it in a program.
-
-`helper.ask` starts fresh each time. A conversation remembers:
-
-```ritsu
-agent helper:
-    model: "claude-opus-5-6"
-
-talk = helper()
+talk = helper()                            # helper.ask starts fresh; a talk remembers
 talk.ask("I am Mia.")
-print(talk.ask("Who am I?"))
+print(talk.ask("Who am I?"), talk.used)    # used: its tokens so far
 file.write("talk.json", (talk -> str))     # keep it for later
 talk = file.read("talk.json") -> helper
 ```
+
+The first texts (optional) are instructions. `-> type` makes the model answer in that form: an int, a list, a group. The key for Claude is read from `ANTHROPIC_API_KEY`; never write it in a program.
+
+Ready-made agents and tools:
+
+```ritsu
+import agents       # agents.coder, agents.researcher
+import files        # files.look, read, write; also shell.start and web.search, article, get
+
+agent helper:
+    model: "claude-opus-5-6"
+    rounds: 20      # most rounds of tool use
+    tools: [files.read]
+```
+
+`files` stays in the folder you start in. Writing, running and opening a page ask the person, as `approval.given(question)` does.
 
 ## Web pages
 

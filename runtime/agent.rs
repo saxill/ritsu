@@ -39,8 +39,8 @@ pub unsafe extern "C" fn rt_agent_ask(agent: &Agent, question: *const Str, line:
 /// Go on with a conversation. `before` is its messages so far, and those that
 /// it has now are put in `after`.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_agent_go_on(agent: &Agent, question: *const Str, before: *const Str, after: *mut *mut Str, line: i64) -> *mut Str {
-    let (messages, said) = or_fail(go_on(agent, unsafe { text(question) }, unsafe { text(before) }), line);
+pub unsafe extern "C" fn rt_agent_go_on(agent: &Agent, question: *const Str, before: *const Str, after: *mut *mut Str, used: *mut i64, line: i64) -> *mut Str {
+    let (messages, said) = or_fail(go_on(agent, unsafe { text(question) }, unsafe { text(before) }, unsafe { &mut *used }), line);
     unsafe { *after = new_text(&messages) };
     drop(messages);
     new_text(&said)
@@ -52,14 +52,14 @@ fn senseless(why: impl std::fmt::Display) -> String {
 
 fn ask(agent: &Agent, question: &str) -> Result<String> {
     let headers = headers(agent)?;
-    talk(agent, &headers, &opening(agent, false), &mut String::new(), question)
+    talk(agent, &headers, &opening(agent, false), &mut String::new(), question, &mut 0)
 }
 
 /// Gives back all the messages there are now, and the answer.
-fn go_on(agent: &Agent, question: &str, before: &str) -> Result<(String, String)> {
+fn go_on(agent: &Agent, question: &str, before: &str, used: &mut i64) -> Result<(String, String)> {
     let mut messages = earlier(before)?.to_string();
     let headers = headers(agent)?;
-    let said = talk(agent, &headers, &opening(agent, true), &mut messages, question)?;
+    let said = talk(agent, &headers, &opening(agent, true), &mut messages, question, used)?;
     Ok((format!("[{messages}]"), said))
 }
 
@@ -75,8 +75,16 @@ fn earlier(messages: &str) -> Result<&str> {
     inside.map(str::trim).ok_or_else(|| "this conversation can't go on, because its messages are not what an agent keeps in them".into())
 }
 
+/// Add the tokens that a reply took to those used so far.
+fn count(reply: Json, used: &mut i64) {
+    let Some(usage) = reply.get("usage") else { return };
+    for name in ["input_tokens", "output_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"] {
+        *used = used.saturating_add(usage.get(name).and_then(Json::int).unwrap_or(0));
+    }
+}
+
 /// Ask the next question, and add it to the messages with all that comes after it.
-fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, question: &str) -> Result<String> {
+fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, question: &str, used: &mut i64) -> Result<String> {
     if question.trim().is_empty() {
         return Err("there is nothing to ask; this text is empty".into());
     }
@@ -87,18 +95,22 @@ fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, 
     write_text(question, messages);
     messages.push('}');
     let mut asked_again = false;
-    for round in 1..=MOST_ROUNDS {
+    let most = if agent.rounds == 0 { MOST_ROUNDS } else { agent.rounds };
+    for round in 1..=most {
         let reply = send(headers, &format!("{opening}{messages}]}}"))?;
         let reply = Json::new(&reply).map_err(senseless)?;
+        count(reply, used);
         let content = reply.get("content");
         let blocks = content.map(Json::items).unwrap_or_default();
         let why = reply.get("stop_reason").and_then(Json::text).ok_or_else(|| senseless("it does not say why it stopped"))?;
         match why.as_str() {
             "tool_use" | "pause_turn" => {
-                let (Some(content), true) = (content, round < MOST_ROUNDS) else { break };
+                let (Some(content), true) = (content, round < most) else { break };
                 // What the model said has to come back exactly as it was.
                 let (said, blocks) = keep(content, blocks);
-                add(messages, "assistant", &said);
+                if says_something(&blocks) {
+                    add(messages, "assistant", &said);
+                }
                 if why == "tool_use" {
                     let results = use_tools(agent, &blocks)?;
                     add(messages, "user", &format!("[{results}]"));
@@ -116,14 +128,18 @@ fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, 
             _ => {
                 let answer = answer(agent, &blocks)?;
                 // Claude does not take back a message with nothing in it.
-                if let (Some(content), false) = (content, blocks.is_empty()) {
-                    add(messages, "assistant", &keep(content, blocks).0);
+                if let Some(content) = content {
+                    let (said, blocks) = keep(content, blocks);
+                    if says_something(&blocks) {
+                        add(messages, "assistant", &said);
+                    }
                 }
                 return Ok(answer);
             }
         }
     }
-    Err(format!("{} asked for tools {MOST_ROUNDS} times without coming to an answer", agent.name()))
+    let times = if most == 1 { "once" } else { &format!("{most} times") };
+    Err(format!("{} asked for tools {times} without coming to an answer", agent.name()))
 }
 
 fn add(messages: &mut String, role: &str, content: &str) {
@@ -185,13 +201,22 @@ fn kind_of(block: &Json) -> String {
     block.get("type").and_then(Json::text).unwrap_or_default()
 }
 
+/// Whether there is more to these parts than thoughts, which can't be all that
+/// a message has.
+fn says_something(blocks: &[Json]) -> bool {
+    blocks.iter().any(|block| !matches!(kind_of(block).as_str(), "thinking" | "redacted_thinking"))
+}
+
 /// What to send back of a turn, and its parts. If another model took over in
-/// the middle, what the first one thought and wanted to use is left out.
+/// the middle, what the first one thought and wanted to use is left out, and so
+/// is any text with nothing in it, which Claude does not take back.
 fn keep<'a>(content: Json<'a>, blocks: Vec<Json<'a>>) -> (String, Vec<Json<'a>>) {
-    let Some(switch) = blocks.iter().rposition(|b| kind_of(b) == "fallback") else {
+    let blank = |block: &Json| kind_of(block) == "text" && block.get("text").and_then(Json::text).is_some_and(|t| t.trim().is_empty());
+    let switch = blocks.iter().rposition(|b| kind_of(b) == "fallback");
+    if switch.is_none() && !blocks.iter().any(blank) {
         return (content.source().to_string(), blocks);
-    };
-    let kept = |(i, block): &(usize, Json)| *i >= switch || matches!(kind_of(block).as_str(), "text" | "fallback");
+    }
+    let kept = |(i, block): &(usize, Json)| !blank(block) && (*i >= switch.unwrap_or(0) || matches!(kind_of(block).as_str(), "text" | "fallback"));
     let blocks: Vec<Json> = blocks.into_iter().enumerate().filter(kept).map(|(_, block)| block).collect();
     let sources: Vec<&str> = blocks.iter().map(|b| b.source()).collect();
     (format!("[{}]", sources.join(", ")), blocks)

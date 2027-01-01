@@ -16,6 +16,8 @@ pub struct Agent {
     /// What an answer has to be, or null for text.
     answer: *const Kind,
     count: usize,
+    /// How many times it may use tools for one question; 0 is the usual.
+    pub rounds: usize,
     // The tools follow.
 }
 

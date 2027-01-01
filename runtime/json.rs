@@ -163,6 +163,10 @@ impl<'a> Json<'a> {
         found
     }
 
+    pub fn int(self) -> Option<i64> {
+        self.0.parse().ok()
+    }
+
     pub fn text(self) -> Option<String> {
         self.0.starts_with('"').then(|| Reader::new(self.0).string().ok()).flatten()
     }

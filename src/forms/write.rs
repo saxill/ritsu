@@ -541,6 +541,11 @@ impl Writer {
             } else {
                 self.quoted("", &[Part::Text(model.to_string())]);
             }
+            if let Some((rounds, at)) = &agent.rounds {
+                self.put(" ");
+                self.mark(*at);
+                self.put(rounds);
+            }
             for tool in &agent.tools {
                 self.put(" ");
                 self.names(std::slice::from_ref(tool), "");
@@ -562,6 +567,13 @@ impl Writer {
             self.put("model: ");
             self.mark(agent.model_at);
             self.quoted("", &[Part::Text(agent.model.clone())]);
+            self.put("\n");
+        }
+        if let Some((rounds, at)) = &agent.rounds {
+            self.indent(depth + 1);
+            self.put("rounds: ");
+            self.mark(*at);
+            self.put(rounds);
             self.put("\n");
         }
         if !agent.tools.is_empty() {

@@ -374,7 +374,7 @@ impl Parser {
         if !self.open_block()? {
             return self.fail("start a new line after \":\"");
         }
-        let mut agent = Agent { name, about: self.about(), model: String::new(), tools: Vec::new(), line, col };
+        let mut agent = Agent { name, about: self.about(), model: String::new(), tools: Vec::new(), rounds: 0, line, col };
         let before = self.errors.len();
         let mut seen = Vec::new();
         while !matches!(self.peek(), Tok::Dedent | Tok::End) {
@@ -394,10 +394,10 @@ impl Parser {
 
     fn agent_setting(&mut self, agent: &mut Agent, seen: &mut Vec<String>) -> Result<()> {
         let (line, col) = self.here();
-        let word = self.name("\"model\" or \"tools\"")?;
-        if !matches!(word.as_str(), "model" | "tools") {
-            return err(line, col, format!("an agent has \"model\" and \"tools\", not \"{word}\""))
-                .short(format!("agent has model, tools; no {word}"));
+        let word = self.name("\"model\", \"tools\" or \"rounds\"")?;
+        if !matches!(word.as_str(), "model" | "tools" | "rounds") {
+            return err(line, col, format!("an agent has \"model\", \"tools\" and \"rounds\", not \"{word}\""))
+                .short(format!("agent has model, tools, rounds; no {word}"));
         }
         if seen.contains(&word) {
             return err(line, col, format!("this agent already has \"{word}\"")).short(format!("{word} twice"));
@@ -407,6 +407,16 @@ impl Parser {
         }
         if word == "tools" {
             agent.tools = self.tool_names()?;
+        } else if word == "rounds" {
+            match self.peek().clone() {
+                Tok::Int(rounds) if rounds > 0 => {
+                    self.next();
+                    agent.rounds = rounds;
+                }
+                _ => {
+                    return err(line, col, "write the rounds as a whole number from 1 up, like rounds: 20").short("rounds: 20");
+                }
+            }
         } else {
             match self.peek().clone() {
                 Tok::Str(model) if !model.trim().is_empty() => {

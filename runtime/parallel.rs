@@ -131,6 +131,25 @@ pub fn keep(change: web::Change) -> Option<web::Change> {
     }
 }
 
+/// Wait until what this piece of work prints goes to the screen. Gives false
+/// if it never will.
+pub fn wait_for_turn() -> bool {
+    let Some(voice) = (unsafe { VOICE.get().as_mut() }) else { return true };
+    if voice.team.is_inner {
+        return false;
+    }
+    // Every piece before this one has been started, so this ends.
+    loop {
+        if voice.team.turn.load(Ordering::Acquire) == voice.piece {
+            return true;
+        }
+        if voice.team.failed.load(Ordering::Relaxed) < voice.piece {
+            return false;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Show what a piece of work has printed so far, if it is its turn.
 pub fn show() {
     if let Some(voice) = unsafe { VOICE.get().as_mut() } {

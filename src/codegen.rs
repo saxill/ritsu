@@ -124,11 +124,12 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_json_read", &[I, I, I], Some(I)),
     ("rt_env", &[I], Some(I)),
     ("rt_http_get", &[I, I, I], Some(I)),
+    ("rt_http_once", &[I, I, I], Some(I)),
     ("rt_http_post", &[I, I, I, B, I], Some(I)),
     ("rt_http_request", &[I, I, I, I, B, I], Some(I)),
     ("rt_print_value", &[I, I], None),
     ("rt_agent_ask", &[I, I, I], Some(I)),
-    ("rt_agent_go_on", &[I, I, I, I, I], Some(I)),
+    ("rt_agent_go_on", &[I, I, I, I, I, I], Some(I)),
     ("rt_int_power", &[I, I, I], Some(I)),
     ("rt_float_power", &[F, F, I], Some(F)),
     ("rt_int_abs", &[I, I], Some(I)),
@@ -179,6 +180,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_file_exists", &[I], Some(B)),
     ("rt_file_list", &[I, I], Some(I)),
     ("rt_file_real", &[I, I], Some(I)),
+    ("rt_file_size", &[I, I], Some(I)),
     ("rt_file_delete", &[I, I], None),
     ("rt_file_make_folder", &[I, I], None),
     ("rt_serving", &[], None),
@@ -429,11 +431,12 @@ impl Shared<'_> {
             addresses.push((24, self.kind(ty)));
         }
         let mut data = DataDescription::new();
-        let mut bytes = vec![0u8; 40 + 32 * agent.tools.len()];
+        let mut bytes = vec![0u8; 48 + 32 * agent.tools.len()];
         bytes[32..40].copy_from_slice(&(agent.tools.len() as u64).to_le_bytes());
+        bytes[40..48].copy_from_slice(&(agent.rounds as u64).to_le_bytes());
         data.define(bytes.into_boxed_slice());
         for (i, tool) in agent.tools.iter().enumerate() {
-            let (tool, at) = (&program.tools[*tool], 40 + 32 * i);
+            let (tool, at) = (&program.tools[*tool], 48 + 32 * i);
             addresses.push((at, self.text(&tool.name)));
             addresses.push((at + 8, self.text(&tool.about)));
             let input = self.module.declare_anonymous_data(false, false).expect("a new data name");
@@ -1867,13 +1870,16 @@ impl Body<'_, '_, '_> {
             ExprKind::Ask { talk, question, agent } => {
                 let asked = self.look(question);
                 let agent = self.look(agent).word;
-                // A conversation is a group with all its messages in one text.
+                // A conversation is a group with all its messages in one text,
+                // and the number of tokens it has used.
                 let talk_word = self.look(talk).word;
                 let before = self.load(talk_word, 0, &Type::Str);
                 let room = self.builder.create_sized_stack_slot(StackSlotData::new(StackSlotKind::ExplicitSlot, 8, 3));
                 let after = self.builder.ins().stack_addr(I, room, 0);
                 let line = self.line(line);
-                let said = self.call_runtime("rt_agent_go_on", &[agent, asked.word, before, after, line]).unwrap();
+                // Added to as replies come in, also when the question fails.
+                let used = self.builder.ins().iadd_imm_s(talk_word, 8);
+                let said = self.call_runtime("rt_agent_go_on", &[agent, asked.word, before, after, used, line]).unwrap();
                 self.release(asked, &question.ty);
                 let messages = self.builder.ins().load(types::I64, TRUSTED, after, 0);
                 self.keep(talk.root(), messages, &Type::Str);

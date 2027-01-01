@@ -2,6 +2,18 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2027-01-01: Libraries for AI agents
+
+- Five libraries are inside `ritsu`: `import agents`, `files`, `shell`, `web` or `approval`. A file of your own with the same name is used instead.
+- `agents.coder` works in the folder you start it in. `agents.researcher` reads Wikipedia and web pages.
+- `files` can't reach outside that folder or anything hidden. `files.write`, `shell.start` and `web.get` ask first, and only a number shown in the question agrees.
+- `rounds: 20` in an agent limits how often it may use tools. `talk.used` counts the tokens a conversation used.
+- Fixed: an empty text from the model broke every later question in a conversation.
+- Before release, review agents tried to break the libraries. Fixed: long lines could push a command off the screen; writing through a link asked about the wrong file; web redirects went to other sites without asking; a question in parallel work could be invisible; long lines were cut without saying; a pipe or a huge file could hang the program.
+- New: `file.size(path)` (-1 for what is not an ordinary file) and `http.once(url, headers)` (one request, which gives `status`, `body` and `location` and follows nothing).
+- `visible()` now also shows the blank Braille letter as a number.
+- Known: a tool that asks (`files.write`, `shell.start`, `web.get`) always fails under `serve`, where there is no one to ask.
+
 ## 2027-01-01: Ready-made downloads, no Rust needed
 
 - `scripts/package.py` makes one download per kind of computer: `ritsu`, Rust's linker and what it needs, the examples, and the licences of everything inside (`rustls` and `ring` too).
@@ -9,7 +21,7 @@ Newest first. Every change to the language gets a line here.
 - `tests/package.py` unpacks a download where Rust can't be reached, runs examples and builds for other systems.
 - `.github/workflows/downloads.yml` makes and tries all five on GitHub. Pushing a version tag also makes a draft release, hidden until published by hand. Nothing has been released.
 - On a Mac, programs are still linked by Apple's clang: `xcode-select --install`.
-- On GitHub all five build, and Linux, Linux ARM and Windows run without Rust. The two Mac tries failed in the check itself, which could still reach Rust's tools (GitHub installs them with Homebrew). The check is fixed; GitHub has not run it again.
+- On GitHub all five build, and Linux, Linux ARM and Windows run without Rust. The two Mac tries failed in the check itself, which could still reach Rust's tools (GitHub installs them with Homebrew). The check is fixed, and all five downloads now pass on GitHub.
 - Fixed: a program built for Windows now comes out the same every time. The link time was stamped into it, which failed a test on GitHub's Windows machine.
 - Each download carries the licence notices for the linker and LLVM. **Still missing, needed before any release:** musl's own notice file and xxHash's.
 - The Linux downloads are made in an Ubuntu 22.04 container, so they keep working after GitHub drops its 22.04 machines in April 2027.

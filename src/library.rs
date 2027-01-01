@@ -19,12 +19,12 @@ pub struct Function {
 /// What can be used from one of the modules, for messages.
 pub fn names(module: &str) -> &'static [&'static str] {
     match module {
-        "file" => &["read", "write", "append", "exists", "list", "real", "delete", "make_folder"],
+        "file" => &["read", "write", "append", "exists", "list", "real", "size", "delete", "make_folder"],
         "math" => &["sqrt", "floor", "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log2", "log10", "exp", "pi", "e"],
         "random" => &["int", "float", "pick", "shuffle", "seed"],
         "time" => &["now", "sleep", "text"],
         _ => &[
-            "get", "post", "request", "stop", "redirect", "file", "header", "cookie", "body", "set_header", "set_cookie", "set_status",
+            "get", "once", "post", "request", "stop", "redirect", "file", "header", "cookie", "body", "set_header", "set_cookie", "set_status",
         ],
     }
 }
@@ -61,9 +61,16 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
         ("file", "exists") => made(&[path], Bool, "rt_file_exists", false),
         ("file", "list") => made(&[path], texts(), "rt_file_list", true),
         ("file", "real") => made(&[path], Str, "rt_file_real", true),
+        // -1 if there is something there that is not an ordinary file.
+        ("file", "size") => made(&[path], Int, "rt_file_size", true),
         ("file", "delete") => made(&[path], Nothing, "rt_file_delete", true),
         ("file", "make_folder") => made(&[path], Nothing, "rt_file_make_folder", true),
         // What a page can ask about a visitor, and say besides what it shows.
+        // One request that does not follow when the answer points elsewhere.
+        ("http", "once") => {
+            let answer = Type::Group(vec![("status".into(), Int), ("body".into(), Str), ("location".into(), Str)]);
+            made(&[("url", Str), ("headers", texts())], answer, "rt_http_once", true)
+        }
         ("http", "redirect") => made(&[("url", Str)], Nothing, "rt_web_redirect", true),
         ("http", "file") => made(&[("folder", Str), ("name", Str)], Nothing, "rt_web_file", true),
         ("http", "header") => made(&[("name", Str)], Str, "rt_web_header", true),

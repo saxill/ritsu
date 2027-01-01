@@ -610,6 +610,7 @@ impl Reader {
                 return self.fail("say which model it uses, like agent helper claude-opus-5-6").short("agent name model tools \"text\"");
             }
             let model = self.plain_text()?;
+            let rounds = self.rounds();
             let start = self.at;
             let tools = self.names_of_tools()?;
             if self.tokens[start..self.at].iter().any(|t| matches!(t.word, Word::Sign(","))) {
@@ -621,7 +622,7 @@ impl Reader {
                     .short("agent name model tools \"text\"");
             }
             let about = if self.is_text(0) { self.plain_text()?.trim().to_string() } else { String::new() };
-            return Ok(Do::Agent(Box::new(Agent { name, model, model_at, tools, about })));
+            return Ok(Do::Agent(Box::new(Agent { name, model, model_at, rounds, tools, about })));
         }
         let at = self.place();
         if let Some(note) = self.open_block()? {
@@ -629,7 +630,7 @@ impl Reader {
         }
         let (about, mut notes) = self.about();
         self.notes.append(&mut notes);
-        let mut agent = Agent { name, model: String::new(), model_at: at, tools: Vec::new(), about };
+        let mut agent = Agent { name, model: String::new(), model_at: at, rounds: None, tools: Vec::new(), about };
         while !matches!(self.word(), Word::Dedent | Word::End) {
             let at = self.place();
             let note = match self.word().clone() {
@@ -643,11 +644,16 @@ impl Reader {
                     Some(note)
                 }
                 _ => {
-                    let (word, _) = self.name("\"model\" or \"tools\"")?;
+                    let (word, _) = self.name("\"model\", \"tools\" or \"rounds\"")?;
                     self.need(":")?;
                     if word == "model" {
                         agent.model_at = self.place();
                         agent.model = self.plain_text()?.trim().to_string();
+                    } else if word == "rounds" {
+                        agent.rounds = self.rounds();
+                        if agent.rounds.is_none() {
+                            return self.fail("write the rounds as a whole number from 1 up, like rounds: 20");
+                        }
                     } else {
                         agent.tools = self.names_of_tools()?;
                     }
@@ -660,6 +666,14 @@ impl Reader {
             self.next();
         }
         Ok(Do::Agent(Box::new(agent)))
+    }
+
+    /// The number of rounds of an agent, if one comes next.
+    fn rounds(&mut self) -> Option<(String, Place)> {
+        let at = self.place();
+        let Word::Value(Node { what: What::Number(rounds), .. }) = self.word().clone() else { return None };
+        self.next();
+        Some((rounds, at))
     }
 
     /// (name is str, temp is int = 5), or in the agent syntax: name temp:int=5

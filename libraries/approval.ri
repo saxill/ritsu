@@ -1,0 +1,100 @@
+# Asks the person before something happens. The libraries that write files or
+# run programs use this, and so can a program of yours:
+#
+#   import approval
+#   if approval.given("Send this report?", report):
+#       send(report)
+#
+# Only the number in the question agrees, so that nothing typed early, and
+# nothing a model wrote, can say yes for you.
+
+PAGE = 20    # rows of the screen before it waits
+WIDTH = 78   # places in a row; a longer line goes on in the next
+
+# A run of space too wide to see past is said as a number.
+func short_space(gap is str) -> str:
+    wide = len(gap) + gap.count("\t") * 7
+    return f"({len(gap)} spaces)" if wide > 40 else gap
+
+func packed(line is str) -> str:
+    parts is list[str] = []
+    gap is list[str] = []
+    for c in line:
+        if c.is_space():
+            gap.add(c)
+        else:
+            parts.add(short_space(gap.join("")))
+            parts.add(c)
+            gap = []
+    parts.add(short_space(gap.join("")))
+    return parts.join("")
+
+func empty_lines(count is int) -> list[str]:
+    return [f"({count} empty lines)"] if count > 3 else ["" for i in range(count)]
+
+# What is shown: nothing in it is hidden, or far enough away to be missed.
+func shown(details is str) -> list[str]:
+    lines is list[str] = []
+    empty = 0
+    for line in details.replace("\r\n", "\n").visible().lines():
+        if line.trim() == "":
+            empty += 1
+            continue
+        lines += empty_lines(empty)
+        lines.add(packed(line))
+        empty = 0
+    return lines + empty_lines(empty)
+
+# The rows it takes on the screen. A new line starts with "| ", and one that
+# only goes on with the line before it with "> ".
+func rows(details is str) -> list[str]:
+    out is list[str] = []
+    for line in shown(details):
+        mark = "| "
+        row is list[str] = []
+        used = 0
+        for c in line:
+            # Letters of some writing are twice as wide, and a tab is wider.
+            wide = 8 if c == "\t" else (1 if ord(c) < 128 else 2)
+            if used + wide > WIDTH:
+                out.add(mark + row.join(""))
+                mark = "> "
+                row = []
+                used = 0
+            row.add(c)
+            used += wide
+        out.add(mark + row.join(""))
+    return out
+
+func show(details is str):
+    used = 0
+    left = rows(details)
+    for i in range(len(left)):
+        row = left[i]
+        if used >= PAGE:
+            input(f"-- {len(left) - i} more rows below; press Enter --")
+            used = 0
+        print(row)
+        used += 1
+
+func given(question is str, details is str = "") -> bool:
+    show(details)
+    asked = question.replace("\n", " ").visible()
+    if len(asked) > 200:
+        show(asked)
+        asked = "Agree to all that is above?"
+    # The time as well, in case the program made chance repeat itself.
+    number = 100 + (random.int(0, 899) + (time.now() * 1000 -> int)) % 900
+    typed = input(f"{asked} Type {number} to agree, or just Enter to refuse: ")
+    return typed.trim() == (number -> str)
+
+test "nothing is hidden":
+    assert shown("a\rb" + chr(27) + "\r\nc") == ["a<13>b<27>", "c"]
+    assert shown("a" + "\n" * 5 + "b") == ["a", "(4 empty lines)", "b"]
+    assert shown("a\n\nb") == ["a", "", "b"]
+    assert shown("x" + " " * 100 + "y") == ["x(100 spaces)y"]
+    assert shown("\tx  y") == ["\tx  y"]
+    assert rows("a" * 100) == ["| " + "a" * 78, "> " + "a" * 22]
+    assert rows("a\n\nb") == ["| a", "| ", "| b"]
+    # A row never wraps by itself, however wide its letters are.
+    assert rows("中" * 40) == ["| " + "中" * 39, "> 中"]

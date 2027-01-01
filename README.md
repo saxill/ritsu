@@ -55,6 +55,19 @@ agent helper:
 print(helper.ask("Do I need an umbrella in Delhi?"))
 ```
 
+**Agents that are ready to use** are built into `ritsu`:
+
+```python
+import agents
+
+talk = agents.coder()                  # reads, writes and runs in this folder
+print(talk.ask("Make the tests pass"))
+print(talk.used, "tokens")
+print(agents.researcher.ask("Why do cats purr?"))
+```
+
+Their tools (`files`, `shell`, `web`) can go into an agent of your own. Writing a file, running a program and opening a web page ask you first, and files outside the folder or hidden (such as `.env`) can't be reached. A program you agree to run can do anything you can, so read the question.
+
 ## What you get
 
 - **One command** builds and runs a program. No setup files.

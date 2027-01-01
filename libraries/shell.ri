@@ -1,0 +1,35 @@
+# A tool that runs a program, after asking. What runs can do anything that you
+# can, so read what you agree to.
+#
+#   import shell
+#
+#   agent helper:
+#       model: "claude-opus-5-6"
+#       tools: [shell.start]
+
+import approval
+
+MOST = 8000    # letters kept from the end of what a program prints
+
+func end(text is str) -> str:
+    return text if len(text) <= MOST else "(the start is left out)\n" + text[-MOST:]
+
+tool start(command is list[str]) -> str:
+    "Run a program and see what it prints, like [\"python3\", \"test.py\"]. There is no shell, so no pipes, * or &&."
+    line = command -> str
+    if len(line) <= 150:
+        agreed = approval.given(f"Run {line}?")
+    else:
+        # Each between quotes, so that none can pass for two, or for a new line.
+        each = [([part] -> str)[1:-1] for part in command]
+        name = each[0] if len(each[0]) <= 60 else "the program"
+        agreed = approval.given(f"Run {name} with all that is above?", each.join("\n"))
+    if not agreed:
+        return "The person said no."
+    done = run(command)
+    return f"status {done.status}\n{end(done.out)}{end(done.err)}"
+
+test "the end of a long output is kept":
+    assert end("ab") == "ab"
+    assert end("x" * MOST + "end").ends_with("xend")
+    assert end("x" * MOST + "end").starts_with("(the start is left out)")

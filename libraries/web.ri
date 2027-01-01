@@ -1,0 +1,196 @@
+# Tools to look things up: Wikipedia, and any page of the web after asking.
+#
+#   import web
+#
+#   agent helper:
+#       model: "claude-opus-5-6"
+#       tools: [web.search, web.article, web.get]
+
+import approval
+
+SITE = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2"
+HEADERS = ["User-Agent: ritsu"]
+MOST = 20000    # letters of a page or article that are kept
+BIG = 2000000   # letters of a page that are looked at
+BLOCKS = ["p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "nav", "pre", "blockquote", "title"]
+
+group Article(title is str, extract is str = "")
+
+# These mean something in an address.
+func in_address(text is str) -> str:
+    return text.replace("%", "%25").replace("&", "%26").replace("#", "%23").replace("+", "%2B")
+
+func cut(text is str) -> str:
+    return text if len(text) <= MOST else text[:MOST] + "\n(the rest is left out)"
+
+# The letter with this number, written as in "&#8217;" or "&#xe9;".
+func numbered(code is str) -> str:
+    digits = "0123456789abcdef"
+    base = 16 if code.lower().starts_with("x") else 10
+    text = code[1:].lower() if base == 16 else code
+    number = 0
+    if text == "" or len(text) > 7:
+        return ""
+    for c in text:
+        value = digits.find(c)
+        if value < 0 or value >= base:
+            return ""
+        number = number * base + value
+    try:
+        return chr(number)
+    except:
+        return ""
+
+func characters(text is str) -> str:
+    parts = text.split("&#")
+    out = [parts[0]]
+    for part in parts[1:]:
+        end = part[:10].find(";")
+        letter = numbered(part[:end]) if end > 0 else ""
+        # "&" itself is put back last, so that it is not read twice.
+        out.add(letter.replace("&", "&amp;") + part[end + 1:] if letter != "" else "&#" + part)
+    text = out.join("").replace("&mdash;", "—").replace("&ndash;", "–").replace("&hellip;", "…").replace("&rsquo;", "’").replace("&lsquo;", "‘").replace("&rdquo;", "”").replace("&ldquo;", "“").replace("&eacute;", "é")
+    return text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
+
+# Where a tag ends: the first ">" that is not between quotes, or -1.
+func tag_end(piece is str) -> int:
+    end = piece.find(">")
+    if end < 0 or not ("=" in piece[:end]):
+        return end
+    quote = ""
+    before = ""
+    i = 0
+    for c in piece:
+        if quote != "":
+            if c == quote:
+                quote = ""
+        elif c == ">":
+            return i
+        elif before == "=" and (c == "\"" or c == "'"):
+            quote = c
+        if not c.is_space():
+            before = c
+        i += 1
+    # The quote never closes, so it did not mean anything.
+    return end
+
+# The words of a web page, without its tags, comments, scripts and styles.
+func plain(page is str) -> str:
+    pieces = page.split("<")
+    out = [pieces[0]]
+    skip = ""
+    comment = False
+    for piece in pieces[1:]:
+        if comment:
+            close = piece.find("-->")
+            if close >= 0:
+                comment = False
+                out.add(piece[close + 3:])
+            continue
+        if skip == "" and piece.starts_with("!--"):
+            close = piece.find("-->")
+            if close >= 0:
+                out.add(piece[close + 3:])
+            else:
+                comment = True
+            continue
+        # "<" starts a tag only before a name, as in "a < b" it does not.
+        if piece == "" or not (piece[0].lower() in "abcdefghijklmnopqrstuvwxyz/!?"):
+            if skip == "":
+                out.add("<" + piece)
+            continue
+        end = tag_end(piece)
+        if end < 0:
+            if skip == "":
+                out.add("<" + piece)
+            continue
+        tag = piece[:end]
+        words = tag.replace("/", " ").split()
+        name = words[0].lower() if len(words) > 0 else ""
+        if skip != "":
+            if name == skip and tag.starts_with("/"):
+                skip = ""
+                out.add(piece[end + 1:])
+            continue
+        if name in ["script", "style"] and not tag.starts_with("/"):
+            skip = name
+            continue
+        if name in BLOCKS:
+            out.add("\n")
+        out.add(piece[end + 1:])
+    lines = [line.split().join(" ") for line in out.join("").split("\n")]
+    return characters([line for line in lines if line != ""].join("\n"))
+
+# The site an address is on: "https://example.com:8080".
+func site_of(url is str) -> str:
+    parts = url.split("/")
+    site = parts[2].split("?")[0].split("#")[0]
+    return parts[0].lower() + "//" + site.lower()
+
+# Ask to open an address. The site is said right next to the number, and a long
+# address is shown above it a screen at a time.
+func may_open(url is str) -> bool:
+    if len(url) <= 100:
+        return approval.given(f"Open {url}?")
+    site = site_of(url)
+    # The end of a name says whose site it is, so the start is what is cut.
+    if len(site) > 70:
+        site = site.split("//")[0] + "//..." + site[-60:]
+    return approval.given(f"Open the address above ({len(url)} letters), on {site}?", url)
+
+func check_address(url is str):
+    if not (url.starts_with("http://") or url.starts_with("https://")) or any([ord(c) <= 32 or ord(c) >= 127 for c in url]):
+        fail("give a whole address that starts with https:// or http://, with other letters written as %XX")
+
+tool search(words is str) -> list[str]:
+    "Titles of Wikipedia articles about these words, the best first."
+    found = http.get(f"{SITE}&list=search&srlimit=5&srsearch={in_address(words)}", HEADERS) -> (query is (search is list[Article]))
+    return [result.title for result in found.query.search]
+
+tool article(title is str) -> str:
+    "The text of a Wikipedia article, by its exact title."
+    found = http.get(f"{SITE}&prop=extracts&explaintext=1&redirects=1&titles={in_address(title)}", HEADERS) -> (query is (pages is list[Article]))
+    text = found.query.pages[0].extract
+    if text == "":
+        fail(f"there is no article called {title}; search first")
+    return cut(text)
+
+tool get(url is str) -> str:
+    "The text of a web page. The person is asked first, because the address itself tells the site something."
+    check_address(url)
+    if not may_open(url):
+        return "The person said no."
+    at = url
+    for moves in range(6):
+        page = http.once(at, HEADERS)
+        if page.location == "":
+            if page.status >= 400:
+                fail(f"{site_of(at)} answered {page.status}")
+            text = cut(plain(page.body[:BIG]))
+            return text + "\n(only the start of the page was read)" if len(page.body) > BIG else text
+        check_address(page.location)
+        if at.starts_with("https://") and not page.location.starts_with("https://"):
+            fail(f"{site_of(at)} sent this on to an address that is not https, which is not safe")
+        # The person agreed to one site, not to wherever it points.
+        if site_of(page.location) != site_of(at):
+            print(f"{site_of(at)} sends this on to another site.")
+            if not may_open(page.location):
+                return "The person said no."
+        at = page.location
+    fail(f"{site_of(url)} keeps sending this somewhere else")
+
+test "a page becomes its words":
+    assert plain("<h1>A &amp; B</h1><!-- <p>no</p> --><script>x = '<p>'</script><p>one <b>two</b><br/>3 < 4</p>") == "A & B\none two\n3 < 4"
+    assert plain("<p>a</p><script>var x = '<!--';</script><p>b<!-->c</p><!-- d -- > <e> --><p>f</p>") == "a\nbc\nf"
+    assert plain("<p>Use a < b and c > d, 3 <4 too.</p>") == "Use a < b and c > d, 3 <4 too."
+    assert plain("<a title=\"a>b\">link</a>") == "link"
+    assert plain("it&#8217;s caf&#xe9; &mdash; ok &#99999999999; &#oops;") == "it’s café — ok &#99999999999; &#oops;"
+    assert plain("<a title='12\" ruler' href=\"/x\">12 inch ruler</a><p>next</p>") == "12 inch ruler\nnext"
+    assert plain("<style title='=\"'>.a{color:red}</style><p>after</p>") == "after"
+    # An unclosed quote must not take for ever.
+    start = time.now()
+    assert plain("<a t=\"" + ">" * 200000) != ""
+    assert time.now() - start < 3.0
+
+test "an address is kept whole":
+    assert in_address("C++ & #1 100%") == "C%2B%2B %26 %231 100%25"

@@ -28,6 +28,20 @@ pub unsafe extern "C" fn rt_file_read(path: *const Str, line: i64) -> *mut Str {
     new_text(&or_fail(read(unsafe { text(path) }), line))
 }
 
+/// The bytes in an ordinary file, or -1 for what is there but is not one,
+/// like a folder or a pipe. A file that is not there yet has none.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_file_size(path: *const Str, line: i64) -> i64 {
+    let path = unsafe { text(path) };
+    let size = use_file(path).and_then(|()| match std::fs::metadata(path) {
+        Ok(found) if found.is_file() => Ok(found.len() as i64),
+        Ok(_) => Ok(-1),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(0),
+        Err(e) => Err(format!("could not look at {path:?}: {}", why(&e))),
+    });
+    or_fail(size, line)
+}
+
 fn read(path: &str) -> Result<String> {
     use_file(path)?;
     let bytes = std::fs::read(path).map_err(|e| {
@@ -134,6 +148,15 @@ pub unsafe extern "C" fn rt_file_make_folder(path: *const Str, line: i64) {
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn rt_input(prompt: *const Str, line: i64) -> *mut Str {
+    // What a program that serves an AI app reads is the app talking.
+    if crate::serve::is_serving() {
+        or_fail(Err::<(), String>("there is no one to ask while serving an AI app".into()), line);
+    }
+    // In parallel work, what is asked must be on the screen before anything is
+    // read, or the person would answer a question they can't see.
+    if !crate::parallel::wait_for_turn() {
+        or_fail(Err::<(), String>("input() can't be used in parallel work inside other parallel work, or after some of it failed".into()), line);
+    }
     say!("{}", unsafe { text(prompt) });
     flush();
     new_text(&or_fail(read_line(), line))

@@ -1,5 +1,7 @@
 //! A program can be made of several files. "import helpers" loads helpers.ri
 //! or helpers.ria from the same folder, and what is in it is used as helpers.name.
+//! A few libraries come with ritsu and can be imported from any folder. A file
+//! of your own with the same name is used instead.
 //!
 //! All files are joined into one program before it is checked. Whatever comes
 //! from helpers.ri then has "helpers." in front of its name everywhere, and
@@ -20,7 +22,16 @@ use crate::forms::{self, Form};
 use crate::{library, parser};
 
 /// A line number holds the number of its file above this bit.
-const FILE: u32 = 32;
+pub const FILE: u32 = 32;
+
+/// The libraries that come with ritsu, written in it.
+const LIBRARIES: [(&str, &str); 5] = [
+    ("agents", include_str!("../libraries/agents.ri")),
+    ("approval", include_str!("../libraries/approval.ri")),
+    ("files", include_str!("../libraries/files.ri")),
+    ("shell", include_str!("../libraries/shell.ri")),
+    ("web", include_str!("../libraries/web.ri")),
+];
 
 pub struct File {
     /// Without ".ri" or ".ria".
@@ -28,6 +39,8 @@ pub struct File {
     /// Which of the two syntaxes it is written in.
     form: Form,
     text: String,
+    /// Whether it is one that comes with ritsu.
+    library: bool,
 }
 
 /// Every file of a program. The first one is what the user runs.
@@ -35,7 +48,9 @@ pub struct Files(Vec<File>);
 
 impl File {
     fn full_name(&self) -> String {
-        format!("{}.{}", self.name, self.form.ending())
+        let full = format!("{}.{}", self.name, self.form.ending());
+        // Said this way, it is not taken for a file of that name in the folder.
+        if self.library { format!("the library {full}") } else { full }
     }
 }
 
@@ -101,7 +116,7 @@ pub fn open(source: &Path) -> std::result::Result<Files, String> {
     let text = read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let form = source.extension().and_then(|e| e.to_str()).and_then(Form::of).unwrap_or(Form::Human);
-    Ok(Files(vec![File { name, form, text }]))
+    Ok(Files(vec![File { name, form, text, library: false }]))
 }
 
 fn read(path: &Path) -> std::result::Result<String, String> {
@@ -129,13 +144,13 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
     let mut index = 0;
     while index < files.0.len() {
         let read = forms::lex(&files.0[index].text, files.0[index].form, index << FILE).and_then(parser::parse);
-        let form = files.0[index].form;
+        let (form, library) = (files.0[index].form, files.0[index].library);
         let program = read.unwrap_or_else(|found| {
             errors.extend(found);
             Program::default()
         });
         for import in &program.imports {
-            match find(import, form, folder, &found, &nearby, files) {
+            match find(import, form, library, folder, &found, &nearby, files) {
                 Ok(Some(file)) => files.0.push(file),
                 Ok(None) => {}
                 Err(e) => errors.push(e),
@@ -150,7 +165,8 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
 
     let names: Vec<Names> = programs.iter().map(names_of).collect();
     let shown = files.names();
-    let mut whole = Program { files: shown.clone(), ..Default::default() };
+    let libraries = files.0.iter().map(|file| file.library).collect();
+    let mut whole = Program { files: shown.clone(), libraries, ..Default::default() };
     for (index, program) in programs.into_iter().enumerate() {
         let imports = program.imports.iter().filter_map(|i| Some((i.name.clone(), files.0.iter().skip(1).position(|f| f.name == i.name)? + 1)));
         let own = if index == 0 { String::new() } else { format!("{}.", files.0[index].name) };
@@ -162,8 +178,8 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
 }
 
 /// The file that is meant, unless it is loaded already. `wanted` is the syntax
-/// of the file that imports it.
-fn find(import: &Named, wanted: Form, folder: &Path, found: &[(String, Form)], nearby: &[String], files: &Files) -> Result<Option<File>> {
+/// of the file that imports it, and `by_library` says that it is a library.
+fn find(import: &Named, wanted: Form, by_library: bool, folder: &Path, found: &[(String, Form)], nearby: &[String], files: &Files) -> Result<Option<File>> {
     let Named { name, line, col } = import;
     if library::MODULES.contains(&name.as_str()) {
         return err(*line, *col, format!("\"{name}\" is built in, so it needs no import")).short(format!("{name} needs no import"));
@@ -171,13 +187,24 @@ fn find(import: &Named, wanted: Form, folder: &Path, found: &[(String, Form)], n
     if BUILT_IN.contains(&name.as_str()) {
         return err(*line, *col, format!("\"{name}\" is built in; give the file another name")).short(format!("{name} is built in"));
     }
-    if *name == files.0[0].name {
+    // A library uses libraries, whatever is in the folder. A program uses the
+    // file of that name in its folder first.
+    let library = LIBRARIES.iter().find(|(library, _)| library == name).filter(|_| by_library || !nearby.contains(name));
+    if *name == files.0[0].name && !by_library {
         let own = files.0[0].full_name();
         return err(*line, *col, format!("{own} is the program itself; put what both files need in a third one"))
             .short(format!("{own} is the program itself"));
     }
-    if files.0.iter().any(|file| file.name == *name) {
+    if let Some(loaded) = files.0.iter().find(|file| file.name == *name) {
+        if loaded.library != library.is_some() {
+            let own = format!("{name}.{}", if loaded.library { wanted.ending() } else { loaded.form.ending() });
+            let msg = format!("{own} has the same name as a library that this program uses; give your file another name");
+            return err(*line, *col, msg).short(format!("{own} clashes with a library; rename it"));
+        }
         return Ok(None);
+    }
+    if let Some((_, text)) = library {
+        return Ok(Some(File { name: name.clone(), form: Form::Human, text: text.to_string(), library: true }));
     }
     let asked = format!("{name}.{}", wanted.ending());
     if !nearby.contains(name) {
@@ -203,7 +230,7 @@ fn find(import: &Named, wanted: Form, folder: &Path, found: &[(String, Form)], n
             return err(*line, *col, msg).short(format!("{name}.ri and {name}.ria differ"));
         }
     }
-    Ok(Some(File { name: name.clone(), form, text }))
+    Ok(Some(File { name: name.clone(), form, text, library: false }))
 }
 
 /// What does the work of something that Python programs import.
@@ -272,10 +299,10 @@ impl Resolver<'_> {
             f.name = format!("{}{}", self.own, f.name);
             whole.funcs.push(Rc::new(f));
         }
-        for Agent { name, about, model, mut tools, line, col } in program.agents {
+        for Agent { name, about, model, mut tools, rounds, line, col } in program.agents {
             self.taken(&name, line, col);
             tools.iter_mut().for_each(|tool| self.tool(tool));
-            whole.agents.push(Agent { name: format!("{}{name}", self.own), about, model, tools, line, col });
+            whole.agents.push(Agent { name: format!("{}{name}", self.own), about, model, tools, rounds, line, col });
         }
         for page in program.pages {
             let page = self.func(page);

@@ -245,6 +245,7 @@ pub struct Agent {
     pub about: String,
     pub model: String,
     pub tools: Vec<usize>,
+    pub rounds: i64,
 }
 
 /// A function that answers visitors.
