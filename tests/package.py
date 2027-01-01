@@ -28,7 +28,7 @@ def main():
     if len(sys.argv) < 2:
         sys.exit(__doc__)
     if rust_is_reachable():
-        fail("Rust can still be reached here; hide it first")
+        fail(f"Rust can still be reached here ({shutil.which('rustc')}); hide it first")
     windows = os.name == "nt"
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as work:
         work = os.path.realpath(work)

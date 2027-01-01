@@ -93,10 +93,17 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: |
+          python="$(command -v python3)"
+          # GitHub's Macs install Rust's tools with Homebrew, outside the folders moved below,
+          # so the try also gets only the folders every Mac has on its PATH.
+          if [ "$RUNNER_OS" = macOS ]; then
+            which -a rustc rustup || true
+            export PATH=/usr/bin:/bin:/usr/sbin:/sbin
+          fi
           for folder in "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}"; do
             if [ -e "$folder" ]; then mv "$folder" "$folder.away"; fi
           done
-          python3 -B tests/package.py dist/ritsu-${{ matrix.name }}.*
+          "$python" -B tests/package.py dist/ritsu-${{ matrix.name }}.*
 
   draft-release:
     if: startsWith(github.ref, 'refs/tags/v')

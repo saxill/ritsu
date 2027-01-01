@@ -9,10 +9,10 @@ Newest first. Every change to the language gets a line here.
 - `tests/package.py` unpacks a download where Rust can't be reached, runs examples and builds for other systems.
 - `.github/workflows/downloads.yml` makes and tries all five on GitHub. Pushing a version tag also makes a draft release, hidden until published by hand. Nothing has been released.
 - On a Mac, programs are still linked by Apple's clang: `xcode-select --install`.
-- Tried so far: only the Intel Mac download, made without the ARM parts. The other four are untested.
+- On GitHub all five build, and Linux, Linux ARM and Windows run without Rust. The two Mac tries failed in the check itself, which could still reach Rust's tools (GitHub installs them with Homebrew). The check is fixed; GitHub has not run it again.
 - Fixed: a program built for Windows now comes out the same every time. The link time was stamped into it, which failed a test on GitHub's Windows machine.
 - Each download carries the licence notices for the linker and LLVM. **Still missing, needed before any release:** musl's own notice file and xxHash's.
-- The Linux downloads are made in an Ubuntu 22.04 container, so they keep working after GitHub drops its 22.04 machines in April 2027. The container steps have not run yet.
+- The Linux downloads are made in an Ubuntu 22.04 container, so they keep working after GitHub drops its 22.04 machines in April 2027.
 - The repository is public now.
 
 ## 2026-12-30: Ready to be a public repository
