@@ -80,7 +80,9 @@ fn refusals_stop_the_program_unless_asked_about() {
 
 #[test]
 fn an_unreachable_site_is_explained() {
-    let port = TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    // Nothing listens on port 1. A port that was only just given back can be
+    // handed to the server of another test.
+    let port = 1;
     let site = format!("http://127.0.0.1:{port}");
     let ran = run("print(http.get(env(\"SITE\")))\n", &[("SITE", &site)]);
     assert_eq!(ran.status, Some(1));
