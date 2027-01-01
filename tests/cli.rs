@@ -29,6 +29,45 @@ fn copies_are_listed_by_line() {
     assert_eq!(String::from_utf8_lossy(&done.stdout), "line 2: copies a list[int]\n");
 }
 
+/// A downloaded copy keeps its linker beside it, and people reach it through a
+/// shortcut. That linker has to be the one used, and it must not be told to
+/// look for libraries in folders of the computer that made the download.
+#[cfg(unix)]
+#[test]
+fn the_linker_beside_ritsu_is_used() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join("beside");
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(dir.join("download")).unwrap();
+    fs::create_dir_all(dir.join("shortcuts")).unwrap();
+    fs::copy(env!("CARGO_BIN_EXE_ritsu"), dir.join("download/ritsu")).unwrap();
+    symlink(dir.join("download/ritsu"), dir.join("shortcuts/ritsu")).unwrap();
+    // A stand-in linker that notes what it was told, then gives up.
+    let linker = dir.join("download/rust-lld");
+    fs::write(&linker, "#!/bin/sh\necho \"libraries=$LD_LIBRARY_PATH\" > \"$0.called\"\nexit 1\n").unwrap();
+    fs::set_permissions(&linker, fs::Permissions::from_mode(0o755)).unwrap();
+    fs::write(dir.join("a.ri"), "print(1)\n").unwrap();
+    Command::new(dir.join("shortcuts/ritsu"))
+        .args(["build", "a.ri", "--for", "linux", "-o", "a-linux"])
+        .current_dir(&dir)
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .unwrap();
+    let called = fs::read_to_string(dir.join("download/rust-lld.called")).expect("the linker beside ritsu was not used");
+    assert_eq!(called, "libraries=\n");
+}
+
+/// The same source gives the same file, whenever it is built.
+#[test]
+fn a_program_built_later_is_the_same_file() {
+    for target in ["windows", "linux"] {
+        let name = format!("again-{target}");
+        let first = build_for(target, &name);
+        std::thread::sleep(std::time::Duration::from_millis(1100));
+        assert!(build_for(target, &name) == first, "the {target} program changed with the time of day");
+    }
+}
+
 fn build_for(target: &str, out: &str) -> Vec<u8> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"));
     let out = Path::new(env!("CARGO_TARGET_TMPDIR")).join(out);

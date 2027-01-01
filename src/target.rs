@@ -71,6 +71,8 @@ impl Target {
         } else if self.is_windows() {
             command.args(["-flavor", "gnu", "-m", "i386pep", "--gc-sections", "-s", "--subsystem", "console"]);
             command.args(["--entry", "rt_windows_start", "--stack", "67108864"]);
+            // Windows programs otherwise carry the time they were linked, so no two are alike.
+            command.arg("--no-insert-timestamp");
             command.arg(at("program.o")).arg(at("libritsu_rt.a"));
             // What it uses of Windows itself.
             command.args(self.parts.iter().filter(|(name, _)| name.ends_with(".lib")).map(|(name, _)| at(name)));
@@ -121,15 +123,19 @@ impl Target {
     }
 }
 
-/// Rust's own linker, which can link for Linux and Windows from anywhere.
+/// Rust's own linker, which can link for Linux and Windows from anywhere. A
+/// downloaded copy of ritsu brings it along; one built here uses Rust's.
 fn lld() -> Result<Command, String> {
     let name = format!("rust-lld{}", std::env::consts::EXE_SUFFIX);
+    if let Some(linker) = beside_ritsu(&name) {
+        // It finds its own libraries, in "lib" next to the folder it is in.
+        return Ok(Command::new(linker));
+    }
     let sysroot = Path::new(env!("RITSU_SYSROOT"));
-    let beside = std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.join(&name)));
-    let installed = sysroot.join("lib/rustlib").join(env!("RITSU_HOST")).join("bin").join(&name);
-    let Some(linker) = beside.into_iter().chain([installed]).find(|p| p.is_file()) else {
-        return Err("could not find the linker \"rust-lld\"; it comes with Rust, from https://rustup.rs".into());
-    };
+    let linker = sysroot.join("lib/rustlib").join(env!("RITSU_HOST")).join("bin").join(&name);
+    if !linker.is_file() {
+        return Err("could not find the linker \"rust-lld\". In a downloaded copy of ritsu it belongs in the same folder as ritsu; otherwise it comes with Rust, from https://rustup.rs".into());
+    }
     let mut command = Command::new(linker);
     for variable in ["DYLD_LIBRARY_PATH", "LD_LIBRARY_PATH"] {
         command.env(variable, sysroot.join("lib"));
@@ -141,4 +147,11 @@ fn lld() -> Result<Command, String> {
         command.env("PATH", path);
     }
     Ok(command)
+}
+
+/// A file in the folder ritsu is in, also when ritsu was reached through a shortcut.
+fn beside_ritsu(name: &str) -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let real = std::fs::canonicalize(&exe).ok();
+    [Some(exe), real].into_iter().flatten().filter_map(|exe| Some(exe.parent()?.join(name))).find(|p| p.is_file())
 }

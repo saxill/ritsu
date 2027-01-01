@@ -1,0 +1,117 @@
+# Makes the download for each kind of computer and tries it where Rust can't be
+# reached. Pushing a tag such as v0.1.0 also gathers them into a draft release,
+# which stays hidden until someone publishes it by hand.
+name: downloads
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    branches: ["**"]
+    paths: ["scripts/package.py", "tests/package.py", ".github/workflows/downloads.yml", "src/target.rs", "build.rs"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: mac
+            os: macos-15-intel
+            targets: aarch64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu
+          - name: mac-arm
+            os: macos-latest
+            targets: x86_64-apple-darwin x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu
+          - name: linux
+            os: ubuntu-latest
+            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu
+          - name: linux-arm
+            os: ubuntu-24.04-arm
+            targets: x86_64-unknown-linux-musl aarch64-unknown-linux-musl x86_64-pc-windows-gnu
+          - name: windows
+            os: windows-latest
+            targets: x86_64-pc-windows-gnu x86_64-unknown-linux-musl aarch64-unknown-linux-musl
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os != 'Linux'
+        run: rustup update stable && rustup default stable
+      - if: runner.os != 'Linux'
+        run: rustup target add ${{ matrix.targets }}
+      - if: runner.os != 'Linux'
+        run: python3 scripts/package.py
+        shell: bash
+      # On the oldest Linux offered, so that the download runs on as many as it can.
+      # In a container, because GitHub's own 22.04 machines end in April 2027.
+      - if: runner.os == 'Linux'
+        env:
+          TARGETS: ${{ matrix.targets }}
+        run: |
+          docker run --rm -e TARGETS -e DEBIAN_FRONTEND=noninteractive -v "$PWD:/here" -w /here ubuntu:22.04 sh -ec '
+            apt-get update -qq
+            apt-get install -qq -y build-essential clang curl ca-certificates git python3 >/dev/null
+            curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
+            . "$HOME/.cargo/env"
+            rustup target add $TARGETS
+            git config --global --add safe.directory /here
+            python3 -B scripts/package.py'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ritsu-${{ matrix.name }}
+          path: dist/ritsu-${{ matrix.name }}.*
+          if-no-files-found: error
+
+  try:
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: mac, os: macos-15-intel }
+          - { name: mac-arm, os: macos-latest }
+          - { name: linux, os: ubuntu-latest }
+          - { name: linux-arm, os: ubuntu-24.04-arm }
+          - { name: windows, os: windows-latest }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ritsu-${{ matrix.name }}
+          path: dist
+      # A bare system: no Rust, no compiler, and as old as the download is meant for.
+      - name: try it on a bare Ubuntu 22.04
+        if: runner.os == 'Linux'
+        run: |
+          docker run --rm -e DEBIAN_FRONTEND=noninteractive -v "$PWD:/here" -w /here ubuntu:22.04 sh -ec "
+            apt-get update -qq
+            apt-get install -qq -y python3 >/dev/null
+            python3 -B tests/package.py dist/ritsu-${{ matrix.name }}.tar.gz"
+      - name: try it with Rust taken away
+        if: runner.os != 'Linux'
+        shell: bash
+        run: |
+          for folder in "${RUSTUP_HOME:-$HOME/.rustup}" "${CARGO_HOME:-$HOME/.cargo}"; do
+            if [ -e "$folder" ]; then mv "$folder" "$folder.away"; fi
+          done
+          python3 -B tests/package.py dist/ritsu-${{ matrix.name }}.*
+
+  draft-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: try
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --draft
+          --title "Ritsu $GITHUB_REF_NAME"
+          --notes "Unpack and run bin/ritsu; no Rust needed. On a Mac, first run: xcode-select --install"

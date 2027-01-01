@@ -2,3 +2,4 @@ target/
 .cargo-home/
 fuzz-out/
 .claude/
+dist/

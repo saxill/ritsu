@@ -66,6 +66,26 @@ print(helper.ask("Do I need an umbrella in Delhi?"))
 
 ## Install
 
+### Ready-made download
+
+No Rust needed. Downloads will be on the [releases page](https://github.com/saxill/ritsu/releases). **No release is out yet;** until one is, build from source.
+
+| Computer | File |
+|---|---|
+| Mac with an Intel chip | `ritsu-mac.tar.gz` |
+| Mac with an Apple chip | `ritsu-mac-arm.tar.gz` |
+| Linux, x86-64 | `ritsu-linux.tar.gz` |
+| Linux, ARM | `ritsu-linux-arm.tar.gz` |
+| Windows, x86-64 | `ritsu-windows.zip` |
+
+Unpack it, go into the folder and run `bin/ritsu run examples/hello.ri`. Keep `bin` and `lib` together.
+
+- **Mac:** you still need Apple's command line tools: `xcode-select --install`. The download is not signed by Apple, so if macOS refuses to open it, run `xattr -dr com.apple.quarantine ~/Downloads/ritsu-mac` (`ritsu-mac-arm` on an Apple chip; change the path if you unpacked it elsewhere).
+- **Linux:** needs glibc 2.35 or newer (Ubuntu 22.04, Debian 12).
+- **Windows:** may warn that the publisher is unknown.
+
+### From source
+
 | On | You need first |
 |---|---|
 | Mac | [Rust](https://rustup.rs), and Apple's command line tools: `xcode-select --install` |

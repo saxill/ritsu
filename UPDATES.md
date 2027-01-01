@@ -2,6 +2,19 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2027-01-01: Ready-made downloads, no Rust needed
+
+- `scripts/package.py` makes one download per kind of computer: `ritsu`, Rust's linker and what it needs, the examples, and the licences of everything inside (`rustls` and `ring` too).
+- A downloaded `ritsu` uses the linker beside it, also when started through a shortcut.
+- `tests/package.py` unpacks a download where Rust can't be reached, runs examples and builds for other systems.
+- `.github/workflows/downloads.yml` makes and tries all five on GitHub. Pushing a version tag also makes a draft release, hidden until published by hand. Nothing has been released.
+- On a Mac, programs are still linked by Apple's clang: `xcode-select --install`.
+- Tried so far: only the Intel Mac download, made without the ARM parts. The other four are untested.
+- Fixed: a program built for Windows now comes out the same every time. The link time was stamped into it, which failed a test on GitHub's Windows machine.
+- Each download carries the licence notices for the linker and LLVM. **Still missing, needed before any release:** musl's own notice file and xxHash's.
+- The Linux downloads are made in an Ubuntu 22.04 container, so they keep working after GitHub drops its 22.04 machines in April 2027. The container steps have not run yet.
+- The repository is public now.
+
 ## 2026-12-30: Ready to be a public repository
 
 - MIT license, a logo (`assets/logo.svg`) and a new README.
