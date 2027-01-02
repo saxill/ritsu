@@ -7,7 +7,7 @@ on:
   push:
     tags: ["v*"]
     branches: ["**"]
-    paths: ["scripts/package.py", "tests/package.py", ".github/workflows/downloads.yml", "src/target.rs", "build.rs"]
+    paths: ["scripts/package.py", "tests/package.py", ".github/workflows/downloads.yml", "src/target.rs", "build.rs", "vendor/**", ".github/actions/**"]
 permissions:
   contents: read
 jobs:
@@ -36,6 +36,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - if: runner.os != 'Linux'
+        uses: ./.github/actions/zig
+      - if: runner.os != 'Linux'
         run: rustup update stable && rustup default stable
       - if: runner.os != 'Linux'
         run: rustup target add ${{ matrix.targets }}
@@ -50,10 +52,12 @@ jobs:
         run: |
           docker run --rm -e TARGETS -e DEBIAN_FRONTEND=noninteractive -v "$PWD:/here" -w /here ubuntu:22.04 sh -ec '
             apt-get update -qq
-            apt-get install -qq -y build-essential clang curl ca-certificates git python3 >/dev/null
+            apt-get install -qq -y build-essential clang curl ca-certificates git python3 python3-venv >/dev/null
             curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal
             . "$HOME/.cargo/env"
             rustup target add $TARGETS
+            python3 -m venv /tmp/zig && /tmp/zig/bin/pip install --quiet ziglang==0.17.1
+            export ZIG=$(/tmp/zig/bin/python -c "import os, ziglang; print(os.path.dirname(ziglang.__file__))")/zig
             git config --global --add safe.directory /here
             python3 -B scripts/package.py'
       - uses: actions/upload-artifact@v4

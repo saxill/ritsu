@@ -2,6 +2,14 @@
 
 Newest first. Every change to the language gets a line here.
 
+## 2027-01-02: SQLite
+
+- `sqlite.query`, `sqlite.run` and `sqlite.together` work on SQLite databases. SQLite 3.55.0 is built into the program, so nothing needs installing. Only programs that use it carry it.
+- Values go in `?` and are never read as SQL. They are sent as text, which a column turns into its own type; elsewhere (`count(*) > ?`, `n + 0 > ?`) write `cast(? as int)`, or the comparison is silently wrong. A column called `bool` reads back as a bool. For an empty value, `nullif(?, '')`.
+- `sqlite.query` only reads, and gives the rows as JSON. `sqlite.together` does several statements as one, or none.
+- Building ritsu for Linux or Windows programs now needs Zig (`ZIG` says where it is).
+- Fixed: a program stopped for taking too long could run one more line first.
+
 ## 2027-01-01: Libraries for AI agents
 
 - Five libraries are inside `ritsu`: `import agents`, `files`, `shell`, `web` or `approval`. A file of your own with the same name is used instead.

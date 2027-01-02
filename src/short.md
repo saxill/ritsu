@@ -75,5 +75,5 @@ serve on 8080
 ```
 
 - `agent name model tools... "told before every question"`. `helper.ask(q)->[str]` asks for that type. `talk=helper()` then `talk.ask q` remembers.
-- A page's inputs come from its address, a form, JSON or `?name=`. `serve on 8080` starts pages; `serve weather` offers tools over MCP. Either goes last.
+- A page's inputs come from its address, a form, JSON or `?name=`. `sqlite.run` is a call like `file.append`. `serve on 8080` starts pages; `serve weather` offers tools over MCP. Either goes last.
 - `import helpers` reads `helpers.ria` or `helpers.ri`.

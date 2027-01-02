@@ -30,6 +30,7 @@ mod outside;
 mod parallel;
 mod pool;
 mod serve;
+mod sqlite;
 mod start;
 mod testing;
 mod tools;

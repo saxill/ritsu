@@ -30,8 +30,8 @@ pub fn touches(program: &Program, func: usize) -> u8 {
 
 fn touch(runtime: &str) -> u8 {
     match runtime {
-        "rt_file_read" | "rt_file_exists" | "rt_file_list" | "rt_file_real" | "rt_web_file" => 1,
-        "rt_file_write" | "rt_file_replace" | "rt_file_append" | "rt_file_delete" | "rt_file_make_folder" | "rt_run" => 2,
+        "rt_file_read" | "rt_file_exists" | "rt_file_list" | "rt_file_real" | "rt_web_file" | "rt_sqlite_query" => 1,
+        "rt_file_write" | "rt_file_replace" | "rt_file_append" | "rt_file_delete" | "rt_file_make_folder" | "rt_run" | "rt_sqlite_run" | "rt_sqlite_together" => 2,
         _ => 0,
     }
 }

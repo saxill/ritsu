@@ -74,6 +74,7 @@ Their tools (`files`, `shell`, `web`) can go into an agent of your own. Writing 
 - **Programs stand alone.** Whoever runs one needs neither Ritsu nor Rust.
 - **Other computers:** `--for linux`, `linux-arm` or `windows` builds for them. Mac programs are built on a Mac.
 - **Mistakes are explained** in plain words, with the line.
+- **A database is built in.** `sqlite.query` and `sqlite.run` use SQLite; values go in `?`, never into the SQL.
 - **Tests** live in the same file, run by `ritsu test`.
 - **Two syntaxes, one language.** People write `.ri`; AI agents can write the shorter `.ria`.
 
@@ -101,9 +102,11 @@ Unpack it, go into the folder and run `bin/ritsu run examples/hello.ri`. Keep `b
 
 | On | You need first |
 |---|---|
-| Mac | [Rust](https://rustup.rs), and Apple's command line tools: `xcode-select --install` |
-| Linux | Rust, clang, and `rustup target add x86_64-unknown-linux-musl` (on ARM, `aarch64-unknown-linux-musl`) |
-| Windows | Rust, clang, and `rustup target add x86_64-pc-windows-gnu` |
+| Mac | [Rust](https://rustup.rs), and Apple's command line tools: `xcode-select --install`. For Linux or Windows programs with `sqlite`, also [Zig](https://ziglang.org/download/) |
+| Linux | Rust, clang, [Zig](https://ziglang.org/download/) (for `sqlite`), and `rustup target add x86_64-unknown-linux-musl` (on ARM, `aarch64-unknown-linux-musl`) |
+| Windows | Rust, clang, Zig (for `sqlite`), and `rustup target add x86_64-pc-windows-gnu` |
+
+If `zig` is not on your path, set `ZIG` to where it is. Without it, ritsu still builds, but says so when you build a program for that system that uses `sqlite`. If you install Zig later, run `cargo clean` and build again.
 
 Then:
 
@@ -178,4 +181,4 @@ print f"It is hottest in {hottest(cities).name}"
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE). [SQLite](https://sqlite.org), in `vendor/sqlite`, is in the public domain.

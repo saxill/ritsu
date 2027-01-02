@@ -95,7 +95,7 @@ fn acts_outside(name: &str) -> bool {
     name.starts_with("rt_http")
         || name.starts_with("rt_web")
         || matches!(name, "rt_agent_ask" | "rt_serve" | "rt_input" | "rt_run" | "rt_exit" | "rt_fail_with" | "rt_time_sleep" | "rt_random_seed")
-        || matches!(name, "rt_file_write" | "rt_file_replace" | "rt_file_append" | "rt_file_delete" | "rt_file_make_folder")
+        || matches!(name, "rt_file_write" | "rt_file_replace" | "rt_file_append" | "rt_file_delete" | "rt_file_make_folder" | "rt_sqlite_run" | "rt_sqlite_together")
 }
 
 /// Which functions print something or use the web, themselves or through others.

@@ -22,3 +22,6 @@ panic = "abort"
 strip = "debuginfo"
 
 [workspace]
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(without_sqlite)"] }

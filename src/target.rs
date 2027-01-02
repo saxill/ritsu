@@ -63,23 +63,32 @@ impl Target {
             write(name, bytes)?;
         }
         let at = |name: &str| folder.join(name);
+        // What a program does not use of it is left out again.
+        // Windows keeps all that is linked, so a program that never calls it
+        // gets empty stand-ins.
+        let wanted = if self.is_windows() && !calls_sqlite(object) { "no_sqlite3.o" } else { "sqlite3.o" };
+        let database = self.parts.iter().any(|(name, _)| *name == wanted).then(|| at(wanted));
+        if database.is_none() && calls_sqlite(object) {
+            return Err(format!("this copy of ritsu has no SQLite for {}; install Zig and build ritsu again", self.triple));
+        }
         let mut command = if self.triple.contains("apple") { self.mac_linker() } else { lld()? };
         if self.triple.contains("apple") {
             command.arg(at("program.o")).arg(at("libritsu_rt.a"));
             // "-S" leaves out where the linker found things, so the same program gives the same file.
+            command.args(&database);
             command.args(["-Wl,-dead_strip", "-Wl,-S", "-Wl,-stack_size,0x4000000"]);
         } else if self.is_windows() {
             command.args(["-flavor", "gnu", "-m", "i386pep", "--gc-sections", "-s", "--subsystem", "console"]);
             command.args(["--entry", "rt_windows_start", "--stack", "67108864"]);
             // Windows programs otherwise carry the time they were linked, so no two are alike.
             command.arg("--no-insert-timestamp");
-            command.arg(at("program.o")).arg(at("libritsu_rt.a"));
+            command.arg(at("program.o")).args(&database).arg(at("libritsu_rt.a"));
             // What it uses of Windows itself.
             command.args(self.parts.iter().filter(|(name, _)| name.ends_with(".lib")).map(|(name, _)| at(name)));
         } else {
             // One file with everything in it, so it runs on any Linux.
             command.args(["-flavor", "gnu", "-static", "--gc-sections", "-s"]);
-            command.args(["crt1.o", "crti.o", "program.o"].map(at));
+            command.args(["crt1.o", "crti.o", "program.o"].map(at)).args(&database);
             command.arg("--start-group").args(["libritsu_rt.a", "libunwind.a", "libc.a"].map(at)).arg("--end-group");
             command.arg(at("crtn.o"));
         }
@@ -154,4 +163,15 @@ fn beside_ritsu(name: &str) -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let real = std::fs::canonicalize(&exe).ok();
     [Some(exe), real].into_iter().flatten().filter_map(|exe| Some(exe.parent()?.join(name))).find(|p| p.is_file())
+}
+
+/// Whether the program's machine code calls any of the "sqlite" functions.
+fn calls_sqlite(bytes: &[u8]) -> bool {
+    use cranelift_object::object::{Object, ObjectSection, ObjectSymbol, RelocationTarget, SymbolIndex};
+    let Ok(object) = cranelift_object::object::File::parse(bytes) else { return true };
+    let name = |at: SymbolIndex| object.symbol_by_index(at).ok().and_then(|symbol| symbol.name().ok().map(str::to_string));
+    object.sections().flat_map(|section| section.relocations()).any(|(_, relocation)| match relocation.target() {
+        RelocationTarget::Symbol(at) => name(at).is_some_and(|name| name.starts_with("rt_sqlite_")),
+        _ => false,
+    })
 }

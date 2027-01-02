@@ -42,6 +42,15 @@ const WINDOWS: &[(&str, &[&str])] = &[
             "SetCurrentDirectoryW", "SetEnvironmentVariableW", "SetFileAttributesW", "SetFileInformationByHandle",
             "SetFilePointerEx", "SetFileTime", "SetHandleInformation", "SwitchToThread", "TryAcquireSRWLockExclusive",
             "TryAcquireSRWLockShared", "UnlockFile", "GetLogicalDrives", "QueryDosDeviceW",
+            // What SQLite asks for besides.
+            "AreFileApisANSI", "CreateFileA", "CreateFileMappingW", "DeleteCriticalSection", "DeleteFileA",
+            "EnterCriticalSection", "FlushViewOfFile", "FormatMessageA", "GetDiskFreeSpaceA", "GetDiskFreeSpaceW",
+            "GetFileAttributesA", "GetFileAttributesExW", "GetFileSize", "GetFullPathNameA", "GetSystemTime",
+            "GetTempPathA", "GetTickCount", "GetVersionExA", "GetVersionExW", "HeapCompact", "HeapCreate",
+            "HeapDestroy", "HeapSize", "HeapValidate", "InitializeCriticalSection", "InitializeSRWLock", "LoadLibraryW",
+            "LocalFree", "LockFile", "OutputDebugStringA", "OutputDebugStringW", "SetEndOfFile", "SetFilePointer",
+            "SystemTimeToFileTime", "TryEnterCriticalSection", "UnlockFileEx",
+            "GetDriveTypeW", "GetTickCount64", "LeaveCriticalSection",
         ],
     ),
     (
@@ -63,7 +72,9 @@ const WINDOWS: &[(&str, &[&str])] = &[
     ),
     ("bcrypt", &["BCryptGenRandom"]),
     ("advapi32", &["SystemFunction036"]),
-    ("msvcrt", &["acos", "asin", "atan", "atan2", "cos", "exp", "floor", "fmod", "log", "log10", "pow", "sin", "sqrt", "tan", "memcmp", "memcpy", "memmove", "memset", "strlen", "wcslen"]),
+    ("msvcrt", &["acos", "asin", "atan", "atan2", "cos", "exp", "floor", "fmod", "log", "log10", "pow", "sin", "sqrt", "tan", "memcmp", "memcpy", "memmove", "memset", "strlen", "wcslen",
+        "_beginthreadex", "_endthreadex", "_localtime64", "free", "malloc", "memchr", "realloc", "strchr", "strcmp",
+        "strcspn", "strncmp", "strrchr", "strspn"]),
 ];
 
 fn main() {
@@ -76,10 +87,12 @@ fn main() {
         }
         return;
     }
-    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "agent.rs", "dict.rs", "guard.rs", "http.rs", "json.rs", "mix.rs", "numbers.rs", "outside.rs", "pool.rs", "serve.rs", "start.rs", "tools.rs", "values.rs"] {
+    for part in ["Cargo.toml", "Cargo.lock", "include", "lib.rs", "agent.rs", "dict.rs", "guard.rs", "http.rs", "json.rs", "mix.rs", "numbers.rs", "outside.rs", "parallel.rs", "testing.rs", "web.rs", "pool.rs", "serve.rs", "sqlite.rs", "start.rs", "tools.rs", "values.rs"] {
         println!("cargo:rerun-if-changed=runtime/{part}");
     }
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=vendor/sqlite");
+    println!("cargo:rerun-if-env-changed=ZIG");
     let rustc = env::var("RUSTC").unwrap();
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
     let sysroot = Command::new(&rustc).args(["--print", "sysroot"]).output().expect("could not run rustc").stdout;
@@ -94,7 +107,8 @@ fn main() {
         .iter()
         .map(|triple| {
             let folder = out.join("runtime").join(triple);
-            (folder.join(triple).join("release/libritsu_rt.a"), runtime(triple, &folder))
+            let database = sqlite(triple, &out.join(triple));
+            (folder.join(triple).join("release/libritsu_rt.a"), runtime(triple, &folder, database))
         })
         .collect();
     for triple in TRIPLES {
@@ -110,6 +124,11 @@ fn main() {
         let library = if library.is_file() { library } else { library.with_file_name("ritsu_rt.lib") };
         fs::copy(&library, folder.join("libritsu_rt.a")).unwrap();
         let mut files = vec!["libritsu_rt.a".to_string()];
+        for name in ["sqlite3.o", "no_sqlite3.o"] {
+            if folder.join(name).is_file() {
+                files.push(name.into());
+            }
+        }
         if triple.contains("linux") {
             for name in ["crt1.o", "crti.o", "crtn.o", "libc.a", "libunwind.a"] {
                 fs::copy(rustlib.join(triple).join("lib/self-contained").join(name), folder.join(name)).unwrap();
@@ -132,13 +151,16 @@ fn main() {
 }
 
 /// Start building the runtime for one kind of computer.
-fn runtime(triple: &str, target_folder: &Path) -> Child {
+fn runtime(triple: &str, target_folder: &Path, database: bool) -> Child {
     let mut cargo = Command::new(env::var("CARGO").unwrap());
     cargo.args(["build", "--release", "--locked", "--manifest-path", "runtime/Cargo.toml", "--target", triple, "--target-dir"]);
     cargo.arg(target_folder);
     // These were meant for the compiler, not for the runtime.
     for variable in ["CARGO_ENCODED_RUSTFLAGS", "RUSTFLAGS", "CARGO_BUILD_TARGET"] {
         cargo.env_remove(variable);
+    }
+    if !database {
+        cargo.env("RUSTFLAGS", "--cfg without_sqlite");
     }
     // The encryption code is partly C. Clang can build that for any system,
     // given the few headers it asks for.
@@ -152,6 +174,57 @@ fn runtime(triple: &str, target_folder: &Path) -> Child {
         cargo.env(format!("AR_{name}"), env::current_exe().unwrap());
     }
     cargo.stdout(Stdio::null()).spawn().expect("could not run cargo")
+}
+
+/// Compile SQLite for one kind of computer. Apple's clang does it for Macs; for
+/// the others it takes Zig, which brings the C headers of each. Without either,
+/// programs built for that computer are told there is no SQLite.
+fn sqlite(triple: &str, folder: &Path) -> bool {
+    fs::create_dir_all(folder).unwrap();
+    let object = folder.join("sqlite3.o");
+    let _ = fs::remove_file(&object);
+    let mut command;
+    if triple.contains("apple") {
+        // Only a Mac has the headers, and only a Mac builds Mac programs.
+        if !cfg!(target_os = "macos") {
+            return false;
+        }
+        command = Command::new("clang");
+        command.arg("-target").arg(if triple.starts_with("aarch64") { "arm64-apple-macos11.0" } else { "x86_64-apple-macos10.13" });
+    } else {
+        let zig = env::var_os("ZIG").unwrap_or("zig".into());
+        if !Command::new(&zig).arg("version").output().is_ok_and(|done| done.status.success()) {
+            println!("cargo:warning=no Zig (set ZIG to it), so programs for {triple} get no SQLite");
+            return false;
+        }
+        command = Command::new(zig);
+        let target = match triple {
+            "x86_64-unknown-linux-musl" => "x86_64-linux-musl",
+            "aarch64-unknown-linux-musl" => "aarch64-linux-musl",
+            _ => "x86_64-windows-gnu",
+        };
+        command.args(["cc", "-target", target, "-fno-sanitize=all"]);
+    }
+    command.args([
+        "-c", "-O2", "-ffunction-sections", "-fdata-sections", "-fno-stack-protector",
+        "-DSQLITE_THREADSAFE=1",
+        // "text" is a name and 'text' is text, never one for the other.
+        "-DSQLITE_DQS=0",
+        "-DSQLITE_DEFAULT_FOREIGN_KEYS=1",
+        "-DSQLITE_DEFAULT_MEMSTATUS=0",
+        "-DSQLITE_OMIT_LOAD_EXTENSION",
+        "-DSQLITE_OMIT_DEPRECATED",
+        "-DSQLITE_OMIT_SHARED_CACHE",
+    ]);
+    let made = command.arg("vendor/sqlite/sqlite3.c").arg("-o").arg(&object).status();
+    assert!(made.is_ok_and(|status| status.success()), "SQLite did not compile for {triple}");
+    if triple.contains("windows") {
+        let mut command = Command::new(env::var_os("ZIG").unwrap_or("zig".into()));
+        command.args(["cc", "-target", "x86_64-windows-gnu", "-fno-sanitize=all", "-fno-stack-protector", "-c", "-O2"]);
+        let made = command.arg("vendor/sqlite/none.c").arg("-o").arg(folder.join("no_sqlite3.o")).status();
+        assert!(made.is_ok_and(|status| status.success()), "the stand-ins for SQLite did not compile");
+    }
+    true
 }
 
 /// Put files in a library, or add them to one. Rust makes a new library of the

@@ -1,0 +1,3 @@
+group Sum(n is int, word is str)
+sum = sqlite.query(":memory:", "select ? + 40 as n, ? as word", ["2", "built in"]) -> list[Sum]
+print(sum[0].n, sum[0].word)

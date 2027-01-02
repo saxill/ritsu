@@ -41,6 +41,8 @@ fn every_program_in_the_page_on_the_short_syntax_works() {
 
 fn check(args: &[&str], fence: &str, ending: &str, programs_at_least: usize, run_at_least: usize) {
     let dir = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!("guide-{ending}"));
+    // What an earlier run made would change what the programs print.
+    let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).unwrap();
     let guide = ritsu(args);
     let programs = programs(&guide, fence);
@@ -53,7 +55,7 @@ fn check(args: &[&str], fence: &str, ending: &str, programs_at_least: usize, run
         assert!(built.status.success() && built.stderr.is_empty(), "guide line {line}: {}", String::from_utf8_lossy(&built.stderr));
         let want: Vec<&str> = code.lines().filter_map(|l| l.split_once("# prints ")).map(|(_, out)| out).collect();
         if !want.is_empty() {
-            let out = Command::new(&exe).output().unwrap().stdout;
+            let out = Command::new(&exe).current_dir(&dir).output().unwrap().stdout;
             assert_eq!(String::from_utf8(out).unwrap().lines().collect::<Vec<_>>(), want, "guide line {line}");
             run += 1;
         }

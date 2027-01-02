@@ -5,7 +5,7 @@
 use crate::ast::{ExprKind, Type};
 
 /// Names that hold functions. Most of "http" is looked after in check.rs.
-pub const MODULES: &[&str] = &["http", "file", "math", "random", "time"];
+pub const MODULES: &[&str] = &["http", "file", "math", "random", "time", "sqlite"];
 
 pub struct Function {
     pub params: Vec<(String, Type)>,
@@ -20,6 +20,7 @@ pub struct Function {
 pub fn names(module: &str) -> &'static [&'static str] {
     match module {
         "file" => &["read", "write", "replace", "append", "exists", "list", "real", "size", "delete", "make_folder"],
+        "sqlite" => &["query", "run", "together"],
         "math" => &["sqrt", "floor", "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log2", "log10", "exp", "pi", "e"],
         "random" => &["int", "float", "pick", "shuffle", "seed"],
         "time" => &["now", "sleep", "text"],
@@ -81,6 +82,12 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
         ("http", "set_header") => made(&[("name", Str), ("value", Str)], Nothing, "rt_web_set_header", true),
         ("http", "set_cookie") => made(&[("name", Str), ("value", Str), ("days", Float)], Nothing, "rt_web_set_cookie", true),
         ("http", "set_status") => made(&[("status", Int)], Nothing, "rt_web_set_status", true),
+        // The rows of a question, as JSON.
+        ("sqlite", "query") => made(&[path, ("sql", Str), ("values", texts())], Str, "rt_sqlite_query", true),
+        ("sqlite", "run") => made(&[path, ("sql", Str), ("values", texts())], Int, "rt_sqlite_run", true),
+        ("sqlite", "together") => {
+            made(&[path, ("statements", texts()), ("values", Type::list(texts()))], Int, "rt_sqlite_together", true)
+        }
         ("math", "floor") => made(&[("x", Float)], Int, "rt_math_floor", true),
         ("math", "ceil") => made(&[("x", Float)], Int, "rt_math_ceil", true),
         ("math", "atan2") => made(&[("y", Float), ("x", Float)], Float, "rt_math_atan2", false),
@@ -118,6 +125,7 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
             found.defaults[3] = Some(ExprKind::Int(0));
         }
         ("http", "once") => found.defaults[2] = Some(ExprKind::Int(0)),
+        ("sqlite", "query" | "run") => found.defaults[2] = Some(ExprKind::List(Vec::new())),
         ("http", "set_cookie") => found.defaults[2] = Some(ExprKind::Float(0.0)),
         _ => {}
     }

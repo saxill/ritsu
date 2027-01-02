@@ -1,0 +1,14 @@
+# SQLite is compiled for Linux and Windows with Zig, which brings their C headers.
+name: zig
+description: Install Zig and point ZIG at it
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        python=$(command -v python3 || command -v python)
+        "$python" -m venv "$RUNNER_TEMP/zig"
+        bin="$RUNNER_TEMP/zig/bin"
+        if [ "$RUNNER_OS" = Windows ]; then bin="$RUNNER_TEMP/zig/Scripts"; fi
+        "$bin/python" -m pip install --quiet ziglang==0.17.1
+        "$bin/python" -c 'import os, ziglang; print("ZIG=" + os.path.join(os.path.dirname(ziglang.__file__), "zig.exe" if os.name == "nt" else "zig"))' >> "$GITHUB_ENV"

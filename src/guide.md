@@ -1,6 +1,6 @@
 # Ritsu in one page
 
-Ritsu reads like Python and compiles to one fast file that needs nothing installed. Files end in `.ri`.
+Ritsu reads like Python and compiles to one fast file. Files end in `.ri`.
 
     ritsu run app.ri a b              build and run; "a" and "b" are its args()
     ritsu test app.ri                 run its tests
@@ -9,7 +9,7 @@ Ritsu reads like Python and compiles to one fast file that needs nothing install
 
 Add `--agent` to get mistakes in as few words as possible: `4:11 unknown totl -> total` (line:column).
 
-What is not shown here works as in Python, or gets a message that says what to write. There is no None, class, lambda, set, tuple or decorator.
+Else it is as in Python, or a message says what to write. There is no None, class, lambda, set, tuple or decorator.
 
 ## Values
 
@@ -39,7 +39,7 @@ a, b = b, a                     # also a, b = pair, for a group or list of two
 print(a, "big" if a > 1 else "small", ord("a"), chr(98)) # prints 2 big 97 b
 ```
 
-Text also has `lower`, `lines`, `ends_with`, `count`, `is_letter`, `is_space`. A variable keeps its type.
+Text also has `lower`, `lines`, `ends_with`, `count`, `is_letter`, `is_space`.
 
 ## Changing type: `->`
 
@@ -88,7 +88,7 @@ point = (x = 1, y = 2)                     # a group without a name
 print(point.x + point.y)                   # prints 3
 ```
 
-A function sees its inputs, what it makes, and names that are set once to a fixed value. It can't change the caller's values; give back the new one instead: `xs = grow(xs)`. `b = a` never ties the two together: changing `b` leaves `a` alone.
+A function sees its inputs, its own names and fixed ones. It can't change the caller's values: `xs = grow(xs)`. `b = a` never ties the two together: changing `b` leaves `a` alone.
 
 `import helpers` reads `helpers.ri` from the same folder. Use what is in it as `helpers.name`.
 
@@ -119,6 +119,16 @@ random.seed(1)                  # random.int(1, 6), float(), pick(xs), shuffle(x
 time.sleep(0.01)                # time.now(), time.text(time.now())
 file.delete("a.txt")            # exit(1) ends the program
 ```
+
+## SQLite
+
+```ritsu
+sqlite.run("a.db", "create table if not exists c(name text unique, temp int)")
+sqlite.run("a.db", "insert or replace into c values (?, ?)", ["Leh", "4"])
+print(sqlite.query("a.db", "select * from c")) # prints [{"name":"Leh","temp":4}]
+```
+
+Values go in `?` as text (in sums, `cast(? as int)`). Add `-> list[City]`. All or nothing: `sqlite.together(file, [sql, sql], [values, values])`.
 
 ## Work at the same time
 
@@ -153,11 +163,11 @@ answer = http.request("PUT", "https://example.com/a", headers, "text")
 print(answer.status, answer.body, len(page), len(made))
 ```
 
-`get` and `post` stop the program if the site says no (such as 404); `request` leaves that to you.
+`get` and `post` stop the program on 404 and the like; `request` doesn't.
 
 ## Tools for AI apps
 
-A `tool` is a func that starts with a text saying what it does. The names, types and text are what the AI gets to see. `serve` offers tools to AI apps over MCP. It goes last.
+A `tool` is a func that starts with a text saying what it does; the AI sees that, the names and types. `serve` (last) offers tools over MCP.
 
 ```ritsu
 tool share(total is float, people is int) -> float:
@@ -170,11 +180,11 @@ serve [share]
     ritsu build app.ri
     claude mcp add share -- /full/path/to/app
 
-While a program serves, `print` goes to the error output. A tool that fails tells the AI why, and the program goes on.
+While serving, `print` goes to the error output. A failed tool tells the AI why.
 
 ## Agents
 
-An agent is a Claude model with tools, which it uses until it can answer.
+An agent is a Claude model that uses tools until it can answer.
 
 ```ritsu
 tool weather(city is str) -> str:
@@ -196,7 +206,7 @@ file.write("talk.json", (talk -> str))     # keep it for later
 talk = file.read("talk.json") -> helper
 ```
 
-The first texts (optional) are instructions. `-> type` sets the answer's form: int, list, group. The key comes from `ANTHROPIC_API_KEY`; never write it in a program.
+Texts first are instructions. `-> type` sets the answer's form. The key comes from `ANTHROPIC_API_KEY`; never write it in a program.
 
 Ready-made agents and tools:
 
@@ -211,9 +221,9 @@ agent helper:
     tools: [files.read]
 ```
 
-`files` stays in the folder you start in. Changing, running and opening a page ask first, like `approval.given(question)`.
+`files` stays in the starting folder. Changing, running and opening pages ask first: `approval.given(question)`.
 
-`import db`: `db.put(file, key, text)`, `get`, `keys`, `remove`. `ritsu library files` copies a library here to change it.
+`import db`: `db.put(file, key, text)`, `get`, `keys`, `remove`. `ritsu library files` copies one here.
 
 ## Web pages
 
@@ -243,8 +253,8 @@ page "/files/{path...}":
 serve on 8080
 ```
 
-`h"..."` is `html`: values in it are shown, never run. For `{` and `}` write `{{` and `}}`.
+`h"..."` is HTML: values are shown, never run. Write `{{` for `{`.
 
-`serve on "0.0.0.0:8080"` also lets other computers in. Pages that change files take turns; one that fails gives 500.
+`serve on "0.0.0.0:8080"` lets other computers in.
 
 Pages also have `http.cookie(name)`, `header(name)`, `body()`, `set_cookie(name, value, days)`, `set_header(name, value)` and `set_status(201)`.
