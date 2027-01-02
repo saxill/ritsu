@@ -207,7 +207,7 @@ import files, shell, web   # files.look, find, read, edit, write; shell.start; w
 agent helper:
     model: "claude-opus-5-6"
     rounds: 20      # most times the model is asked
-    tokens: 100000  # cap for one question
+    tokens: 100000  # no new step past this
     tools: [files.read]
 ```
 

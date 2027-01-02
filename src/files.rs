@@ -45,7 +45,7 @@ pub struct File {
 }
 
 /// Every file of a program. The first one is what the user runs.
-pub struct Files(Vec<File>);
+pub struct Files(Vec<File>, Vec<String>);
 
 impl File {
     fn full_name(&self) -> String {
@@ -96,6 +96,11 @@ impl Files {
     }
 
     /// The names of the files, with their endings.
+    /// The names of files in the folder that the libraries do not use.
+    pub fn passed_over(&self) -> &[String] {
+        &self.1
+    }
+
     pub fn names(&self) -> Vec<String> {
         self.0.iter().map(File::full_name).collect()
     }
@@ -117,7 +122,7 @@ pub fn open(source: &Path) -> std::result::Result<Files, String> {
     let text = read(source).map_err(|e| format!("could not read {}: {e}", source.display()))?;
     let name = source.file_stem().unwrap_or_default().to_string_lossy().to_string();
     let form = source.extension().and_then(|e| e.to_str()).and_then(Form::of).unwrap_or(Form::Human);
-    Ok(Files(vec![File { name, form, text, library: false }]))
+    Ok(Files(vec![File { name, form, text, library: false }], Vec::new()))
 }
 
 fn read(path: &Path) -> std::result::Result<String, String> {
@@ -165,6 +170,9 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
         programs.push(program);
         index += 1;
     }
+    // A library of your own that the other libraries pass over, as the program
+    // does not import it itself.
+    files.1 = files.0.iter().filter(|file| file.library && nearby.contains(&file.name) && !chosen.contains(&file.name)).map(|file| file.name.clone()).collect();
     if !errors.is_empty() {
         return Err(errors);
     }

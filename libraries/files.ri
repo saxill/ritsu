@@ -144,10 +144,10 @@ tool find(text is str, folder is str = ".") -> list[str]:
     if text == "":
         fail("the text to look for is empty")
     print("searches for", text.visible())
-    found is list[str] = []
+    # All the names first, so that lines come out in the order of the files.
+    paths is list[str] = []
     folders = [at]
-    seen = 0
-    while len(folders) > 0:
+    while len(folders) > 0 and len(paths) < SEARCHED:
         here = folders.pop()
         for name in file.list(here):
             if name.starts_with("."):
@@ -162,21 +162,48 @@ tool find(text is str, folder is str = ".") -> list[str]:
                 continue
             if is_folder(path):
                 folders.add(path)
-                continue
-            seen += 1
-            found += hits(path, text)
-            if len(found) >= FOUND or seen >= SEARCHED:
-                found = found[:FOUND]
-                found.add("(there may be more; look in a smaller folder)")
-                return found
-    return sort(found)
+            elif len(paths) < SEARCHED:
+                paths.add(path)
+    found is list[str] = []
+    more = len(paths) >= SEARCHED
+    for one in sort(paths):
+        found += hits(one, text)
+        if len(found) >= FOUND:
+            found = found[:FOUND]
+            more = True
+            break
+    if more:
+        found.add("(there may be more; look in a smaller folder)")
+    return found
+
+# What is at a place now, to see later whether it is still the same.
+func now_at(at is str) -> str:
+    if not file.exists(at):
+        return "nothing"
+    size = file.size(at)
+    if size < 0 or size > BYTES:
+        return f"other {size}"
+    try:
+        return "text " + file.read(at)
+    except:
+        return f"bytes {size}"
+
+# Which ways the lines of a text end.
+func endings(text is str) -> str:
+    windows = text.count("\r\n")
+    unix = text.count("\n") - windows
+    if windows > 0:
+        return "both ways" if unix > 0 else "the Windows way"
+    return "the Unix way" if unix > 0 else ""
 
 # Put `content` where `at` is, once the person has agreed to `question`.
-func put(path is str, question is str, details is str, content is str) -> str:
+func put(path is str, question is str, details is str, content is str, was is str) -> str:
     if not approval.given(question, details):
         return "The person said no."
     # Asked a while ago, so look again where it leads.
     at = true_name(inside(path))
+    if now_at(at) != was:
+        return f"{path.visible()} changed while the person was being asked, so nothing was written; read it again"
     folders = at.split("/")[:-1]
     if len(folders) > 1:
         file.make_folder(folders.join("/"))
@@ -188,8 +215,17 @@ func counted(count is int) -> str:
     return "1 line" if count == 1 else f"{count} lines"
 
 # Blanks at the end of a line can't be seen, so they are pointed out.
-func marked(lines is list[str]) -> str:
-    return [line + (f"   <- ends in {len(line) - len(line.trim())} blanks" if line.ends_with(" ") or line.ends_with("\t") else "") for line in lines].join("\n")
+func marked(lines is list[str], mixed is bool) -> str:
+    out is list[str] = []
+    for line in lines:
+        bare = line[:-1] if line.ends_with("\r") else line
+        # The "x" keeps trim() from also taking the blanks at the front.
+        blanks = len("x" + bare) - len(("x" + bare).trim())
+        note = f"   <- ends in {blanks} blanks" if blanks > 0 else ""
+        if mixed and line.ends_with("\r"):
+            note += "   <- Windows line ending"
+        out.add(bare + note)
+    return out.join("\n")
 
 tool edit(path is str, old is str, new is str) -> str:
     "Change one piece of a file. `old` must be in it exactly once; read it first."
@@ -197,6 +233,10 @@ tool edit(path is str, old is str, new is str) -> str:
     if old == "":
         fail("the text to change is empty")
     text = text_of(at, path)
+    # In a file with Windows line endings, a plain new line means one of those.
+    if endings(text) == "the Windows way" and "\r" not in old and "\r" not in new:
+        old = old.replace("\n", "\r\n")
+        new = new.replace("\n", "\r\n")
     times = text.count(old)
     if times == 0:
         fail(f"that text is not in {path.visible()}")
@@ -210,9 +250,12 @@ tool edit(path is str, old is str, new is str) -> str:
     tail = parts[1].split("\n")[0]
     before = (head + old + tail).split("\n")
     after = (head + new + tail).split("\n")
-    details = f"--- now\n{marked(before)}\n+++ becomes\n{marked(after)}"
+    mixed = endings(text) == "both ways" or endings(changed) == "both ways"
+    details = f"--- now\n{marked(before, mixed)}\n+++ becomes\n{marked(after, mixed)}"
     question = f"Change {counted(len(before))} of \"{at}\" into {counted(len(after))}?"
-    return put(path, question, details, changed)
+    if endings(text) != endings(changed) and endings(changed) != "":
+        question = f"This changes how lines end, to {endings(changed)}. {question}"
+    return put(path, question, details, changed, "text " + text)
 
 tool write(path is str, content is str) -> str:
     "Write a whole file, new or in place of the old one. Read an old one first."
@@ -220,6 +263,8 @@ tool write(path is str, content is str) -> str:
     if is_folder(at):
         fail(f"{path.visible()} is a folder")
     question = f"Write {lines_of(content)} to \"{at}\""
+    was = now_at(at)
+    old_endings = endings(was[5:]) if was.starts_with("text ") else ""
     if file.exists(at):
         if file.size(at) < 0:
             fail(f"{path.visible()} is not an ordinary file")
@@ -227,7 +272,11 @@ tool write(path is str, content is str) -> str:
             question += f", in place of {lines_of(text_of(at, path))}"
         except:
             question += ", in place of a file that is not text"
-    return put(path, question + "?", content, content)
+    question += "?"
+    new_endings = endings(content)
+    if new_endings == "both ways" or new_endings != "" and new_endings != old_endings and (old_endings != "" or new_endings != "the Unix way"):
+        question = f"Its lines end {endings(content)}. {question}"
+    return put(path, question, content, content, was)
 
 test "it stays in its folder":
     assert inside("new/./app.py") == "./new/app.py"

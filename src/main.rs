@@ -120,7 +120,7 @@ fn library_command(args: &[String]) -> Result<ExitCode, String> {
                 _ => format!("could not write {full}: {e}"),
             })?;
             file.write_all(text.as_bytes()).map_err(|e| format!("could not write {full}: {e}"))?;
-            print(&format!("wrote {full}; \"import {name}\" now uses this copy\n"))
+            print(&format!("wrote {full}; \"import {name}\" now uses this copy. Other libraries use it only with \"import {name}\" in your program too.\n"))
         }
         _ => Err(USAGE.to_string()),
     }
@@ -218,6 +218,9 @@ fn build(source: &Path, out: &Path, target: &Target, testing: bool, reader: Read
     if program.tests.as_ref().is_some_and(Vec::is_empty) {
         let name = source.display();
         return Err(format!("{name} has no tests yet. One looks like this:\n\ntest \"adding\":\n    assert 1 + 1 == 2"));
+    }
+    for name in files.passed_over() {
+        eprintln!("warning: there is a {name} file here, but the libraries use the built-in \"{name}\"; to make them use yours, add \"import {name}\" to your program");
     }
     let warnings = warn::warnings(&program);
     if !warnings.is_empty() {

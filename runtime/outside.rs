@@ -68,7 +68,7 @@ fn replace(path: &str, new: &str) -> Result<()> {
     let old = match std::fs::symlink_metadata(path) {
         Ok(found) if !found.is_file() => return Err(format!("could not write {path:?}: it is not an ordinary file")),
         Ok(found) if found.permissions().readonly() => return Err(format!("could not write {path:?}: this is not allowed")),
-        Ok(found) => Some(found.permissions()),
+        Ok(found) => Some(found),
         Err(e) if e.kind() == ErrorKind::NotFound => None,
         Err(e) => return Err(problem(e)),
     };
@@ -90,7 +90,7 @@ fn replace(path: &str, new: &str) -> Result<()> {
     let mut file = how.open(&beside).map_err(problem)?;
     let done = file
         .write_all(new.as_bytes())
-        .and_then(|()| old.map_or(Ok(()), |permissions| file.set_permissions(permissions)))
+        .and_then(|()| old.as_ref().map_or(Ok(()), |old| keep_as_it_was(&file, old)))
         .and_then(|()| {
             drop(file);
             std::fs::rename(&beside, path)
@@ -99,6 +99,27 @@ fn replace(path: &str, new: &str) -> Result<()> {
         let _ = std::fs::remove_file(&beside);
         problem(e)
     })
+}
+
+/// Give the new file the group, owner and permissions of the one it replaces.
+/// Only an administrator can give a file away, so the owner may become the one
+/// who writes. A group with rights of its own has to stay, or others would get them.
+fn keep_as_it_was(file: &std::fs::File, old: &std::fs::Metadata) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{MetadataExt, fchown};
+        if fchown(file, Some(old.uid()), Some(old.gid())).is_err() {
+            // It matters only if the group may do more than anyone may.
+            let more_for_group = (old.mode() >> 3) & !old.mode() & 0o7 != 0;
+            if let Err(why) = fchown(file, None, Some(old.gid()))
+                && more_for_group
+            {
+                return Err(why);
+            }
+        }
+    }
+    // After the owner, which takes some permissions away.
+    file.set_permissions(old.permissions())
 }
 
 fn write(path: &str, how: &mut std::fs::OpenOptions, what: &str) -> Result<()> {
@@ -269,7 +290,7 @@ unsafe fn run(command: *const List, input: &str, seconds: f64, keep: i64) -> Res
     let (out, out_ended) = collect(child.stdout.take(), keep);
     let (err, err_ended) = collect(child.stderr.take(), keep);
     let started = Instant::now();
-    let mut late = false;
+    let (mut late, mut all_stopped) = (false, true);
     let status = match limit {
         None => child.wait().map_err(problem)?,
         Some(limit) => {
@@ -280,7 +301,7 @@ unsafe fn run(command: *const List, input: &str, seconds: f64, keep: i64) -> Res
                 }
                 if started.elapsed() >= limit {
                     late = true;
-                    stop(&mut child);
+                    all_stopped = stop(&mut child);
                     break child.wait().map_err(problem)?;
                 }
                 std::thread::sleep(rest);
@@ -312,7 +333,8 @@ unsafe fn run(command: *const List, input: &str, seconds: f64, keep: i64) -> Res
     let mut done = Done { status: status.code().unwrap_or(-1), out: taken(&out), err: taken(&err) };
     if late {
         done.status = -1;
-        done.err.extend(format!("\n(stopped after {seconds} seconds)\n").into_bytes());
+        let left = if all_stopped { "" } else { "; what it started may still be running" };
+        done.err.extend(format!("\n(stopped after {seconds} seconds{left})\n").into_bytes());
     }
     Ok(done)
 }
@@ -363,20 +385,13 @@ fn collect(pipe: Option<impl Read + Send + 'static>, keep: usize) -> (Arc<Kept>,
     (kept, end)
 }
 
-/// Stop a program, and the programs that it started.
-fn stop(child: &mut std::process::Child) {
+/// Stop a program, and the programs that it started. False if those could not
+/// be found.
+fn stop(child: &mut std::process::Child) -> bool {
     let id = child.id();
-    if cfg!(windows) {
-        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &id.to_string()]).output();
-    } else if let Ok(list) = Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid="]).output() {
-        let list = String::from_utf8_lossy(&list.stdout);
-        let pairs: Vec<(u32, u32)> = list
-            .lines()
-            .filter_map(|line| {
-                let mut words = line.split_whitespace();
-                Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
-            })
-            .collect();
+    let all = if cfg!(windows) {
+        Command::new("taskkill").args(["/T", "/F", "/PID", &id.to_string()]).output().is_ok_and(|done| done.status.success())
+    } else if let Some(pairs) = processes() {
         let mut found = vec![id];
         let mut at = 0;
         while at < found.len() {
@@ -384,11 +399,43 @@ fn stop(child: &mut std::process::Child) {
             found.extend(pairs.iter().filter(|(child, of)| *of == parent && !found.contains(child)).map(|(child, _)| *child).collect::<Vec<_>>());
             at += 1;
         }
-        if found.len() > 1 {
-            let _ = Command::new("kill").arg("-9").args(found[1..].iter().map(u32::to_string)).output();
+        found.len() == 1 || Command::new("kill").arg("-9").args(found[1..].iter().map(u32::to_string)).output().or_else(|_| {
+            Command::new("/bin/kill").arg("-9").args(found[1..].iter().map(u32::to_string)).output()
+        }).is_ok()
+    } else {
+        false
+    };
+    let _ = child.kill();
+    all
+}
+
+/// Every process that runs, each with the one that started it.
+fn processes() -> Option<Vec<(u32, u32)>> {
+    // Linux says it in files, also where there is no "ps".
+    if let Ok(folder) = std::fs::read_dir("/proc") {
+        let pairs: Vec<(u32, u32)> = folder
+            .flatten()
+            .filter_map(|entry| {
+                let id = entry.file_name().to_str()?.parse().ok()?;
+                let about = std::fs::read_to_string(entry.path().join("stat")).ok()?;
+                // The name, in brackets, may hold anything.
+                let parent = about.rsplit_once(')')?.1.split_whitespace().nth(1)?.parse().ok()?;
+                Some((id, parent))
+            })
+            .collect();
+        if !pairs.is_empty() {
+            return Some(pairs);
         }
     }
-    let _ = child.kill();
+    let list = Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid="]).output().ok().filter(|done| done.status.success())?;
+    let list = String::from_utf8_lossy(&list.stdout);
+    Some(list
+        .lines()
+        .filter_map(|line| {
+            let mut words = line.split_whitespace();
+            Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+        })
+        .collect())
 }
 
 #[unsafe(no_mangle)]

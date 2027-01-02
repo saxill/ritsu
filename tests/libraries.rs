@@ -704,3 +704,117 @@ fn a_library_raises_no_warnings() {
     let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["run", "main.ri"]).current_dir(&folder).output().unwrap();
     assert!(done.status.success() && done.stderr.is_empty(), "{}", String::from_utf8_lossy(&done.stderr));
 }
+
+#[test]
+fn a_change_made_while_the_person_is_asked_is_not_lost() {
+    for code in ["files.edit(\"a.txt\", \"one\", \"ONE\")", "files.write(\"a.txt\", \"mine\")"] {
+        let folder = folder("meanwhile");
+        fs::write(folder.join("a.txt"), "one\ntwo\n").unwrap();
+        let file = folder.join("a.txt");
+        let (shown, _) = converse(build(&folder, &format!("import files\nprint({code})\n")), |number| {
+            fs::write(&file, "one\ntwo\nMY NEW LINE\n").unwrap();
+            number.to_string()
+        });
+        assert!(shown.contains("changed while"), "{shown}");
+        assert_eq!(fs::read_to_string(&file).unwrap(), "one\ntwo\nMY NEW LINE\n");
+    }
+}
+
+#[test]
+fn a_copied_library_that_is_not_used_is_pointed_out() {
+    let folder = folder("ignored");
+    let ritsu = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&folder).output().unwrap();
+    let copied = ritsu(&["library", "approval"]);
+    assert!(String::from_utf8_lossy(&copied.stdout).contains("\"import approval\" in your program"));
+    fs::write(folder.join("main.ri"), "import files\nprint(1)\n").unwrap();
+    let done = ritsu(&["run", "main.ri"]);
+    let warned = String::from_utf8_lossy(&done.stderr);
+    assert!(done.status.success() && warned.contains("approval file") && warned.contains("import approval"), "{warned}");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_can_not_be_stopped_is_said() {
+    let folder = folder("no-ps");
+    let code = "done = run([\"/bin/sh\", \"-c\", \"(/bin/sleep 3; echo late > marker); echo done\"], \"\", 1.0)\nprint(done.err)\n";
+    let mut program = build(&folder, code);
+    program.env("PATH", "");
+    let said = output(program);
+    std::thread::sleep(std::time::Duration::from_secs(3));
+    assert!(!folder.join("marker").exists() || said.contains("may still be running"), "{said}");
+}
+
+#[test]
+fn line_endings_are_shown_and_followed() {
+    let folder = folder("endings");
+    let file = folder.join("x.txt");
+    fs::write(&file, "#!/bin/sh\necho hi\n").unwrap();
+    let (shown, _) = converse(build(&folder, "import files\nprint(files.edit(\"x.txt\", \"sh\\necho\", \"sh\\r\\necho\"))\n"), |_| String::new());
+    assert!(shown.contains("changes how lines end"), "{shown}");
+    fs::write(&file, "alpha\r\nbeta\r\n").unwrap();
+    let (shown, _) = converse(build(&folder, "import files\nprint(files.edit(\"x.txt\", \"alpha\\nbeta\", \"a\\nb\"))\n"), agree);
+    assert_eq!(fs::read_to_string(&file).unwrap(), "a\r\nb\r\n", "{shown}");
+    assert!(!shown.contains("changes how lines end"), "{shown}");
+}
+
+#[test]
+fn only_blanks_at_the_end_are_counted() {
+    let folder = folder("blanks");
+    fs::write(folder.join("x.py"), "    x = 1\n").unwrap();
+    let (shown, _) = converse(build(&folder, "import files\nprint(files.edit(\"x.py\", \"x = 1\", \"x = 2 \"))\n"), |_| String::new());
+    assert!(shown.contains("ends in 1 blanks"), "{shown}");
+}
+
+#[test]
+fn lines_are_found_in_their_order() {
+    let folder = folder("ordered");
+    fs::write(folder.join("n.txt"), "hit\n".repeat(11)).unwrap();
+    let shown = output(build(&folder, "import files\nfor line in files.find(\"hit\"):\n    print(line)\n"));
+    let numbers: Vec<&str> = shown.lines().filter_map(|l| l.strip_prefix("n.txt:")).map(|l| l.split(':').next().unwrap()).collect();
+    assert_eq!(numbers, ["1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11"]);
+}
+
+#[cfg(unix)]
+#[test]
+fn a_replaced_file_keeps_its_group() {
+    use std::os::unix::fs::{MetadataExt, chown};
+    let folder = folder("group");
+    let file = folder.join("a.txt");
+    fs::write(&file, "old").unwrap();
+    // A group of ours that the folder's new files don't get.
+    let ids = Command::new("id").arg("-G").output().unwrap().stdout;
+    let mine = fs::metadata(&file).unwrap().gid();
+    let Some(other) = String::from_utf8(ids).unwrap().split_whitespace().filter_map(|g| g.parse::<u32>().ok()).find(|g| *g != mine && chown(&file, None, Some(*g)).is_ok()) else { return };
+    output(build(&folder, "file.replace(\"a.txt\", \"new\")\n"));
+    assert_eq!(fs::metadata(&file).unwrap().gid(), other);
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn a_file_of_a_group_we_are_not_in_can_still_be_replaced() {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt};
+    let folder = folder("foreign");
+    // What is made in /tmp gets the group of /tmp, which most people are not in.
+    let from = format!("/private/tmp/ritsu-test-{}", std::process::id());
+    fs::write(&from, "old").unwrap();
+    fs::set_permissions(&from, fs::Permissions::from_mode(0o644)).unwrap();
+    let file = folder.join("a.txt");
+    if fs::rename(&from, &file).is_err() {
+        let _ = fs::remove_file(&from);
+        return;
+    }
+    let groups = String::from_utf8(Command::new("id").arg("-G").output().unwrap().stdout).unwrap();
+    if groups.split_whitespace().any(|g| g == fs::metadata(&file).unwrap().gid().to_string()) {
+        return;
+    }
+    output(build(&folder, "file.replace(\"a.txt\", \"new\")\n"));
+    assert_eq!(fs::read_to_string(&file).unwrap(), "new");
+}
+
+#[test]
+fn windows_endings_are_pointed_out_in_a_mixed_file() {
+    let folder = folder("mixed");
+    fs::write(folder.join("x.sh"), "#!/bin/sh\necho hi\n# note\r\n").unwrap();
+    let (shown, _) = converse(build(&folder, "import files\nprint(files.edit(\"x.sh\", \"sh\\necho\", \"sh\\r\\necho\"))\n"), |_| String::new());
+    assert!(shown.contains("#!/bin/sh   <- Windows line ending"), "{shown}");
+}
