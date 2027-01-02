@@ -1,0 +1,36 @@
+# A small database: names and their texts, kept in one file as JSON.
+#
+#   import db
+#   db.put("notes.json", "milk", "2 bottles")
+#   print(db.get("notes.json", "milk"), db.keys("notes.json"))
+#
+# The whole file is read and written each time, so it is for small things.
+# Lines under "parallel:" must not write to the same file.
+
+func load(path is str) -> dict[str, str]:
+    empty is dict[str, str] = {}
+    if not file.exists(path):
+        return empty
+    return file.read(path) -> dict[str, str]
+
+func get(path is str, key is str, otherwise is str = "") -> str:
+    return load(path).get(key, otherwise)
+
+func keys(path is str) -> list[str]:
+    return load(path).keys()
+
+func put(path is str, key is str, value is str):
+    all = load(path)
+    all[key] = value
+    # Written whole or not at all.
+    file.replace(path, all -> str)
+
+func remove(path is str, key is str):
+    all = load(path)
+    if key in all:
+        all.pop(key)
+        file.replace(path, all -> str)
+
+test "what is not there":
+    assert get("no such file", "a", "gone") == "gone"
+    assert keys("no such file") == []

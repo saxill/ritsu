@@ -96,6 +96,7 @@ fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, 
     messages.push('}');
     let mut asked_again = false;
     let most = if agent.rounds == 0 { MOST_ROUNDS } else { agent.rounds };
+    let before = *used;
     for round in 1..=most {
         let reply = send(headers, &format!("{opening}{messages}]}}"))?;
         let reply = Json::new(&reply).map_err(senseless)?;
@@ -106,6 +107,10 @@ fn talk(agent: &Agent, headers: &Headers, opening: &str, messages: &mut String, 
         match why.as_str() {
             "tool_use" | "pause_turn" => {
                 let (Some(content), true) = (content, round < most) else { break };
+                let taken = used.saturating_sub(before);
+                if agent.tokens > 0 && taken >= agent.tokens as i64 {
+                    return Err(format!("{} has used {taken} tokens on this question without an answer; its limit is {}", agent.name(), agent.tokens));
+                }
                 // What the model said has to come back exactly as it was.
                 let (said, blocks) = keep(content, blocks);
                 if says_something(&blocks) {

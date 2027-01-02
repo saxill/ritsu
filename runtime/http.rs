@@ -25,6 +25,8 @@ pub struct Answer {
     pub status: u16,
     pub reason: String,
     pub body: String,
+    /// There was more than was asked for, and the rest was not read.
+    pub cut: bool,
 }
 
 /// Mistakes in the program itself, as opposed to trouble on the way.
@@ -53,11 +55,12 @@ pub unsafe extern "C" fn rt_http_post(url: *const Str, body: *const Str, headers
 
 /// Gives back (status, body, where it points), without going there.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_http_once(url: *const Str, headers: *const List, line: i64) -> *mut u64 {
+pub unsafe extern "C" fn rt_http_once(url: *const Str, headers: *const List, most: i64, line: i64) -> *mut u64 {
     let url = unsafe { text(url) };
     let answer = unsafe { headers_from(headers) }.and_then(|given| {
         let address = Address::read(url).map_err(Mistake)?;
-        let (answer, answered) = send("GET", &address, &given, None, WAIT)?;
+        let most = u64::try_from(most).map_err(|_| Mistake(format!("can't read {most} bytes")))?;
+        let (answer, answered) = send("GET", &address, &given, None, WAIT, most)?;
         let location = match (answer.status, find(&answered, "location")) {
             (301 | 302 | 303 | 307 | 308, Some(to)) => {
                 let next = address.moved_to(to).map_err(|_| OnTheWay(format!("{} sent this request to a place that makes no sense", address.host)))?;
@@ -65,14 +68,15 @@ pub unsafe extern "C" fn rt_http_once(url: *const Str, headers: *const List, lin
             }
             _ => String::new(),
         };
-        Ok((answer.status, answer.body, location))
+        Ok((answer.status, answer.body, location, answer.cut))
     });
-    let (status, body, location) = or_fail(answer.map_err(|(Mistake(why) | OnTheWay(why))| why), line);
-    let record = rt_record_new(3);
+    let (status, body, location, cut) = or_fail(answer.map_err(|(Mistake(why) | OnTheWay(why))| why), line);
+    let record = rt_record_new(4);
     unsafe {
         record.write(u64::from(status));
         record.add(1).write(new_text(&body) as u64);
         record.add(2).write(new_text(&location) as u64);
+        record.add(3).write(u64::from(cut));
     }
     record
 }
@@ -155,7 +159,7 @@ unsafe fn ask(method: &str, url: &str, headers: *const List, body: Option<&str>,
 /// Send something to exactly this address, also if it says to go elsewhere.
 /// Gives back the answer and its headers, or what went wrong on the way.
 pub fn post(url: &str, headers: &Headers, body: &str, wait: Duration) -> std::result::Result<(Answer, Headers), String> {
-    let sent = Address::read(url).map_err(Mistake).and_then(|address| send("POST", &address, headers, Some(body), wait));
+    let sent = Address::read(url).map_err(Mistake).and_then(|address| send("POST", &address, headers, Some(body), wait, 0));
     sent.map_err(|(Mistake(why) | OnTheWay(why))| why)
 }
 
@@ -205,7 +209,13 @@ impl Address {
             None => (place, if secure { 443 } else { 80 }),
         };
         let host = host.to_ascii_lowercase();
-        if host.is_empty() || !host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._[]:".contains(&b)) {
+        // Brackets go around an address made of numbers, and nowhere else. Any
+        // others would fill a question and push the name out of it.
+        let allowed = match host.strip_prefix('[').and_then(|inside| inside.strip_suffix(']')) {
+            Some(inside) => inside.bytes().all(|b| b.is_ascii_hexdigit() || b":.".contains(&b)),
+            None => host.bytes().all(|b| b.is_ascii_alphanumeric() || b"-._:".contains(&b)),
+        };
+        if host.is_empty() || !allowed {
             return wrong("the name of the site is missing or has a letter that is not allowed");
         }
         Ok(Address { secure, host, port, path: Address::tidy(path) })
@@ -264,7 +274,7 @@ fn follow(method: &str, mut address: Address, mut headers: Headers, mut body: Op
     let mut method = method;
     let first = address.host.clone();
     for _ in 0..=MOST_MOVES {
-        let (answer, answered) = send(method, &address, &headers, body, WAIT)?;
+        let (answer, answered) = send(method, &address, &headers, body, WAIT, 0)?;
         let to = match (answer.status, find(&answered, "location")) {
             (301 | 302 | 303 | 307 | 308, Some(to)) => to,
             _ => return Ok(answer),
@@ -288,7 +298,8 @@ fn follow(method: &str, mut address: Address, mut headers: Headers, mut body: Op
     Err(OnTheWay(format!("{first} keeps sending this request somewhere else")))
 }
 
-fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>, wait: Duration) -> Result<(Answer, Headers)> {
+/// Of the answer, at most `most` bytes are read, or all of it if 0.
+fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>, wait: Duration, most: u64) -> Result<(Answer, Headers)> {
     let proxy = proxy_for(address)?;
     let target = match &proxy {
         // A proxy needs to know the whole address; with https it only passes bytes on.
@@ -333,7 +344,7 @@ fn send(method: &str, address: &Address, headers: &Headers, body: Option<&str>, 
     let mut reader = BufReader::new(stream);
     // A site may answer, and hang up, before it has read everything.
     let sent = reader.get_mut().write_all(message.as_bytes()).and_then(|()| reader.get_mut().flush());
-    match receive(&mut reader, method) {
+    match receive(&mut reader, method, most) {
         Ok(answer) => Ok(answer),
         Err(e) => Err(trouble(sent.err().unwrap_or(e))),
     }
@@ -554,7 +565,7 @@ fn read_line(from: &mut impl BufRead) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&line).into_owned())
 }
 
-fn receive(from: &mut impl BufRead, method: &str) -> io::Result<(Answer, Headers)> {
+fn receive(from: &mut impl BufRead, method: &str, most: u64) -> io::Result<(Answer, Headers)> {
     loop {
         let first = read_line(from)?;
         let mut parts = first.splitn(3, ' ');
@@ -579,13 +590,15 @@ fn receive(from: &mut impl BufRead, method: &str) -> io::Result<(Answer, Headers
         if status < 200 && status != 101 {
             continue;
         }
-        let body = if method == "HEAD" || matches!(status, 101 | 204 | 304) { Vec::new() } else { read_body(from, &headers)? };
-        return Ok((Answer { status, reason, body: String::from_utf8_lossy(&body).into_owned() }, headers));
+        let (body, cut) = if method == "HEAD" || matches!(status, 101 | 204 | 304) { (Vec::new(), false) } else { read_body(from, &headers, most)? };
+        return Ok((Answer { status, reason, body: String::from_utf8_lossy(&body).into_owned(), cut }, headers));
     }
 }
 
-fn read_body(from: &mut impl BufRead, headers: &Headers) -> io::Result<Vec<u8>> {
+fn read_body(from: &mut impl BufRead, headers: &Headers, most: u64) -> io::Result<(Vec<u8>, bool)> {
     let mut body = Vec::new();
+    // Where to stop reading, if that comes before what is too big anyway.
+    let stop = (most > 0 && most < BIGGEST).then_some(most);
     let too_big = || io::Error::other("its answer is bigger than 1 GB");
     if find(headers, "transfer-encoding").is_some_and(|t| t.to_ascii_lowercase().contains("chunked")) {
         loop {
@@ -594,7 +607,12 @@ fn read_body(from: &mut impl BufRead, headers: &Headers) -> io::Result<Vec<u8>> 
             let size = u64::from_str_radix(digits, 16).map_err(|_| strange("a piece without a size"))?;
             if size == 0 {
                 while !read_line(from)?.is_empty() {}
-                return Ok(body);
+                return Ok((body, false));
+            }
+            if let Some(stop) = stop.filter(|stop| size > stop - body.len() as u64) {
+                let left = stop - body.len() as u64;
+                exactly(from, left, &mut body)?;
+                return Ok((body, true));
             }
             if size > BIGGEST || body.len() as u64 + size > BIGGEST {
                 return Err(too_big());
@@ -607,14 +625,24 @@ fn read_body(from: &mut impl BufRead, headers: &Headers) -> io::Result<Vec<u8>> 
     }
     if let Some(length) = find(headers, "content-length") {
         let length = length.parse().map_err(|_| strange("a length that is not a number"))?;
+        if let Some(stop) = stop.filter(|stop| length > *stop) {
+            exactly(from, stop, &mut body)?;
+            return Ok((body, true));
+        }
         if length > BIGGEST {
             return Err(too_big());
         }
         exactly(from, length, &mut body)?;
-        return Ok(body);
+        return Ok((body, false));
+    }
+    if let Some(stop) = stop {
+        from.take(stop + 1).read_to_end(&mut body)?;
+        let cut = body.len() as u64 > stop;
+        body.truncate(stop as usize);
+        return Ok((body, cut));
     }
     from.take(BIGGEST + 1).read_to_end(&mut body)?;
-    if body.len() as u64 > BIGGEST { Err(too_big()) } else { Ok(body) }
+    if body.len() as u64 > BIGGEST { Err(too_big()) } else { Ok((body, false)) }
 }
 
 /// Read this many bytes, taking memory only as they arrive.

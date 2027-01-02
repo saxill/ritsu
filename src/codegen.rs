@@ -124,7 +124,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_json_read", &[I, I, I], Some(I)),
     ("rt_env", &[I], Some(I)),
     ("rt_http_get", &[I, I, I], Some(I)),
-    ("rt_http_once", &[I, I, I], Some(I)),
+    ("rt_http_once", &[I, I, I, I], Some(I)),
     ("rt_http_post", &[I, I, I, B, I], Some(I)),
     ("rt_http_request", &[I, I, I, I, B, I], Some(I)),
     ("rt_print_value", &[I, I], None),
@@ -162,7 +162,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_time_text", &[F, I], Some(I)),
     ("rt_input", &[I, I], Some(I)),
     ("rt_args", &[], Some(I)),
-    ("rt_run", &[I, I, I], Some(I)),
+    ("rt_run", &[I, I, F, I, I], Some(I)),
     ("rt_exit", &[I, I], None),
     ("rt_fail_with", &[I, I], None),
     ("rt_show", &[I, I], Some(I)),
@@ -176,6 +176,7 @@ const RUNTIME: &[(&str, &[types::Type], Option<types::Type>)] = &[
     ("rt_files", &[I], None),
     ("rt_file_read", &[I, I], Some(I)),
     ("rt_file_write", &[I, I, I], None),
+    ("rt_file_replace", &[I, I, I], None),
     ("rt_file_append", &[I, I, I], None),
     ("rt_file_exists", &[I], Some(B)),
     ("rt_file_list", &[I, I], Some(I)),
@@ -431,12 +432,13 @@ impl Shared<'_> {
             addresses.push((24, self.kind(ty)));
         }
         let mut data = DataDescription::new();
-        let mut bytes = vec![0u8; 48 + 32 * agent.tools.len()];
+        let mut bytes = vec![0u8; 56 + 32 * agent.tools.len()];
         bytes[32..40].copy_from_slice(&(agent.tools.len() as u64).to_le_bytes());
         bytes[40..48].copy_from_slice(&(agent.rounds as u64).to_le_bytes());
+        bytes[48..56].copy_from_slice(&(agent.tokens as u64).to_le_bytes());
         data.define(bytes.into_boxed_slice());
         for (i, tool) in agent.tools.iter().enumerate() {
-            let (tool, at) = (&program.tools[*tool], 48 + 32 * i);
+            let (tool, at) = (&program.tools[*tool], 56 + 32 * i);
             addresses.push((at, self.text(&tool.name)));
             addresses.push((at + 8, self.text(&tool.about)));
             let input = self.module.declare_anonymous_data(false, false).expect("a new data name");

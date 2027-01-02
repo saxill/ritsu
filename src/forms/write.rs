@@ -546,6 +546,11 @@ impl Writer {
                 self.mark(*at);
                 self.put(rounds);
             }
+            if let Some((tokens, at)) = &agent.tokens {
+                self.put(" tokens=");
+                self.mark(*at);
+                self.put(tokens);
+            }
             for tool in &agent.tools {
                 self.put(" ");
                 self.names(std::slice::from_ref(tool), "");
@@ -574,6 +579,13 @@ impl Writer {
             self.put("rounds: ");
             self.mark(*at);
             self.put(rounds);
+            self.put("\n");
+        }
+        if let Some((tokens, at)) = &agent.tokens {
+            self.indent(depth + 1);
+            self.put("tokens: ");
+            self.mark(*at);
+            self.put(tokens);
             self.put("\n");
         }
         if !agent.tools.is_empty() {

@@ -66,22 +66,26 @@ func rows(details is str) -> list[str]:
         out.add(mark + row.join(""))
     return out
 
-func show(details is str):
+func show(details is str) -> bool:
     used = 0
     left = rows(details)
     for i in range(len(left)):
         row = left[i]
         if used >= PAGE:
-            input(f"-- {len(left) - i} more rows below; press Enter --")
+            if input(f"-- {len(left) - i} more rows below; type n to refuse, or press Enter --").trim().lower() in ["n", "no"]:
+                return False
             used = 0
         print(row)
         used += 1
+    return True
 
 func given(question is str, details is str = "") -> bool:
-    show(details)
+    if not show(details):
+        return False
     asked = question.replace("\n", " ").visible()
     if len(asked) > 200:
-        show(asked)
+        if not show(asked):
+            return False
         asked = "Agree to all that is above?"
     # The time as well, in case the program made chance repeat itself.
     number = 100 + (random.int(0, 899) + (time.now() * 1000 -> int)) % 900

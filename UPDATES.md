@@ -7,12 +7,17 @@ Newest first. Every change to the language gets a line here.
 - Five libraries are inside `ritsu`: `import agents`, `files`, `shell`, `web` or `approval`. A file of your own with the same name is used instead.
 - `agents.coder` works in the folder you start it in. `agents.researcher` reads Wikipedia and web pages.
 - `files` can't reach outside that folder or anything hidden. `files.write`, `shell.start` and `web.get` ask first, and only a number shown in the question agrees.
-- `rounds: 20` in an agent limits how often it may use tools. `talk.used` counts the tokens a conversation used.
+- `rounds: 20` in an agent limits how often the model is asked. `talk.used` counts the tokens a conversation used.
 - Fixed: an empty text from the model broke every later question in a conversation.
 - Before release, review agents tried to break the libraries. Fixed: long lines could push a command off the screen; writing through a link asked about the wrong file; web redirects went to other sites without asking; a question in parallel work could be invisible; long lines were cut without saying; a pipe or a huge file could hang the program.
 - New: `file.size(path)` (-1 for what is not an ordinary file) and `http.once(url, headers)` (one request, which gives `status`, `body` and `location` and follows nothing).
 - `visible()` now also shows the blank Braille letter as a number.
-- Known: a tool that asks (`files.write`, `shell.start`, `web.get`) always fails under `serve`, where there is no one to ask.
+- `serve` now refuses, when building, a tool that would have to ask a person (`files.write`, `shell.start`, `web.get`, or anything that comes to one of them).
+- After a code review: `files.write` puts a new file in place of the name, so a hard link elsewhere keeps its text; zeros before a port no longer push the site out of `web.get`'s question; `n` refuses while paging through a long question; a `<` inside quotes in a tag no longer leaks into page text; `web.get` stops reading at 2 MB; `shell.start` stops a program after 10 minutes, keeps only the end of its output while reading, and marks errors with `errors:`.
+- Added `files.find` (search the folder), `files.edit` (change one piece of a file, asks first), `tokens: N` for an agent (gives up once one question has taken that many), `import db` (names and texts in a JSON file) and `ritsu library [name]` (copy a library out to change it; the other libraries use your copy if your program imports it).
+- Review agents then tried to break these fixes. Also fixed: brackets in a host name could hide the site; `file.replace` could replace a file you may not write, and wrote the new one where others could read it; `run` with a limit waited for programs left running and could crash on a huge limit; `<!...>` in a page could hide text; a question before `serve` was not refused.
+- Known: when `run` stops a program, one that it had already cut loose (its parent gone) keeps running.
+- New: `file.replace(path, text)`, `run(command, input, seconds, keep)` (a time limit, and how many bytes of the end of the output to keep) and `http.once(url, headers, most)`, whose answer also says `cut`.
 
 ## 2027-01-01: Ready-made downloads, no Rust needed
 

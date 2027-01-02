@@ -62,6 +62,8 @@ struct Checker<'a> {
     agents: Vec<typed::Agent>,
     /// Whether "serve" has been seen.
     serves: bool,
+    /// Each tool that is served: which of `tools`, and where "serve" names it.
+    served: Vec<(usize, usize, usize)>,
     /// Whether "serve on" has been seen.
     is_site: bool,
     /// Where "input" is used first.
@@ -95,6 +97,45 @@ enum Fixed {
     Plain(typed::Expr),
     /// Its place in `constants`.
     Shared(usize),
+}
+
+/// Whether running these statements can come to a question for the person: by
+/// themselves, through what they call, or through the tools of an agent they
+/// ask. If so, and it is through an agent, gives the tool of that agent.
+fn asks_a_person(funcs: &[typed::Func], agents: &[typed::Agent], tools: &[usize], start: &[typed::Stmt]) -> Option<Option<usize>> {
+    let mut seen = HashSet::new();
+    let mut next: Vec<(usize, Option<usize>)> = Vec::new();
+    let mut body = (start, None);
+    loop {
+        let (start, through) = body;
+        let mut bodies = vec![start];
+        let mut asks = false;
+        while let Some(stmts) = bodies.pop() {
+            for stmt in stmts {
+                if let TS::Parallel(parallel) = &stmt.kind {
+                    next.extend(parallel.jobs.iter().map(|job| (job.func, through)));
+                }
+                for expr in stmt.exprs() {
+                    expr.visit(&mut |expr| match &expr.kind {
+                        T::Runtime("rt_input", ..) => asks = true,
+                        T::Call(called, _) => next.push((*called, through)),
+                        T::Agent(agent, _) => next.extend(agents[*agent].tools.iter().map(|&tool| (tools[tool], through.or(Some(tools[tool]))))),
+                        _ => {}
+                    });
+                }
+                bodies.extend(stmt.bodies().into_iter().map(|body| &body[..]));
+            }
+        }
+        if asks {
+            return Some(through);
+        }
+        body = loop {
+            let (index, through) = next.pop()?;
+            if seen.insert(index) {
+                break (&funcs[index].body[..], through);
+            }
+        };
+    }
 }
 
 /// The tests in it are always checked, but only made part of the program if
@@ -157,6 +198,27 @@ pub fn check(source: &ast::Program, testing: bool) -> std::result::Result<typed:
     let mut funcs: Vec<typed::Func> = std::mem::take(&mut checker.done).into_iter().map(Option::unwrap).collect();
     let types = constants.iter().map(|(ty, _)| ty.clone()).collect();
     share(&mut main, constants);
+    // input() in the program itself is refused above. A library asks for it too,
+    // from a served tool or before the serving starts.
+    let mut unanswerable = Vec::new();
+    let through = |tool: Option<usize>| tool.map_or(String::new(), |tool| format!(", through an agent's tool \"{}\",", checker.funcs[tool].name));
+    for &(tool, line, col) in &checker.served {
+        let index = checker.tools[tool];
+        if let Some(agent) = asks_a_person(&funcs, &checker.agents, &checker.tools, &funcs[index].body) {
+            let name = &checker.funcs[index].name;
+            let msg = format!("\"{name}\"{} asks a person first, and while serving an AI app there is no one to ask", through(agent));
+            unanswerable.extend(err::<()>(line, col, msg).short(format!("{name} asks; can't serve it")).err());
+        }
+    }
+    if let (true, Some(&(_, line, col))) = (unanswerable.is_empty(), checker.served.first())
+        && let Some(agent) = asks_a_person(&funcs, &checker.agents, &checker.tools, &main.body)
+    {
+        let msg = format!("this program{} asks a person something, and while serving an AI app there is no one to ask", through(agent));
+        unanswerable.extend(err::<()>(line, col, msg).short("asks; can't serve").err());
+    }
+    if !unanswerable.is_empty() {
+        return Err(unanswerable);
+    }
     let mut tools = Vec::new();
     for index in checker.tools.clone().into_iter().chain(pages.iter().map(|page| page.func)) {
         let f = checker.funcs[index].clone();
@@ -364,6 +426,7 @@ impl<'a> Checker<'a> {
             tools: (0..count).filter(|i| source.funcs[*i].is_tool).collect(),
             agents: Vec::new(),
             serves: false,
+            served: Vec::new(),
             is_site: false,
             asks: None,
             before: Vec::new(),
@@ -552,7 +615,7 @@ impl<'a> Checker<'a> {
         }
         for a in &source.agents {
             let tools = self.tool_list(&a.tools);
-            self.agents.push(typed::Agent { name: bare(&a.name), about: a.about.clone(), model: a.model.clone(), tools, rounds: a.rounds });
+            self.agents.push(typed::Agent { name: bare(&a.name), about: a.about.clone(), model: a.model.clone(), tools, rounds: a.rounds, tokens: a.tokens });
         }
     }
 
@@ -733,7 +796,12 @@ impl<'a> Checker<'a> {
         }
         self.serves = true;
         let tools = self.tool_list(names);
-        self.agents.push(typed::Agent { name: "serve".into(), about: String::new(), model: String::new(), tools, rounds: 0 });
+        for name in names {
+            if let Ok(tool) = self.tool_named(name) {
+                self.served.push((tool, name.line, name.col));
+            }
+        }
+        self.agents.push(typed::Agent { name: "serve".into(), about: String::new(), model: String::new(), tools, rounds: 0, tokens: 0 });
         let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
         let serve = T::Runtime("rt_serve", vec![described], false);
         Ok(typed::Stmt::new(TS::Expr(typed::Expr { ty: Type::Int, line, kind: serve, proof: Proof::default() })))
@@ -765,7 +833,7 @@ impl<'a> Checker<'a> {
             }
         };
         let tools = (0..self.source.pages.len()).map(|i| self.tools.len() + i).collect();
-        self.agents.push(typed::Agent { name: "web".into(), about: String::new(), model: String::new(), tools, rounds: 0 });
+        self.agents.push(typed::Agent { name: "web".into(), about: String::new(), model: String::new(), tools, rounds: 0, tokens: 0 });
         let described = typed::Expr { ty: Type::Int, line, kind: T::Agent(self.agents.len() - 1, None), proof: Proof::default() };
         let serve = T::Runtime(function, vec![described, value], true);
         scope.known = None;

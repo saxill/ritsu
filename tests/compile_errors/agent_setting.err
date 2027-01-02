@@ -1,1 +1,1 @@
-line 3: an agent has "model", "tools" and "rounds", not "speed"
+line 3: an agent has "model", "tools", "rounds" and "tokens", not "speed"

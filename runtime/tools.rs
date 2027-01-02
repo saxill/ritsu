@@ -18,6 +18,8 @@ pub struct Agent {
     count: usize,
     /// How many times it may use tools for one question; 0 is the usual.
     pub rounds: usize,
+    /// How many tokens one question may take; 0 is no limit.
+    pub tokens: usize,
     // The tools follow.
 }
 

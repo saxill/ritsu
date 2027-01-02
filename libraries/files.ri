@@ -6,7 +6,7 @@
 #
 #   agent helper:
 #       model: "claude-opus-5-6"
-#       tools: [files.look, files.read, files.write]
+#       tools: [files.look, files.find, files.read, files.edit, files.write]
 
 import approval
 
@@ -14,6 +14,8 @@ LINES = 2000       # at most this many lines are read at a time
 LETTERS = 100000   # and about this many letters
 BYTES = 10000000   # no bigger file is opened
 NAMES = 1000       # at most this many names are listed
+FOUND = 100        # at most this many lines are found
+SEARCHED = 5000    # in at most this many files
 
 # The path to use, if it is in this folder and not hidden. Links are followed,
 # so that none can lead out.
@@ -122,6 +124,96 @@ tool read(path is str, from_line is int = 1, from_letter is int = 1) -> str:
         return part.join("\n")
     return part.join("\n") + ("\n" if text.ends_with("\n") else "")
 
+# The lines with `text` in them, of one file.
+func hits(at is str, text is str) -> list[str]:
+    found is list[str] = []
+    try:
+        all = text_of(at, at)
+    except:
+        return found
+    for i, line in all.split("\n"):
+        if text in line:
+            found.add(f"{at[2:]}:{i + 1}: {line.trim()[:200]}")
+            if len(found) >= FOUND:
+                break
+    return found
+
+tool find(text is str, folder is str = ".") -> list[str]:
+    "The lines that have this text, in every file of a folder, as path:line: text."
+    at = inside(folder)
+    if text == "":
+        fail("the text to look for is empty")
+    print("searches for", text.visible())
+    found is list[str] = []
+    folders = [at]
+    seen = 0
+    while len(folders) > 0:
+        here = folders.pop()
+        for name in file.list(here):
+            if name.starts_with("."):
+                continue
+            path = here + "/" + name
+            # A link that leads out, or to something hidden, is passed over.
+            try:
+                path = inside(path)
+            except:
+                continue
+            if file.real(path) != file.real(".") + path[1:]:
+                continue
+            if is_folder(path):
+                folders.add(path)
+                continue
+            seen += 1
+            found += hits(path, text)
+            if len(found) >= FOUND or seen >= SEARCHED:
+                found = found[:FOUND]
+                found.add("(there may be more; look in a smaller folder)")
+                return found
+    return sort(found)
+
+# Put `content` where `at` is, once the person has agreed to `question`.
+func put(path is str, question is str, details is str, content is str) -> str:
+    if not approval.given(question, details):
+        return "The person said no."
+    # Asked a while ago, so look again where it leads.
+    at = true_name(inside(path))
+    folders = at.split("/")[:-1]
+    if len(folders) > 1:
+        file.make_folder(folders.join("/"))
+    # Not into the old file, which may have another name outside the folder.
+    file.replace(true_name(inside(path)), content)
+    return "written"
+
+func counted(count is int) -> str:
+    return "1 line" if count == 1 else f"{count} lines"
+
+# Blanks at the end of a line can't be seen, so they are pointed out.
+func marked(lines is list[str]) -> str:
+    return [line + (f"   <- ends in {len(line) - len(line.trim())} blanks" if line.ends_with(" ") or line.ends_with("\t") else "") for line in lines].join("\n")
+
+tool edit(path is str, old is str, new is str) -> str:
+    "Change one piece of a file. `old` must be in it exactly once; read it first."
+    at = true_name(inside(path))
+    if old == "":
+        fail("the text to change is empty")
+    text = text_of(at, path)
+    times = text.count(old)
+    if times == 0:
+        fail(f"that text is not in {path.visible()}")
+    if times > 1:
+        fail(f"that text is in {path.visible()} more than once; take more of what is around it")
+    changed = text.replace(old, new)
+    # Whole lines, as they are and as they will be, so that joining two of them
+    # or changing only blanks can be seen.
+    parts = text.split(old)
+    head = parts[0].split("\n")[-1]
+    tail = parts[1].split("\n")[0]
+    before = (head + old + tail).split("\n")
+    after = (head + new + tail).split("\n")
+    details = f"--- now\n{marked(before)}\n+++ becomes\n{marked(after)}"
+    question = f"Change {counted(len(before))} of \"{at}\" into {counted(len(after))}?"
+    return put(path, question, details, changed)
+
 tool write(path is str, content is str) -> str:
     "Write a whole file, new or in place of the old one. Read an old one first."
     at = true_name(inside(path))
@@ -135,15 +227,7 @@ tool write(path is str, content is str) -> str:
             question += f", in place of {lines_of(text_of(at, path))}"
         except:
             question += ", in place of a file that is not text"
-    if not approval.given(question + "?", content):
-        return "The person said no."
-    # Asked a while ago, so look again where it leads.
-    at = true_name(inside(path))
-    folders = at.split("/")[:-1]
-    if len(folders) > 1:
-        file.make_folder(folders.join("/"))
-    file.write(true_name(inside(path)), content)
-    return "written"
+    return put(path, question + "?", content, content)
 
 test "it stays in its folder":
     assert inside("new/./app.py") == "./new/app.py"

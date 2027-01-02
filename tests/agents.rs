@@ -657,3 +657,14 @@ fn an_empty_answer_does_not_break_a_conversation() {
     let last = model.bodies().pop().unwrap();
     assert!(!last.contains(r#""text":"""#) && !last.contains(r#""role": "assistant""#), "{last}");
 }
+
+#[test]
+fn an_agent_stops_when_its_tokens_are_used_up() {
+    let used = r#"[{"type":"tool_use","id":"t1","name":"weather","input":{"city":"Delhi"}}]"#;
+    let costly = answer("200 OK", "", &format!(r#"{{"content":{used},"stop_reason":"tool_use","usage":{{"input_tokens":900,"output_tokens":200}}}}"#));
+    let code = format!("{}\nprint(helper.ask(\"x\"))\n", HELPER.replace("    tools: [weather]", "    tokens: 2000\n    tools: [weather]"));
+    let model = Model::answers(&[costly.clone(), costly.clone(), costly]);
+    let ran = model.run(&code);
+    assert!(ran.status != Some(0) && ran.err.contains("2200 tokens"), "{}", ran.err);
+    assert_eq!(model.bodies().len(), 2);
+}

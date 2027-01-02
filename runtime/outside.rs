@@ -1,9 +1,11 @@
 //! What a program does with the world outside it: files, the person using it,
 //! other programs, and the clock.
 
-use std::io::{BufRead, ErrorKind, Write};
+use std::io::{BufRead, ErrorKind, Read, Write};
 use std::process::{Command, Stdio};
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::sync::mpsc::{Receiver, channel};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use crate::values::{List, Str, items, list_of, new_text, rt_record_new, text};
 use crate::web::use_file;
@@ -50,6 +52,53 @@ fn read(path: &str) -> Result<String> {
         format!("could not read {path:?}: {why}")
     })?;
     String::from_utf8(bytes).map_err(|_| format!("could not read {path:?}: it is not text"))
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn rt_file_replace(path: *const Str, new: *const Str, line: i64) {
+    let (path, new) = unsafe { (text(path), text(new)) };
+    or_fail(replace(path, new), line)
+}
+
+/// Write the whole text to a new file, and then give it this name. Another
+/// name that the old file had, as a hard link, keeps what it held.
+fn replace(path: &str, new: &str) -> Result<()> {
+    use_file(path)?;
+    let problem = |e: std::io::Error| format!("could not write {path:?}: {}", why(&e));
+    let old = match std::fs::symlink_metadata(path) {
+        Ok(found) if !found.is_file() => return Err(format!("could not write {path:?}: it is not an ordinary file")),
+        Ok(found) if found.permissions().readonly() => return Err(format!("could not write {path:?}: this is not allowed")),
+        Ok(found) => Some(found.permissions()),
+        Err(e) if e.kind() == ErrorKind::NotFound => None,
+        Err(e) => return Err(problem(e)),
+    };
+    let folder = std::path::Path::new(path).parent().filter(|folder| !folder.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
+    let since = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
+    let beside = folder.join(format!(".ritsu-new-{}-{}", std::process::id(), since.as_nanos()));
+    // Never one that is there already, so nothing planted under this name is followed.
+    let mut how = std::fs::OpenOptions::new();
+    how.write(true).create_new(true);
+    // While it is written, what goes in place of a file is for its owner only.
+    #[cfg(unix)]
+    if old.is_some() {
+        std::os::unix::fs::OpenOptionsExt::mode(&mut how, 0o600);
+    }
+    // Who may not write a file may not put another in its place either.
+    if old.is_some() {
+        std::fs::OpenOptions::new().write(true).open(path).map_err(problem)?;
+    }
+    let mut file = how.open(&beside).map_err(problem)?;
+    let done = file
+        .write_all(new.as_bytes())
+        .and_then(|()| old.map_or(Ok(()), |permissions| file.set_permissions(permissions)))
+        .and_then(|()| {
+            drop(file);
+            std::fs::rename(&beside, path)
+        });
+    done.map_err(|e| {
+        let _ = std::fs::remove_file(&beside);
+        problem(e)
+    })
 }
 
 fn write(path: &str, how: &mut std::fs::OpenOptions, what: &str) -> Result<()> {
@@ -181,32 +230,165 @@ pub extern "C" fn rt_args() -> *mut List {
 // ---- other programs
 
 /// Run another program and wait for it. Gives back a group: status, out, err.
+/// After `seconds`, if that is more than 0, the program and what it started are
+/// stopped. Of what it prints, the last `keep` bytes are kept, or all if 0.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn rt_run(command: *const List, input: *const Str, line: i64) -> *mut u64 {
-    let done = or_fail(unsafe { run(command, text(input)) }, line);
+pub unsafe extern "C" fn rt_run(command: *const List, input: *const Str, seconds: f64, keep: i64, line: i64) -> *mut u64 {
+    let done = or_fail(unsafe { run(command, text(input), seconds, keep) }, line);
     let group = rt_record_new(3);
     let said = |bytes: &[u8]| new_text(&String::from_utf8_lossy(bytes)) as u64;
     unsafe {
-        group.write(i64::from(done.status.code().unwrap_or(-1)) as u64);
-        group.add(1).write(said(&done.stdout));
-        group.add(2).write(said(&done.stderr));
+        group.write(i64::from(done.status) as u64);
+        group.add(1).write(said(&done.out));
+        group.add(2).write(said(&done.err));
     }
     group
 }
 
-unsafe fn run(command: *const List, input: &str) -> Result<std::process::Output> {
+struct Done {
+    status: i32,
+    out: Vec<u8>,
+    err: Vec<u8>,
+}
+
+unsafe fn run(command: *const List, input: &str, seconds: f64, keep: i64) -> Result<Done> {
     let words: Vec<&str> = unsafe { items(command).iter().map(|word| text(*word as *const Str)).collect() };
     let (name, args) = words.split_first().ok_or("this list is empty; its first word is the program to run")?;
     let problem = |e| format!("could not run {name:?}: {}", why(&e));
+    let limit = match seconds {
+        s if s == 0.0 => None,
+        s => Some(Duration::try_from_secs_f64(s).map_err(|_| format!("{s} is not a number of seconds to wait"))?),
+    };
+    let keep = usize::try_from(keep).map_err(|_| format!("can't keep {keep} bytes"))?;
     let started = Command::new(name).args(args).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn();
     let mut child = started.map_err(problem)?;
     let input = input.to_string();
     let pipe = child.stdin.take();
     // On its own thread, because the program may write a lot before it has read everything.
     let writer = std::thread::spawn(move || pipe.map(|mut pipe| pipe.write_all(input.as_bytes())));
-    let done = child.wait_with_output();
-    let _ = writer.join();
-    done.map_err(problem)
+    let (out, out_ended) = collect(child.stdout.take(), keep);
+    let (err, err_ended) = collect(child.stderr.take(), keep);
+    let started = Instant::now();
+    let mut late = false;
+    let status = match limit {
+        None => child.wait().map_err(problem)?,
+        Some(limit) => {
+            let mut rest = Duration::from_millis(1);
+            loop {
+                if let Some(status) = child.try_wait().map_err(problem)? {
+                    break status;
+                }
+                if started.elapsed() >= limit {
+                    late = true;
+                    stop(&mut child);
+                    break child.wait().map_err(problem)?;
+                }
+                std::thread::sleep(rest);
+                rest = (rest * 2).min(Duration::from_millis(50));
+            }
+        }
+    };
+    // Something it left running may hold the pipes open. With a limit, that is
+    // given a moment and no more.
+    match limit {
+        None => {
+            let _ = out_ended.recv();
+            let _ = err_ended.recv();
+            let _ = writer.join();
+        }
+        Some(limit) => {
+            let until = limit.min(Duration::from_secs(1));
+            let end = Instant::now() + until;
+            let _ = out_ended.recv_timeout(until);
+            let _ = err_ended.recv_timeout(end.saturating_duration_since(Instant::now()));
+        }
+    }
+    let taken = |kept: &Kept| {
+        // Taken, so that a reader still at work stops and keeps no more.
+        let mut all = kept.lock().unwrap_or_else(PoisonError::into_inner).take().unwrap_or_default();
+        tail(&mut all, keep);
+        all
+    };
+    let mut done = Done { status: status.code().unwrap_or(-1), out: taken(&out), err: taken(&err) };
+    if late {
+        done.status = -1;
+        done.err.extend(format!("\n(stopped after {seconds} seconds)\n").into_bytes());
+    }
+    Ok(done)
+}
+
+/// What has been read so far, until it is taken.
+type Kept = Mutex<Option<Vec<u8>>>;
+
+/// Keep only the last `keep` bytes, without a letter cut in half at the front.
+fn tail(bytes: &mut Vec<u8>, keep: usize) {
+    if keep == 0 || bytes.len() <= keep {
+        return;
+    }
+    let mut from = bytes.len() - keep;
+    while from < bytes.len() && bytes[from] & 0xC0 == 0x80 {
+        from += 1;
+    }
+    bytes.drain(..from);
+}
+
+/// Read what a program prints on a thread of its own, into memory that never
+/// holds much more than is kept. The receiver hears when there is no more.
+fn collect(pipe: Option<impl Read + Send + 'static>, keep: usize) -> (Arc<Kept>, Receiver<()>) {
+    let kept = Arc::new(Mutex::new(Some(Vec::new())));
+    let (ended, end) = channel();
+    let into = kept.clone();
+    std::thread::spawn(move || {
+        let Some(mut pipe) = pipe else { return };
+        let mut part = [0; 16 * 1024];
+        loop {
+            match pipe.read(&mut part) {
+                Ok(0) => break,
+                Ok(count) => {
+                    let mut all = into.lock().unwrap_or_else(PoisonError::into_inner);
+                    // Nobody wants more. Closing the pipe tells the writer.
+                    let Some(all) = all.as_mut() else { break };
+                    all.extend_from_slice(&part[..count]);
+                    // Cut only when it has doubled, so each byte moves once or so.
+                    if keep > 0 && all.len() > keep.saturating_mul(2) {
+                        tail(all, keep);
+                    }
+                }
+                Err(e) if e.kind() == ErrorKind::Interrupted => {}
+                Err(_) => break,
+            }
+        }
+        let _ = ended.send(());
+    });
+    (kept, end)
+}
+
+/// Stop a program, and the programs that it started.
+fn stop(child: &mut std::process::Child) {
+    let id = child.id();
+    if cfg!(windows) {
+        let _ = Command::new("taskkill").args(["/T", "/F", "/PID", &id.to_string()]).output();
+    } else if let Ok(list) = Command::new("ps").args(["-A", "-o", "pid=", "-o", "ppid="]).output() {
+        let list = String::from_utf8_lossy(&list.stdout);
+        let pairs: Vec<(u32, u32)> = list
+            .lines()
+            .filter_map(|line| {
+                let mut words = line.split_whitespace();
+                Some((words.next()?.parse().ok()?, words.next()?.parse().ok()?))
+            })
+            .collect();
+        let mut found = vec![id];
+        let mut at = 0;
+        while at < found.len() {
+            let parent = found[at];
+            found.extend(pairs.iter().filter(|(child, of)| *of == parent && !found.contains(child)).map(|(child, _)| *child).collect::<Vec<_>>());
+            at += 1;
+        }
+        if found.len() > 1 {
+            let _ = Command::new("kill").arg("-9").args(found[1..].iter().map(u32::to_string)).output();
+        }
+    }
+    let _ = child.kill();
 }
 
 #[unsafe(no_mangle)]

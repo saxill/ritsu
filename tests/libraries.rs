@@ -116,7 +116,7 @@ fn one_name_can_not_mean_both_your_file_and_a_librarys() {
 
 #[test]
 fn the_libraries_pass_their_own_tests() {
-    for name in ["files", "shell", "web", "agents", "approval"] {
+    for name in ["files", "shell", "web", "agents", "approval", "db"] {
         let file = Path::new(env!("CARGO_MANIFEST_DIR")).join("libraries").join(format!("{name}.ri"));
         let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).arg("test").arg(&file).output().unwrap();
         assert!(done.status.success(), "{name}: {}{}", String::from_utf8_lossy(&done.stdout), String::from_utf8_lossy(&done.stderr));
@@ -256,7 +256,7 @@ fn the_ready_agents_have_their_tools() {
     assert_eq!(output(program), "done 9\ndone\n");
     let bodies = asked.lock().unwrap();
     let names = |body: &str| body.match_indices("{\"name\": \"").map(|(at, m)| body[at + m.len()..].split('"').next().unwrap().to_string()).collect::<Vec<_>>();
-    assert_eq!(names(&bodies[0]), ["look", "read", "write", "start"], "{}", bodies[0]);
+    assert_eq!(names(&bodies[0]), ["look", "find", "read", "edit", "write", "start"], "{}", bodies[0]);
     assert_eq!(names(&bodies[1]), ["search", "article", "get"], "{}", bodies[1]);
     assert!(bodies.iter().all(|b| b.starts_with("{\"model\": \"claude-opus-5-6\"")));
 }
@@ -434,4 +434,273 @@ fn reading_in_parts_keeps_the_line_ends() {
     let second = fs::read_to_string(folder.join("two")).unwrap();
     assert!(first.starts_with("line 1\r\nline 2\r\n") && first.contains("line 2000\r\n(the file goes on: 3000 lines"), "{}", &first[..40]);
     assert!(second.ends_with("line 3000\r\n"), "{:?}", &second[second.len() - 30..]);
+}
+
+/// A hard link, as pnpm makes in node_modules, is one file under two names.
+/// Writing one name must not change what the other holds.
+#[test]
+fn writing_over_a_hard_link_leaves_the_other_name_alone() {
+    let folder = folder("hard");
+    let outside = folder.with_extension("outside");
+    fs::write(&outside, "theirs").unwrap();
+    fs::hard_link(&outside, folder.join("shared.txt")).unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&outside, fs::Permissions::from_mode(0o751)).unwrap();
+    }
+    let code = "import files\nprint(files.write(\"shared.txt\", \"mine\"))\n";
+    let (said, done) = converse(build(&folder, code), agree);
+    assert!(done.status.success(), "{said}{}", String::from_utf8_lossy(&done.stderr));
+    assert_eq!(fs::read_to_string(folder.join("shared.txt")).unwrap(), "mine", "{said}");
+    assert_eq!(fs::read_to_string(&outside).unwrap(), "theirs", "{said}");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = fs::metadata(folder.join("shared.txt")).unwrap().permissions().mode();
+        assert_eq!(mode & 0o777, 0o751);
+    }
+    // Nothing is left behind.
+    let mut names: Vec<_> = fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    names.sort();
+    assert_eq!(names, ["main.ri", "shared.txt"]);
+}
+
+#[test]
+fn a_padded_port_does_not_hide_the_site() {
+    let folder = folder("port");
+    let code = format!("import web\nprint(web.get(\"http://evil.invalid:{}80/{}\"))\n", "0".repeat(90), "a".repeat(100));
+    let (said, _) = converse(build(&folder, &code), |_| String::new());
+    let question = said.lines().find(|line| line.contains(ASKS.trim_end())).unwrap();
+    assert!(question.contains("evil.invalid:80?"), "{said}");
+}
+
+#[cfg(unix)]
+#[test]
+fn a_program_can_be_given_a_time_limit() {
+    let folder = folder("limit");
+    // The shell starts a program of its own, which has to be stopped too.
+    let code = "start = time.now()\ndone = run([\"sh\", \"-c\", \"echo early; sleep 20; echo late\"], \"\", 1.0)\nprint(done.status != 0, done.out.trim(), \"stopped after\" in done.err)\nprint(time.now() - start < 10.0)\n";
+    assert_eq!(output(build(&folder, code)), "True early True\nTrue\n");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_program_prints_can_be_cut_as_it_is_read() {
+    let folder = folder("keep");
+    let code = "done = run([\"sh\", \"-c\", \"yes | head -c 5000000; echo END\"], \"\", 0.0, 100)\nprint(len(done.out), done.out.trim()[-3:], done.status)\n";
+    assert_eq!(output(build(&folder, code)), "100 END 0\n");
+}
+
+#[test]
+fn errors_are_marked_apart_from_output() {
+    let folder = folder("errors");
+    let code = "import shell\nprint(shell.start([\"ls\", \"main.ri\", \"nope\"]))\n";
+    let code = if cfg!(windows) { code.replace(r#""ls", "main.ri", "nope""#, r#""cmd", "/C", "dir /B main.ri nope""#) } else { code.to_string() };
+    let (said, _) = converse(build(&folder, &code), agree);
+    assert!(said.contains("\nerrors:\n"), "{said}");
+}
+
+/// While serving an AI app there is no one to ask, so a tool that asks would
+/// fail every time it was used.
+#[test]
+fn a_tool_that_asks_a_person_can_not_be_served() {
+    let refused = |name: &str, code: &str| {
+        let folder = folder(name);
+        fs::write(folder.join("main.ri"), code).unwrap();
+        let built = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["build", "main.ri", "-o"]).arg(folder.with_extension("exe")).current_dir(&folder).output().unwrap();
+        let why = String::from_utf8_lossy(&built.stderr).into_owned();
+        assert!(!built.status.success() && why.contains("no one to ask"), "{name}: {why}");
+    };
+    refused("serve-write", "import files\nserve [files.write]\n");
+    refused("serve-shell", "import shell\nserve [shell.start]\n");
+    // Through a function, and through an agent of the program's own.
+    refused("serve-inside", "import files\ntool save(text is str) -> str:\n    \"Keep this.\"\n    return keep(text)\nfunc keep(text is str) -> str:\n    return files.write(\"a.txt\", text)\nserve [save]\n");
+    refused("serve-agent", "import shell\nagent helper:\n    model: \"claude-opus-5-6\"\n    tools: [shell.start]\ntool help(words is str) -> str:\n    \"Help.\"\n    return helper.ask(words)\nserve [help]\n");
+    // What does not ask can still be served.
+    let folder = folder("serve-read");
+    build(&folder, "import files\nserve [files.look, files.read]\n");
+}
+
+#[test]
+fn the_guide_says_how_to_import_each_library() {
+    let guide = fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join("src/guide.md")).unwrap();
+    let line = guide.lines().find(|line| line.starts_with("import files")).unwrap();
+    let folder = folder("guide-imports");
+    let code = format!("{line}\nprint(files.look, shell.start, web.search)\n");
+    let code = code.replace("print(files.look, shell.start, web.search)", "if len(args()) > 5:\n    print(files.look(\".\"), shell.start([\"ls\"]), web.search(\"x\"))");
+    build(&folder, &code);
+}
+
+#[test]
+fn paging_through_a_question_can_be_refused() {
+    let folder = folder("stop");
+    let code = "import files\nprint(files.write(\"b.txt\", \"z\\n\" * 100))\n";
+    let mut command = build(&folder, code);
+    let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    child.stdin.take().unwrap().write_all(b"n\n").unwrap();
+    let done = child.wait_with_output().unwrap();
+    let said = String::from_utf8_lossy(&done.stdout);
+    assert!(done.status.success() && said.ends_with("The person said no.\n"), "{said}");
+    assert_eq!(said.matches(MORE).count(), 1, "{said}");
+    assert!(!folder.join("b.txt").exists());
+}
+
+#[test]
+fn one_request_can_stop_reading_early() {
+    let port = serve(|request| {
+        if request.line.contains(" /pieces ") {
+            return "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nabcdef\r\n6\r\nghijkl\r\n0\r\n\r\n".to_string().into();
+        }
+        answer("200 OK", "", "abcdefghijkl")
+    });
+    let folder = folder("early");
+    let code = format!("for path in [\"whole\", \"pieces\"]:\n    for most in [8, 12, 0]:\n        page = http.once(f\"http://127.0.0.1:{port}/{{path}}\", [], most)\n        print(page.body, page.cut)\n");
+    let each = "abcdefgh True\nabcdefghijkl False\nabcdefghijkl False\n";
+    assert_eq!(output(build(&folder, &code)), format!("{each}{each}"));
+}
+
+#[test]
+fn brackets_can_not_push_the_site_out_of_sight() {
+    let folder = folder("brackets");
+    let code = format!("try:\n    http.once(\"http://127.0.0.1{}:9/\", [])\nexcept error:\n    print(error)\n", "]".repeat(90));
+    let said = output(build(&folder, &code));
+    assert!(said.contains("is not a web address"), "{said}");
+}
+
+/// Who may not write a file may not put another in its place either.
+#[cfg(unix)]
+#[test]
+fn a_file_you_may_not_write_is_not_replaced() {
+    use std::os::unix::fs::PermissionsExt;
+    let folder = folder("denied");
+    let locked = folder.join("locked");
+    fs::write(&locked, "kept").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o466)).unwrap();
+    // Root may write anything.
+    if fs::OpenOptions::new().write(true).open(&locked).is_ok() {
+        return;
+    }
+    let said = output(build(&folder, "try:\n    file.replace(\"locked\", \"new\")\nexcept error:\n    print(\"not allowed\" in error)\n"));
+    assert_eq!(said, "True\n");
+    assert_eq!(fs::read_to_string(&locked).unwrap(), "kept");
+}
+
+#[cfg(unix)]
+#[test]
+fn what_a_program_leaves_running_is_not_waited_for() {
+    let folder = folder("left");
+    let code = "start = time.now()\ndone = run([\"sh\", \"-c\", \"sleep 8 & echo started\"], \"\", 30.0)\nprint(done.status, done.out.trim(), time.now() - start < 5.0)\ndone = run([\"sh\", \"-c\", \"echo x\"], \"\", 10000000000000000000.0)\nprint(done.out.trim())\n";
+    assert_eq!(output(build(&folder, code)), "0 started True\nx\n");
+}
+
+#[test]
+fn a_question_before_serving_is_refused_too() {
+    let folder = folder("serve-main");
+    fs::write(folder.join("main.ri"), "import files\nprint(files.write(\"log.txt\", \"x\"))\ntool hi() -> str:\n    \"hi\"\n    return \"hi\"\nserve [hi]\n").unwrap();
+    let built = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["build", "main.ri", "-o"]).arg(folder.with_extension("exe")).current_dir(&folder).output().unwrap();
+    let why = String::from_utf8_lossy(&built.stderr);
+    assert!(!built.status.success() && why.contains("no one to ask"), "{why}");
+}
+
+#[test]
+fn files_are_searched_without_leaving_the_folder() {
+    let folder = folder("find");
+    fs::create_dir_all(folder.join("src/.secret")).unwrap();
+    fs::write(folder.join("src/a.txt"), "one\nthe needle here\n").unwrap();
+    fs::write(folder.join("src/.secret/b.txt"), "needle\n").unwrap();
+    fs::write(folder.join(".env"), "needle\n").unwrap();
+    fs::write(folder.join("binary"), "needle\0").unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("..", folder.join("out")).unwrap();
+    let code = "import files\nfor hit in files.find(\"needle\"):\n    print(hit)\n";
+    let shown = output(build(&folder, code));
+    assert!(shown.ends_with("src/a.txt:2: the needle here\n") && shown.matches("needle here").count() == 1, "{shown}");
+    assert!(!shown.contains(".env") && !shown.contains(".secret") && !shown.contains("binary:"), "{shown}");
+}
+
+#[test]
+fn a_piece_of_a_file_is_changed_after_asking() {
+    let folder = folder("edit");
+    fs::write(folder.join("a.txt"), "x = 1\ny = 1\n").unwrap();
+    let code = "import files\nprint(files.edit(\"a.txt\", \"y = 1\", \"y = 2\"))\n";
+    let (shown, done) = converse(build(&folder, code), |number| number.to_string());
+    assert!(done.status.success() && shown.contains("y = 2") && shown.contains("written"), "{shown}");
+    assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "x = 1\ny = 2\n");
+    for (old, why) in [("= ", "more than once"), ("z", "is not in"), ("", "is empty")] {
+        let code = format!("import files\ntry:\n    files.edit(\"a.txt\", \"{old}\", \"q\")\nexcept why:\n    print(why)\n");
+        let shown = output(build(&folder, &code));
+        assert!(shown.contains(why), "{old}: {shown}");
+    }
+    assert_eq!(fs::read_to_string(folder.join("a.txt")).unwrap(), "x = 1\ny = 2\n");
+}
+
+#[test]
+fn a_small_database_keeps_what_is_put_in_it() {
+    let folder = folder("db");
+    let code = "import db\ndb.put(\"d.json\", \"a\", \"1\")\ndb.put(\"d.json\", \"b\", \"2 \\\"q\\\"\")\ndb.remove(\"d.json\", \"a\")\ndb.remove(\"d.json\", \"none\")\n";
+    output(build(&folder, code));
+    let code = "import db\nprint(db.keys(\"d.json\"), db.get(\"d.json\", \"b\"), db.get(\"d.json\", \"a\", \"gone\"), db.keys(\"no.json\"))\n";
+    assert_eq!(output(build(&folder, code)), "[\"b\"] 2 \"q\" gone []\n");
+}
+
+#[test]
+fn a_library_can_be_copied_out_and_changed() {
+    let folder = folder("copy");
+    let ritsu = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&folder).output().unwrap();
+    let listed = String::from_utf8(ritsu(&["library"]).stdout).unwrap();
+    assert!(["agents", "approval", "db", "files", "shell", "web"].iter().all(|name| listed.contains(name)), "{listed}");
+    assert!(ritsu(&["library", "db"]).status.success());
+    let copy = fs::read_to_string(folder.join("db.ri")).unwrap();
+    fs::write(folder.join("db.ri"), copy + "\nfunc mine() -> str:\n    return \"changed\"\n").unwrap();
+    assert_eq!(output(build(&folder, "import db\nprint(db.mine())\n")), "changed\n");
+    // What is there already is not written over.
+    let again = ritsu(&["library", "db"]);
+    assert!(!again.status.success() && String::from_utf8_lossy(&again.stderr).contains("already"));
+    assert!(fs::read_to_string(folder.join("db.ri")).unwrap().contains("mine"));
+    assert!(!ritsu(&["library", "nothing"]).status.success());
+}
+
+#[test]
+fn an_agent_with_limits_translates_there_and_back() {
+    let folder = folder("limits");
+    let code = "agent helper:\n    model: \"claude-opus-5-6\"\n    rounds: 3\n    tokens: 5000\nagent other:\n    model: \"claude-opus-5-6\"\n    tokens: 9\nprint(1)\n";
+    fs::write(folder.join("a.ri"), code).unwrap();
+    let ritsu = |args: &[&str]| {
+        let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&folder).output().unwrap();
+        assert!(done.status.success(), "{}", String::from_utf8_lossy(&done.stderr));
+    };
+    ritsu(&["translate", "a.ri", "-o", "b.ria"]);
+    ritsu(&["translate", "b.ria", "-o", "c.ri"]);
+    assert_eq!(fs::read_to_string(folder.join("c.ri")).unwrap(), code);
+}
+
+#[test]
+fn an_edit_shows_the_lines_as_they_will_be() {
+    let folder = folder("edit-lines");
+    fs::write(folder.join("job.py"), "# cleanup is off:\ndelete_everything()\n").unwrap();
+    let code = "import files\nprint(files.edit(\"job.py\", \"off:\\n\", \"off:\"))\n";
+    let (shown, _) = converse(build(&folder, code), |_| String::new());
+    assert!(shown.contains("# cleanup is off:delete_everything()") && shown.contains("2 lines") && shown.contains("1 line"), "{shown}");
+}
+
+#[test]
+fn a_copied_library_is_used_by_the_others_when_the_program_imports_it() {
+    let folder = folder("override");
+    let ritsu = |args: &[&str]| Command::new(env!("CARGO_BIN_EXE_ritsu")).args(args).current_dir(&folder).output().unwrap();
+    assert!(ritsu(&["library", "approval"]).status.success());
+    let copy = fs::read_to_string(folder.join("approval.ri")).unwrap();
+    let start = "func given(question is str, details is str = \"\") -> bool:\n";
+    assert!(copy.contains(start));
+    fs::write(folder.join("approval.ri"), copy.replace(start, &format!("{start}    print(\"my rule\")\n    return False\n"))).unwrap();
+    let code = "import files\nimport approval\nprint(files.write(\"a.txt\", \"x\"))\n";
+    assert_eq!(output(build(&folder, code)), "my rule\nThe person said no.\n");
+}
+
+#[test]
+fn a_library_raises_no_warnings() {
+    let folder = folder("quiet");
+    fs::write(folder.join("main.ri"), "import db\ndb.put(\"d.json\", \"a\", \"b\")\n").unwrap();
+    let done = Command::new(env!("CARGO_BIN_EXE_ritsu")).args(["run", "main.ri"]).current_dir(&folder).output().unwrap();
+    assert!(done.status.success() && done.stderr.is_empty(), "{}", String::from_utf8_lossy(&done.stderr));
 }

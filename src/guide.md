@@ -1,6 +1,6 @@
 # Ritsu in one page
 
-Ritsu reads like Python and compiles to a fast program of one file that needs nothing installed. Files end in `.ri`.
+Ritsu reads like Python and compiles to one fast file that needs nothing installed. Files end in `.ri`.
 
     ritsu run app.ri a b              build and run; "a" and "b" are its args()
     ritsu test app.ri                 run its tests
@@ -196,21 +196,24 @@ file.write("talk.json", (talk -> str))     # keep it for later
 talk = file.read("talk.json") -> helper
 ```
 
-The first texts (optional) are instructions. `-> type` makes the model answer in that form: an int, a list, a group. The key for Claude is read from `ANTHROPIC_API_KEY`; never write it in a program.
+The first texts (optional) are instructions. `-> type` sets the answer's form: int, list, group. The key comes from `ANTHROPIC_API_KEY`; never write it in a program.
 
 Ready-made agents and tools:
 
 ```ritsu
 import agents       # agents.coder, agents.researcher
-import files        # files.look, read, write; also shell.start and web.search, article, get
+import files, shell, web   # files.look, find, read, edit, write; shell.start; web.search, article, get
 
 agent helper:
     model: "claude-opus-5-6"
-    rounds: 20      # most rounds of tool use
+    rounds: 20      # most times the model is asked
+    tokens: 100000  # cap for one question
     tools: [files.read]
 ```
 
-`files` stays in the folder you start in. Writing, running and opening a page ask the person, as `approval.given(question)` does.
+`files` stays in the folder you start in. Changing, running and opening a page ask first, like `approval.given(question)`.
+
+`import db`: `db.put(file, key, text)`, `get`, `keys`, `remove`. `ritsu library files` copies a library here to change it.
 
 ## Web pages
 
@@ -240,8 +243,8 @@ page "/files/{path...}":
 serve on 8080
 ```
 
-`h"..."` is a piece of a page, of type `html`. Values in it are shown and never run, so write them as they are. For `{` and `}` write `{{` and `}}`.
+`h"..."` is `html`: values in it are shown, never run. For `{` and `}` write `{{` and `}}`.
 
-`serve on 8080` is for this computer only, `serve on "0.0.0.0:8080"` for others too. Pages that change files take turns. A page that fails gives status 500, and the program goes on.
+`serve on "0.0.0.0:8080"` also lets other computers in. Pages that change files take turns; one that fails gives 500.
 
-In a page there are also `http.cookie(name)`, `header(name)`, `body()`, `set_cookie(name, value, days)`, `set_header(name, value)` and `set_status(201)`.
+Pages also have `http.cookie(name)`, `header(name)`, `body()`, `set_cookie(name, value, days)`, `set_header(name, value)` and `set_status(201)`.

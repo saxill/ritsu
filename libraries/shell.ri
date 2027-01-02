@@ -10,6 +10,7 @@
 import approval
 
 MOST = 8000    # letters kept from the end of what a program prints
+WAIT = 600     # seconds a program is given before it is stopped
 
 func end(text is str) -> str:
     return text if len(text) <= MOST else "(the start is left out)\n" + text[-MOST:]
@@ -26,8 +27,13 @@ tool start(command is list[str]) -> str:
         agreed = approval.given(f"Run {name} with all that is above?", each.join("\n"))
     if not agreed:
         return "The person said no."
-    done = run(command)
-    return f"status {done.status}\n{end(done.out)}{end(done.err)}"
+    # A letter is at most 4 bytes, so this is enough to tell that some is left out.
+    done = run(command, "", WAIT, MOST * 4 + 4)
+    said = f"status {done.status}\n{end(done.out)}"
+    if done.err != "":
+        gap = "" if said.ends_with("\n") else "\n"
+        said += f"{gap}errors:\n{end(done.err)}"
+    return said
 
 test "the end of a long output is kept":
     assert end("ab") == "ab"

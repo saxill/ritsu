@@ -246,6 +246,8 @@ pub struct Agent {
     pub model: String,
     pub tools: Vec<usize>,
     pub rounds: i64,
+    /// How many tokens one question may take; 0 is as many as it needs.
+    pub tokens: i64,
 }
 
 /// A function that answers visitors.

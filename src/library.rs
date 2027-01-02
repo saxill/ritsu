@@ -19,7 +19,7 @@ pub struct Function {
 /// What can be used from one of the modules, for messages.
 pub fn names(module: &str) -> &'static [&'static str] {
     match module {
-        "file" => &["read", "write", "append", "exists", "list", "real", "size", "delete", "make_folder"],
+        "file" => &["read", "write", "replace", "append", "exists", "list", "real", "size", "delete", "make_folder"],
         "math" => &["sqrt", "floor", "ceil", "sin", "cos", "tan", "asin", "acos", "atan", "atan2", "log", "log2", "log10", "exp", "pi", "e"],
         "random" => &["int", "float", "pick", "shuffle", "seed"],
         "time" => &["now", "sleep", "text"],
@@ -53,10 +53,12 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
         ("", "args") => made(&[], texts(), "rt_args", false),
         ("", "run") => {
             let done = Type::Group(vec![("status".into(), Int), ("out".into(), Str), ("err".into(), Str)]);
-            made(&[("command", texts()), ("input", Str)], done, "rt_run", true)
+            made(&[("command", texts()), ("input", Str), ("seconds", Float), ("keep", Int)], done, "rt_run", true)
         }
         ("file", "read") => made(&[path], Str, "rt_file_read", true),
         ("file", "write") => made(&[path, ("text", Str)], Nothing, "rt_file_write", true),
+        // A new file in place of the name: what else the old one was called keeps it.
+        ("file", "replace") => made(&[path, ("text", Str)], Nothing, "rt_file_replace", true),
         ("file", "append") => made(&[path, ("text", Str)], Nothing, "rt_file_append", true),
         ("file", "exists") => made(&[path], Bool, "rt_file_exists", false),
         ("file", "list") => made(&[path], texts(), "rt_file_list", true),
@@ -68,8 +70,8 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
         // What a page can ask about a visitor, and say besides what it shows.
         // One request that does not follow when the answer points elsewhere.
         ("http", "once") => {
-            let answer = Type::Group(vec![("status".into(), Int), ("body".into(), Str), ("location".into(), Str)]);
-            made(&[("url", Str), ("headers", texts())], answer, "rt_http_once", true)
+            let answer = Type::Group(vec![("status".into(), Int), ("body".into(), Str), ("location".into(), Str), ("cut".into(), Bool)]);
+            made(&[("url", Str), ("headers", texts()), ("most", Int)], answer, "rt_http_once", true)
         }
         ("http", "redirect") => made(&[("url", Str)], Nothing, "rt_web_redirect", true),
         ("http", "file") => made(&[("folder", Str), ("name", Str)], Nothing, "rt_web_file", true),
@@ -110,7 +112,12 @@ pub fn find(module: &str, name: &str) -> Option<Function> {
     // Inputs that can be left out.
     match (module, name) {
         ("", "input") => found.defaults[0] = Some(ExprKind::Str(String::new())),
-        ("", "run") => found.defaults[1] = Some(ExprKind::Str(String::new())),
+        ("", "run") => {
+            found.defaults[1] = Some(ExprKind::Str(String::new()));
+            found.defaults[2] = Some(ExprKind::Float(0.0));
+            found.defaults[3] = Some(ExprKind::Int(0));
+        }
+        ("http", "once") => found.defaults[2] = Some(ExprKind::Int(0)),
         ("http", "set_cookie") => found.defaults[2] = Some(ExprKind::Float(0.0)),
         _ => {}
     }

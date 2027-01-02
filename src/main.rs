@@ -30,6 +30,7 @@ const USAGE: &str = "usage: ritsu run <file> [--agent] [what the program itself 
        ritsu build <file> [-o name] [--for computer] [--copies] [--agent]
        ritsu translate <file> [-o name] [--agent]
        ritsu guide [--short | --skill]
+       ritsu library [name]
 
   <file>     .ri is the syntax for people, .ria the short one for AI agents
 
@@ -39,6 +40,7 @@ const USAGE: &str = "usage: ritsu run <file> [--agent] [what the program itself 
 
   translate  show a file in the other syntax; -o writes it to a file
   guide      the whole language on one page
+  library    list the libraries, or copy one here to change it
   --short    how to write the short syntax, for AI agents
   --skill    both, as a skill file for coding agents (SKILL.md)";
 
@@ -67,6 +69,7 @@ fn commands() -> ExitCode {
         Some((command, rest)) if command == "test" => run_command(rest, true),
         Some((command, rest)) if command == "build" => build_command(rest),
         Some((command, rest)) if command == "translate" => translate_command(rest),
+        Some((command, rest)) if command == "library" => library_command(rest),
         Some((command, [])) if command == "guide" => print(GUIDE),
         Some((command, [short])) if command == "guide" && short == "--short" => print(SHORT),
         Some((command, [skill])) if command == "guide" && skill == "--skill" => print(&format!("{SKILL}\n{SHORT}\n{GUIDE}")),
@@ -97,6 +100,29 @@ fn run_command(args: &[String], testing: bool) -> Result<ExitCode, String> {
             run(Path::new(source), &args[rest..], testing, reader)
         }
         _ => Err(USAGE.into()),
+    }
+}
+
+/// List the libraries, or copy one into this folder to be changed. The copy is
+/// then what "import" finds.
+fn library_command(args: &[String]) -> Result<ExitCode, String> {
+    let all = files::LIBRARIES.map(|(name, _)| name).join(", ");
+    match args {
+        [] => print(&format!("{all}\n")),
+        [name] => {
+            let (_, text) = files::LIBRARIES.iter().find(|(library, _)| library == name).ok_or_else(|| format!("there is no library \"{name}\"; there are {all}"))?;
+            let full = format!("{name}.ri");
+            if Path::new(&format!("{name}.ria")).exists() {
+                return Err(format!("{name}.ria is here already"));
+            }
+            let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&full).map_err(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => format!("{full} is here already"),
+                _ => format!("could not write {full}: {e}"),
+            })?;
+            file.write_all(text.as_bytes()).map_err(|e| format!("could not write {full}: {e}"))?;
+            print(&format!("wrote {full}; \"import {name}\" now uses this copy\n"))
+        }
+        _ => Err(USAGE.to_string()),
     }
 }
 

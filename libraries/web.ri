@@ -11,7 +11,7 @@ import approval
 SITE = "https://en.wikipedia.org/w/api.php?action=query&format=json&formatversion=2"
 HEADERS = ["User-Agent: ritsu"]
 MOST = 20000    # letters of a page or article that are kept
-BIG = 2000000   # letters of a page that are looked at
+BIG = 2000000   # bytes of a page that are read and looked at
 BLOCKS = ["p", "div", "br", "li", "ul", "ol", "tr", "table", "h1", "h2", "h3", "h4", "h5", "h6", "section", "article", "header", "footer", "nav", "pre", "blockquote", "title"]
 
 group Article(title is str, extract is str = "")
@@ -52,12 +52,11 @@ func characters(text is str) -> str:
     text = out.join("").replace("&mdash;", "—").replace("&ndash;", "–").replace("&hellip;", "…").replace("&rsquo;", "’").replace("&lsquo;", "‘").replace("&rdquo;", "”").replace("&ldquo;", "“").replace("&eacute;", "é")
     return text.replace("&nbsp;", " ").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'").replace("&apos;", "'").replace("&amp;", "&")
 
-# Where a tag ends: the first ">" that is not between quotes, or -1.
-func tag_end(piece is str) -> int:
-    end = piece.find(">")
-    if end < 0 or not ("=" in piece[:end]):
-        return end
-    quote = ""
+group Read(end is int, quote is str)
+
+# Read on through a tag: where its first ">" that is not between quotes is, or
+# -1 and the quote that is still open.
+func read_tag(piece is str, quote is str) -> Read:
     before = ""
     i = 0
     for c in piece:
@@ -65,14 +64,13 @@ func tag_end(piece is str) -> int:
             if c == quote:
                 quote = ""
         elif c == ">":
-            return i
+            return Read(i, "")
         elif before == "=" and (c == "\"" or c == "'"):
             quote = c
         if not c.is_space():
             before = c
         i += 1
-    # The quote never closes, so it did not mean anything.
-    return end
+    return Read(-1, quote)
 
 # The words of a web page, without its tags, comments, scripts and styles.
 func plain(page is str) -> str:
@@ -80,7 +78,21 @@ func plain(page is str) -> str:
     out = [pieces[0]]
     skip = ""
     comment = False
-    for piece in pieces[1:]:
+    # A "<" between quotes split a tag in two. Where the last of each quote is
+    # says whether one that is open ever closes.
+    last_double = 0
+    last_single = 0
+    for i in range(len(pieces)):
+        if "\"" in pieces[i]:
+            last_double = i
+        if "'" in pieces[i]:
+            last_single = i
+    taken = 0       # pieces up to here were the rest of a tag
+    looked = 0      # and up to here were read through for an end that was not there
+    for i in range(1, len(pieces)):
+        if i <= taken:
+            continue
+        piece = pieces[i]
         if comment:
             close = piece.find("-->")
             if close >= 0:
@@ -99,7 +111,26 @@ func plain(page is str) -> str:
             if skip == "":
                 out.add("<" + piece)
             continue
-        end = tag_end(piece)
+        end = piece.find(">")
+        rest = i        # the piece that the tag ends in
+        close = end
+        if not (piece.starts_with("!") or piece.starts_with("?")) and "=" in piece and (end < 0 or "=" in piece[:end]):
+            read = read_tag(piece, "")
+            if read.end >= 0:
+                end = read.end
+                close = end
+            elif skip == "" and i > looked:
+                j = i
+                while read.end < 0 and read.quote != "" and (last_double if read.quote == "\"" else last_single) > j:
+                    j += 1
+                    read = read_tag(pieces[j], read.quote)
+                if read.end >= 0:
+                    rest = j
+                    taken = j
+                    close = read.end
+                    end = len(piece)
+                else:
+                    looked = j
         if end < 0:
             if skip == "":
                 out.add("<" + piece)
@@ -110,14 +141,14 @@ func plain(page is str) -> str:
         if skip != "":
             if name == skip and tag.starts_with("/"):
                 skip = ""
-                out.add(piece[end + 1:])
+                out.add(pieces[rest][close + 1:])
             continue
         if name in ["script", "style"] and not tag.starts_with("/"):
             skip = name
             continue
         if name in BLOCKS:
             out.add("\n")
-        out.add(piece[end + 1:])
+        out.add(pieces[rest][close + 1:])
     lines = [line.split().join(" ") for line in out.join("").split("\n")]
     return characters([line for line in lines if line != ""].join("\n"))
 
@@ -125,7 +156,14 @@ func plain(page is str) -> str:
 func site_of(url is str) -> str:
     parts = url.split("/")
     site = parts[2].split("?")[0].split("#")[0]
-    return parts[0].lower() + "//" + site.lower()
+    names = site.lower().split(":")
+    # "0000080" is 80, and many zeros would push the name out of the question.
+    if len(names) > 1:
+        try:
+            names[-1] = (names[-1] -> int) -> str
+        except:
+            pass
+    return parts[0].lower() + "//" + names.join(":")
 
 # Ask to open an address. The site is said right next to the number, and a long
 # address is shown above it a screen at a time.
@@ -162,12 +200,12 @@ tool get(url is str) -> str:
         return "The person said no."
     at = url
     for moves in range(6):
-        page = http.once(at, HEADERS)
+        page = http.once(at, HEADERS, BIG)
         if page.location == "":
             if page.status >= 400:
                 fail(f"{site_of(at)} answered {page.status}")
-            text = cut(plain(page.body[:BIG]))
-            return text + "\n(only the start of the page was read)" if len(page.body) > BIG else text
+            text = cut(plain(page.body))
+            return text + "\n(only the start of the page was read)" if page.cut else text
         check_address(page.location)
         if at.starts_with("https://") and not page.location.starts_with("https://"):
             fail(f"{site_of(at)} sent this on to an address that is not https, which is not safe")
@@ -187,10 +225,20 @@ test "a page becomes its words":
     assert plain("it&#8217;s caf&#xe9; &mdash; ok &#99999999999; &#oops;") == "it’s café — ok &#99999999999; &#oops;"
     assert plain("<a title='12\" ruler' href=\"/x\">12 inch ruler</a><p>next</p>") == "12 inch ruler\nnext"
     assert plain("<style title='=\"'>.a{color:red}</style><p>after</p>") == "after"
-    # An unclosed quote must not take for ever.
+    # A "<" between quotes is part of the tag.
+    assert plain("<a title=\"x<y\">link</a>") == "link"
+    # "<!" and "<?" end at the first ">", whatever quotes they hold.
+    assert plain("<!x =\"><p>seen</p><p y=\">tail</p>") == "seen\ntail"
+    assert plain("<div data-h='<p>hi</p>' x=\"<\">text</div>") == "text"
+    assert plain("<script data-a=\"<b>\">var x;</script>after") == "after"
+    # A tag that never ends was not one.
+    assert plain("<a t=\"x<b>bold</b>") == "<a t=\"xbold"
+    # An unclosed quote must not take for ever. The limit is far above what a
+    # slow computer needs, and far below what looking again and again would.
     start = time.now()
-    assert plain("<a t=\"" + ">" * 200000) != ""
-    assert time.now() - start < 3.0
+    assert plain("<a t=\"" + ">" * 1000000) != ""
+    assert plain("<a t=\"<" * 100000 + "\"") != ""
+    assert time.now() - start < 30.0
 
 test "an address is kept whole":
     assert in_address("C++ & #1 100%") == "C%2B%2B %26 %231 100%25"

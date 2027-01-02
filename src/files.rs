@@ -25,9 +25,10 @@ use crate::{library, parser};
 pub const FILE: u32 = 32;
 
 /// The libraries that come with ritsu, written in it.
-const LIBRARIES: [(&str, &str); 5] = [
+pub const LIBRARIES: [(&str, &str); 6] = [
     ("agents", include_str!("../libraries/agents.ri")),
     ("approval", include_str!("../libraries/approval.ri")),
+    ("db", include_str!("../libraries/db.ri")),
     ("files", include_str!("../libraries/files.ri")),
     ("shell", include_str!("../libraries/shell.ri")),
     ("web", include_str!("../libraries/web.ri")),
@@ -142,6 +143,7 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
 
     let (mut programs, mut errors) = (Vec::new(), Vec::new());
     let mut index = 0;
+    let mut chosen = Vec::new();
     while index < files.0.len() {
         let read = forms::lex(&files.0[index].text, files.0[index].form, index << FILE).and_then(parser::parse);
         let (form, library) = (files.0[index].form, files.0[index].library);
@@ -149,8 +151,12 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
             errors.extend(found);
             Program::default()
         });
+        // What the program imports itself, it may have made its own copy of.
+        if index == 0 {
+            chosen = program.imports.iter().map(|import| import.name.clone()).collect();
+        }
         for import in &program.imports {
-            match find(import, form, library, folder, &found, &nearby, files) {
+            match find(import, form, library, folder, &found, &nearby, &chosen, files) {
                 Ok(Some(file)) => files.0.push(file),
                 Ok(None) => {}
                 Err(e) => errors.push(e),
@@ -179,7 +185,7 @@ pub fn join(source: &Path, files: &mut Files) -> std::result::Result<Program, Ve
 
 /// The file that is meant, unless it is loaded already. `wanted` is the syntax
 /// of the file that imports it, and `by_library` says that it is a library.
-fn find(import: &Named, wanted: Form, by_library: bool, folder: &Path, found: &[(String, Form)], nearby: &[String], files: &Files) -> Result<Option<File>> {
+fn find(import: &Named, wanted: Form, by_library: bool, folder: &Path, found: &[(String, Form)], nearby: &[String], chosen: &[String], files: &Files) -> Result<Option<File>> {
     let Named { name, line, col } = import;
     if library::MODULES.contains(&name.as_str()) {
         return err(*line, *col, format!("\"{name}\" is built in, so it needs no import")).short(format!("{name} needs no import"));
@@ -187,9 +193,20 @@ fn find(import: &Named, wanted: Form, by_library: bool, folder: &Path, found: &[
     if BUILT_IN.contains(&name.as_str()) {
         return err(*line, *col, format!("\"{name}\" is built in; give the file another name")).short(format!("{name} is built in"));
     }
-    // A library uses libraries, whatever is in the folder. A program uses the
-    // file of that name in its folder first.
-    let library = LIBRARIES.iter().find(|(library, _)| library == name).filter(|_| by_library || !nearby.contains(name));
+    // A program uses the file of that name in its folder first. A library
+    // does so only if the program imports that name itself, so that a file
+    // that is merely lying there changes nothing.
+    // It also has to be a copy of it, with all that the library has.
+    let builtin = LIBRARIES.iter().find(|(library, _)| library == name);
+    let copy = |(_, text): &(&str, &str)| {
+        let mine = [wanted, wanted.other()].into_iter().find_map(|form| Some((std::fs::read_to_string(folder.join(format!("{name}.{}", form.ending()))).ok()?, form)));
+        mine.is_some_and(|(mine, form)| {
+            let has = declared(&mine, form);
+            declared(text, Form::Human).iter().all(|wanted| has.contains(wanted))
+        })
+    };
+    let own = nearby.contains(name) && (!by_library || chosen.contains(name) && builtin.is_some_and(copy));
+    let library = LIBRARIES.iter().find(|(library, _)| library == name).filter(|_| !own);
     if *name == files.0[0].name && !by_library {
         let own = files.0[0].full_name();
         return err(*line, *col, format!("{own} is the program itself; put what both files need in a third one"))
@@ -231,6 +248,13 @@ fn find(import: &Named, wanted: Form, by_library: bool, folder: &Path, found: &[
         }
     }
     Ok(Some(File { name: name.clone(), form, text, library: false }))
+}
+
+/// The names of the functions, tools, groups and agents that a file declares.
+fn declared(text: &str, form: Form) -> Vec<String> {
+    let Ok(program) = forms::lex(text, form, 0).and_then(parser::parse) else { return Vec::new() };
+    let funcs = program.funcs.iter().map(|f| f.name.clone());
+    funcs.chain(program.records.into_iter().map(|r| r.name)).chain(program.agents.into_iter().map(|a| a.name)).collect()
 }
 
 /// What does the work of something that Python programs import.
@@ -299,10 +323,10 @@ impl Resolver<'_> {
             f.name = format!("{}{}", self.own, f.name);
             whole.funcs.push(Rc::new(f));
         }
-        for Agent { name, about, model, mut tools, rounds, line, col } in program.agents {
+        for Agent { name, about, model, mut tools, rounds, tokens, line, col } in program.agents {
             self.taken(&name, line, col);
             tools.iter_mut().for_each(|tool| self.tool(tool));
-            whole.agents.push(Agent { name: format!("{}{name}", self.own), about, model, tools, rounds, line, col });
+            whole.agents.push(Agent { name: format!("{}{name}", self.own), about, model, tools, rounds, tokens, line, col });
         }
         for page in program.pages {
             let page = self.func(page);

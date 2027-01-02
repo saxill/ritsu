@@ -35,7 +35,7 @@ const WINDOWS: &[(&str, &[&str])] = &[
             "CreateEventW", "CreateHardLinkW", "CreateSymbolicLinkW", "CreateThread", "DeleteFileW", "DeviceIoControl",
             "FindClose", "FindFirstFileExW", "FindNextFileW", "FlushFileBuffers", "FreeEnvironmentStringsW",
             "GetCommandLineW", "GetEnvironmentStringsW", "GetFileAttributesW", "GetFileSizeEx", "GetFileType",
-            "GetExitCodeProcess", "GetFinalPathNameByHandleW", "GetSystemDirectoryW", "GetWindowsDirectoryW",
+            "GetExitCodeProcess", "GetProcessId", "TerminateProcess", "GetFinalPathNameByHandleW", "GetSystemDirectoryW", "GetWindowsDirectoryW",
             "WaitForMultipleObjects", "CreateProcessW", "CompareStringOrdinal", "GetOverlappedResult", "GetSystemInfo", "GetSystemTimeAsFileTime",
             "GetSystemTimePreciseAsFileTime", "GetTempPathW", "LockFileEx", "MoveFileExW", "QueryPerformanceFrequency",
             "ReadConsoleW", "ReadFile", "ReadFileEx", "ReleaseSRWLockExclusive", "ReleaseSRWLockShared", "RemoveDirectoryW",

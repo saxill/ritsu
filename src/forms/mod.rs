@@ -218,6 +218,7 @@ struct Agent {
     model_at: Place,
     /// As it was written, if it was.
     rounds: Option<(String, Place)>,
+    tokens: Option<(String, Place)>,
     tools: Vec<(String, Place)>,
     about: String,
 }

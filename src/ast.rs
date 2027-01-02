@@ -306,6 +306,8 @@ pub struct Agent {
     pub tools: Vec<Named>,
     /// How many times it may use tools for one question; 0 is the usual 50.
     pub rounds: i64,
+    /// How many tokens one question may take; 0 is as many as it needs.
+    pub tokens: i64,
     pub line: usize,
     pub col: usize,
 }

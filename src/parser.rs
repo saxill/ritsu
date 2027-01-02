@@ -374,7 +374,7 @@ impl Parser {
         if !self.open_block()? {
             return self.fail("start a new line after \":\"");
         }
-        let mut agent = Agent { name, about: self.about(), model: String::new(), tools: Vec::new(), rounds: 0, line, col };
+        let mut agent = Agent { name, about: self.about(), model: String::new(), tools: Vec::new(), rounds: 0, tokens: 0, line, col };
         let before = self.errors.len();
         let mut seen = Vec::new();
         while !matches!(self.peek(), Tok::Dedent | Tok::End) {
@@ -394,10 +394,10 @@ impl Parser {
 
     fn agent_setting(&mut self, agent: &mut Agent, seen: &mut Vec<String>) -> Result<()> {
         let (line, col) = self.here();
-        let word = self.name("\"model\", \"tools\" or \"rounds\"")?;
-        if !matches!(word.as_str(), "model" | "tools" | "rounds") {
-            return err(line, col, format!("an agent has \"model\", \"tools\" and \"rounds\", not \"{word}\""))
-                .short(format!("agent has model, tools, rounds; no {word}"));
+        let word = self.name("\"model\", \"tools\", \"rounds\" or \"tokens\"")?;
+        if !matches!(word.as_str(), "model" | "tools" | "rounds" | "tokens") {
+            return err(line, col, format!("an agent has \"model\", \"tools\", \"rounds\" and \"tokens\", not \"{word}\""))
+                .short(format!("agent has model, tools, rounds, tokens; no {word}"));
         }
         if seen.contains(&word) {
             return err(line, col, format!("this agent already has \"{word}\"")).short(format!("{word} twice"));
@@ -415,6 +415,16 @@ impl Parser {
                 }
                 _ => {
                     return err(line, col, "write the rounds as a whole number from 1 up, like rounds: 20").short("rounds: 20");
+                }
+            }
+        } else if word == "tokens" {
+            match self.peek().clone() {
+                Tok::Int(tokens) if tokens > 0 => {
+                    self.next();
+                    agent.tokens = tokens;
+                }
+                _ => {
+                    return err(line, col, "write the tokens as a whole number from 1 up, like tokens: 100000").short("tokens: 100000");
                 }
             }
         } else {
