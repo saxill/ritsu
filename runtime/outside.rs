@@ -399,6 +399,7 @@ fn stop(child: &mut std::process::Child) -> bool {
             found.extend(pairs.iter().filter(|(child, of)| *of == parent && !found.contains(child)).map(|(child, _)| *child).collect::<Vec<_>>());
             at += 1;
         }
+        let _ = child.kill();
         found.len() == 1 || Command::new("kill").arg("-9").args(found[1..].iter().map(u32::to_string)).output().or_else(|_| {
             Command::new("/bin/kill").arg("-9").args(found[1..].iter().map(u32::to_string)).output()
         }).is_ok()

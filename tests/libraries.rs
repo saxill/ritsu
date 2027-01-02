@@ -496,7 +496,7 @@ fn what_a_program_prints_can_be_cut_as_it_is_read() {
 fn errors_are_marked_apart_from_output() {
     let folder = folder("errors");
     let code = "import shell\nprint(shell.start([\"ls\", \"main.ri\", \"nope\"]))\n";
-    let code = if cfg!(windows) { code.replace(r#""ls", "main.ri", "nope""#, r#""cmd", "/C", "dir /B main.ri nope""#) } else { code.to_string() };
+    let code = if cfg!(windows) { code.replace(r#""ls", "main.ri", "nope""#, r#""cmd", "/C", "type main.ri nope""#) } else { code.to_string() };
     let (said, _) = converse(build(&folder, &code), agree);
     assert!(said.contains("\nerrors:\n"), "{said}");
 }
